@@ -266,6 +266,11 @@ final class LightCheck {
                 lines.append("   \(step.label): \(step.outcome)\(step.milliseconds.map { " in \($0) ms" } ?? "")")
             }
         }
+        let plugs = HomeHub.shared.plugs
+        if !plugs.isEmpty {
+            lines.append("")
+            lines.append("Plugs through Apple Home: " + plugs.map { "\($0.name) (\($0.isOn ? "on" : "off"))" }.joined(separator: ", "))
+        }
         if !unknownFound.isEmpty {
             lines.append("")
             lines.append("Found but not added: " + unknownFound.map { "\($0.address) …\($0.mac.suffix(4))" }.joined(separator: ", "))

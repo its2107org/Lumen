@@ -232,7 +232,7 @@ private struct SpeedSection: View {
             working = false
             if done > 0 { instant = on }
             result = done == total ? nil
-                : done == 0 ? "Your lights didn't accept this. In the WiZ app, open a light's settings and set Fade-in and Fade-out to the lowest."
+                : done == 0 ? "Your lights only take this from the WiZ app: tap a light, tap the gear icon, and set Fade-in and Fade-out to the lowest."
                 : "\(done) of \(total) lights changed."
         }
     }

@@ -39,6 +39,14 @@ struct CheckLightsView: View {
                     }
                 }
 
+                if !HomeHub.shared.plugs.isEmpty {
+                    Section("Plugs, through Apple Home") {
+                        ForEach(HomeHub.shared.plugs) { plug in
+                            LabeledContent(plug.name, value: plug.isOn ? "On" : "Off")
+                        }
+                    }
+                }
+
                 if !check.unknownFound.isEmpty || !check.knownButMissing.isEmpty {
                     Section {
                         ForEach(check.unknownFound, id: \.mac) { light in
