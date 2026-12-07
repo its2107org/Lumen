@@ -7,7 +7,8 @@ struct LumenApp: App {
 
     init() {
         Demo.prepareIfRequested()
-        LumenShortcuts.updateAppShortcutParameters()
+        // Not needed for the first screen, so it waits until the app is showing.
+        Task(priority: .utility) { LumenShortcuts.updateAppShortcutParameters() }
     }
 
     var body: some Scene {
@@ -41,6 +42,7 @@ final class Router {
         case editMood(UUID)
         case newRoom
         case setUpLights
+        case automations
 
         var id: String {
             switch self {
@@ -50,6 +52,7 @@ final class Router {
             case .editMood(let id): "mood-\(id)"
             case .newRoom: "new-room"
             case .setUpLights: "set-up"
+            case .automations: "automations"
             }
         }
     }

@@ -35,7 +35,7 @@ jobs:
         run: |
           case "${{ inputs.step }}" in
             identifiers) bundle exec fastlane identifiers ;;
-            certificates) bundle exec fastlane certs ;;
+            certificates) bundle exec fastlane certs force:true ;;
             testers) bundle exec fastlane testers ;;
             *) bundle exec fastlane check_setup ;;
           esac

@@ -31,6 +31,7 @@ enum Demo {
         if arguments.contains("-LumenDemoScenes") { router.openRoom(living, tab: .scenes) }
         if arguments.contains("-LumenDemoSettings") { router.sheet = .settings }
         if arguments.contains("-LumenDemoMood") { router.sheet = .newMood }
+        if arguments.contains("-LumenDemoAutomations") { router.sheet = .automations }
     }
 
     static func sampleHome() -> HomeSetup {

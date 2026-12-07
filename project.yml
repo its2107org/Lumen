@@ -37,6 +37,7 @@ targets:
         LSApplicationCategoryType: public.app-category.lifestyle
         LumenKeychainGroup: $(LUMEN_KEYCHAIN_GROUP)
         NSLocalNetworkUsageDescription: Lumen talks to your WiZ lights directly over your home Wi-Fi, so they respond instantly without going through the internet.
+        NSHomeKitUsageDescription: Lumen sets up your wake-up light, timers and arriving-home automations in Apple Home, so your home hub runs them even when your phone is away.
         NSSupportsLiveActivities: true
         UILaunchScreen:
           UIColorName: LaunchBackground
@@ -51,6 +52,7 @@ targets:
     entitlements:
       path: App/Lumen.entitlements
       properties:
+        com.apple.developer.homekit: true
         keychain-access-groups:
           - $(LUMEN_KEYCHAIN_GROUP)
     settings:
