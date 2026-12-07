@@ -17,8 +17,8 @@ struct ToggleRoomIntent: LiveActivityIntent {
     static var parameterSummary: some ParameterSummary { Summary("Toggle \(\.$room)") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let on = await LightControl.toggleRoom(room.id)
-        return .result(dialog: "\(room.name) \(on ? "on" : "off").")
+        let (on, report) = await LightControl.toggleRoom(room.id)
+        return .result(dialog: "\(report.sentence(room.name, done: on ? "on" : "off"))")
     }
 }
 
@@ -34,8 +34,8 @@ struct TurnOnIntent: LiveActivityIntent {
     static var parameterSummary: some ParameterSummary { Summary("Turn on \(\.$room)") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        await LightControl.setRoom(room.id, .power(true))
-        return .result(dialog: "\(room.name) on.")
+        let report = await LightControl.setRoom(room.id, .power(true))
+        return .result(dialog: "\(report.sentence(room.name, done: "on"))")
     }
 }
 
@@ -51,8 +51,8 @@ struct TurnOffIntent: LiveActivityIntent {
     static var parameterSummary: some ParameterSummary { Summary("Turn off \(\.$room)") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        await LightControl.setRoom(room.id, .power(false))
-        return .result(dialog: "\(room.name) off.")
+        let report = await LightControl.setRoom(room.id, .power(false))
+        return .result(dialog: "\(report.sentence(room.name, done: "off"))")
     }
 }
 
@@ -63,8 +63,8 @@ struct AllOffIntent: LiveActivityIntent {
     init() {}
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        await LightControl.setRoom(RoomEntity.everywhereID, .power(false))
-        return .result(dialog: "All lights off.")
+        let report = await LightControl.setRoom(RoomEntity.everywhereID, .power(false))
+        return .result(dialog: "\(report.sentence("All lights", done: "off"))")
     }
 }
 
@@ -83,8 +83,8 @@ struct SetBrightnessIntent: LiveActivityIntent {
     static var parameterSummary: some ParameterSummary { Summary("Set \(\.$room) to \(\.$brightness)%") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        await LightControl.setRoom(room.id, .brightness(brightness))
-        return .result(dialog: "\(room.name) at \(brightness)%.")
+        let report = await LightControl.setRoom(room.id, .brightness(brightness))
+        return .result(dialog: "\(report.sentence(room.name, done: "at \(brightness)%"))")
     }
 }
 
@@ -103,8 +103,8 @@ struct SetColourIntent: LiveActivityIntent {
     static var parameterSummary: some ParameterSummary { Summary("Set \(\.$room) to \(\.$colour)") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        await LightControl.setRoom(room.id, .mode(colour.mode))
-        return .result(dialog: "Done.")
+        let report = await LightControl.setRoom(room.id, .mode(colour.mode))
+        return .result(dialog: "\(report.sentence(room.name, done: "set"))")
     }
 }
 
@@ -123,8 +123,8 @@ struct SetSceneIntent: LiveActivityIntent {
     static var parameterSummary: some ParameterSummary { Summary("Play \(\.$scene) in \(\.$room)") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        await LightControl.setRoom(room.id, .mode(.scene(id: scene.sceneID, speed: 100)))
-        return .result(dialog: "Done.")
+        let report = await LightControl.setRoom(room.id, .mode(.scene(id: scene.sceneID, speed: 100)))
+        return .result(dialog: "\(report.sentence(room.name, done: "set"))")
     }
 }
 
@@ -141,8 +141,8 @@ struct ApplyMoodIntent: LiveActivityIntent {
     static var parameterSummary: some ParameterSummary { Summary("Set \(\.$mood)") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        await LightControl.applyMood(mood.id)
-        return .result(dialog: "\(mood.name) set.")
+        let report = await LightControl.applyMood(mood.id)
+        return .result(dialog: "\(report.sentence(mood.name, done: "set"))")
     }
 }
 

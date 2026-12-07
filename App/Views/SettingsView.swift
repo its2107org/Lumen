@@ -30,8 +30,8 @@ struct SettingsView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                if !bulb.reachable {
-                                    Text("Not responding").font(.caption).foregroundStyle(.orange)
+                                if bulb.issue != nil || !bulb.reachable {
+                                    Text(bulb.statusLine).font(.caption).foregroundStyle(.orange)
                                 }
                             }
                         }
@@ -52,6 +52,12 @@ struct SettingsView: View {
                     }
                     Button { addingAddress = true } label: {
                         Label("Add a light by its address", systemImage: "number")
+                    }
+                    Button {
+                        router.sheet = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { router.sheet = .checkLights }
+                    } label: {
+                        Label("Check my lights", systemImage: "stethoscope")
                     }
                 }
 
@@ -176,7 +182,7 @@ struct BulbDetailView: View {
                     }
                     LabeledContent("Model", value: bulb.model.isEmpty ? "Unknown" : bulb.model)
                     LabeledContent("Address", value: bulb.address)
-                    LabeledContent("Status", value: bulb.reachable ? "Responding" : "Not responding")
+                    LabeledContent("Status", value: bulb.issue?.short ?? (bulb.reachable ? "Responding" : "Not responding"))
                     if let signal = bulb.signal {
                         LabeledContent("Wi-Fi signal", value: signal > -60 ? "Strong" : signal > -72 ? "Good" : "Weak")
                     }

@@ -35,11 +35,18 @@ for n in 2 3 4 5; do
   python3 scripts/fake_bulb.py shots/flaky_bulbs.log 127.0.0.$n a8bb50ffff0$n 0.35 &
   EXTRA="$EXTRA $!"
 done
+# A light on new firmware (only obeys signed changes) and one that loses half its answers.
+sudo ifconfig lo0 alias 127.0.0.6 up
+sudo ifconfig lo0 alias 127.0.0.7 up
+python3 scripts/fake_bulb.py shots/new_firmware.log 127.0.0.6 a8bb50eeee06 0 00112233445566778899aabbccddeeff 0 &
+EXTRA="$EXTRA $!"
+python3 scripts/fake_bulb.py shots/new_firmware.log 127.0.0.7 a8bb50eeee07 0.2 00112233445566778899aabbccddeeff 0.5 &
+EXTRA="$EXTRA $!"
 trap 'kill $BULB $EXTRA 2>/dev/null || true' EXIT
 sleep 1
 ifconfig | grep "inet " || true
 xcrun simctl launch --terminate-running-process "$UDID" "$BID" -LumenSelfTest
-for i in $(seq 1 45); do
+for i in $(seq 1 120); do
   DATA=$(xcrun simctl get_app_container "$UDID" "$BID" data)
   [ -f "$DATA/Documents/selftest.json" ] && break
   sleep 2
@@ -73,6 +80,7 @@ for mode in light dark; do
   shoot "mood-$mode" -LumenDemo -LumenDemoMood
   shoot "settings-$mode" -LumenDemo -LumenDemoSettings
   shoot "automations-$mode" -LumenDemo -LumenDemoAutomations
+  shoot "check-$mode" -LumenDemo -LumenDemoCheck
   shoot "welcome-$mode" -LumenDemoWelcome
   shoot "widgets-$mode" -LumenDemo -LumenDemoWidgets
 done

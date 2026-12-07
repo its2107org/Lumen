@@ -151,6 +151,46 @@ struct LightState: Codable, Hashable {
     }
 }
 
+/// Why a light didn't do what was asked.
+struct LightIssue: Codable, Hashable {
+    enum Kind: String, Codable {
+        /// It answered "no" to an unsigned change (WiZ error -32602): it needs the WiZ key or "Allow all controls".
+        case needsPermission
+        /// It refused the signature (WiZ error -32605): the key is wrong, or a clock is off.
+        case keyRejected
+        /// It answered "no" for another reason.
+        case refused
+        /// It didn't answer at all.
+        case noAnswer
+    }
+    var kind: Kind
+    var code: Int?
+    var detail: String?
+
+    /// Turns a light's "no" into a reason.
+    static func rejected(code: Int, message: String, signed: Bool) -> LightIssue {
+        switch code {
+        case -32605: LightIssue(kind: .keyRejected, code: code, detail: message)
+        case -32602 where !signed: LightIssue(kind: .needsPermission, code: code, detail: message)
+        default: LightIssue(kind: .refused, code: code, detail: message)
+        }
+    }
+
+    static let noAnswer = LightIssue(kind: .noAnswer)
+
+    var short: String {
+        switch kind {
+        case .needsPermission: "Needs WiZ permission"
+        case .keyRejected: "WiZ key not accepted"
+        case .refused: "Refused" + (code.map { " (\($0))" } ?? "")
+        case .noAnswer: "Didn't respond"
+        }
+    }
+
+    /// Whether the fix is on the WiZ side (key or settings) rather than power or Wi-Fi.
+    var isPermission: Bool { kind == .needsPermission || kind == .keyRejected }
+}
+
 /// One WiZ light (or plug) in the home.
 struct Bulb: Codable, Identifiable, Hashable {
     /// The light's hardware address, which never changes.
@@ -166,6 +206,14 @@ struct Bulb: Codable, Identifiable, Hashable {
     var state: LightState
     var reachable: Bool
     var signal: Int?
+    /// Why the last change didn't work, if it didn't. Cleared when a change works.
+    var issue: LightIssue? = nil
+
+    /// One line for under the light's name.
+    var statusLine: String {
+        if let issue { return issue.short }
+        return reachable ? state.summary : "Not responding"
+    }
 
     var kelvinRange: ClosedRange<Int> { minKelvin...max(minKelvin + 100, maxKelvin) }
 

@@ -33,6 +33,8 @@ struct RootView: View {
                 AutomationsView()
             case .findLights:
                 FindLightsView()
+            case .checkLights:
+                CheckLightsView()
             }
         }
         .tint(.accentColor)

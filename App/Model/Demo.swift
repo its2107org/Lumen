@@ -32,6 +32,7 @@ enum Demo {
         if arguments.contains("-LumenDemoSettings") { router.sheet = .settings }
         if arguments.contains("-LumenDemoMood") { router.sheet = .newMood }
         if arguments.contains("-LumenDemoAutomations") { router.sheet = .automations }
+        if arguments.contains("-LumenDemoCheck") { router.sheet = .checkLights }
     }
 
     static func sampleHome() -> HomeSetup {
@@ -130,7 +131,7 @@ enum SelfTest {
         if pilot?["dimming"] as? Int != 42 { problems.append("brightness not applied") }
 
         // Shortcut-style actions.
-        let turnedOn = await LightControl.toggleRoom(room.id.uuidString)
+        let turnedOn = await LightControl.toggleRoom(room.id.uuidString).on
         if turnedOn { problems.append("toggle should have switched the room off") }
         let offPilot = await WizLink.getPilot(bulb.address)
         if offPilot?["state"] as? Bool != false { problems.append("toggle off not applied") }
@@ -188,6 +189,8 @@ enum SelfTest {
         report["flakyMisses"] = misses
         if misses > 0 { problems.append("\(misses) of 32 switches didn't reach an unreliable light") }
 
+        await newFirmwareChecks(&report, &problems, flakyHome: flakyHome)
+
         // A light that changed address is found again.
         guard searchWorked else {
             finish(report, problems)
@@ -199,6 +202,121 @@ enum SelfTest {
         if moved.bulbs.first?.address != bulb.address { problems.append("moved light not found again") }
 
         finish(report, problems)
+    }
+
+    /// Signing, honest results, the newest tap winning, lost answers and wrong-light protection.
+    @MainActor
+    private static func newFirmwareChecks(_ report: inout [String: Any], _ problems: inout [String], flakyHome: HomeSetup) async {
+        let keyHex = "00112233445566778899aabbccddeeff"
+        let key = WizKey.decodeHex(keyHex)!
+
+        // Known answers, the same as Home Assistant's own test, on the exact bytes sent.
+        let expected = #"{"method":"setPilot","env":"pro","params":{"state":true,"sigTs":1790441723},"hmac":"vARMv4JpVsxYabcBovABd25ISBzYT8+71v0CUtpU1sg="}"#
+        let made = WizKey.signedMessage(method: "setPilot", params: ["state": true], key: key, timestamp: 1790441723).flatMap { String(data: $0, encoding: .utf8) }
+        if made != expected { problems.append("signature differs from known answer: \(made ?? "nil")") }
+        let multi = WizKey.signedMessage(method: "setPilot", params: ["temp": 2700, "state": true, "dimming": 50], key: key, timestamp: 1790441723).flatMap { String(data: $0, encoding: .utf8) }
+        if multi?.contains(#""params":{"dimming":50,"state":true,"temp":2700,"sigTs":1790441723},"hmac":"y6HusJpJFZt1YORKJjrqu98p7UL6wLLOZiJOapLLSWY=""#) != true {
+            problems.append("multi-setting signature wrong: \(multi ?? "nil")")
+        }
+        if WizKey.clean(" 00112233-44556677 8899AABBCCDDEEFF ") != keyHex { problems.append("pasted key not cleaned") }
+        let export = WizKey.readExport(Data(#"{"home":{"name":"Flat","udp_signing_key":"00112233445566778899AABBCCDDEEFF","devices":[{"mac":"a8:bb:50:00:00:01","name":"Lamp","moduleName":"ESP01"},{"mac":"a8bb50000002"}]}}"#.utf8))
+        if export.key != keyHex || export.devices.count != 2 || export.devices.first?.mac != "a8bb50000001" { problems.append("WiZ export not read: \(export)") }
+
+        // A new-firmware light (signed changes only) and one that loses half its answers.
+        let signedBulb = Bulb(id: "a8bb50eeee06", name: "Signed", address: "127.0.0.6", kind: .colour, model: "", minKelvin: 2200,
+                              maxKelvin: 6500, roomID: nil, state: .default, reachable: true, signal: nil)
+        let lossy = Bulb(id: "a8bb50eeee07", name: "Lossy", address: "127.0.0.7", kind: .colour, model: "", minKelvin: 2200,
+                         maxKelvin: 6500, roomID: nil, state: .default, reachable: true, signal: nil)
+        guard await WizLink.getPilot(signedBulb.address) != nil else {
+            problems.append("signed pretend light not running")
+            return
+        }
+        var home = HomeSetup()
+        home.bulbs = [signedBulb, lossy]
+
+        // Without a key: refused, said so, and nothing pretends it worked.
+        WizKey.testKey = nil
+        let before = await WizLink.getPilot(signedBulb.address)?["state"] as? Bool ?? true
+        var (updated, result) = await LightControl.applyReporting([signedBulb.id: .power(!before)], in: home)
+        if case .refused(let issue)? = result.results[signedBulb.id], issue.kind == .needsPermission {} else {
+            problems.append("unsigned change not reported as needing permission: \(String(describing: result.results[signedBulb.id]))")
+        }
+        if updated.bulbs.first?.state.on == !before { problems.append("refused change recorded as done") }
+        if await WizLink.getPilot(signedBulb.address)?["state"] as? Bool != before { problems.append("unsigned change was applied") }
+        if !result.sentence("Test", done: "off").contains("WiZ permission") { problems.append("Siri wording wrong: \(result.sentence("Test", done: "off"))") }
+        var checked = await LightCheck.check(LightCheck.LightResult(id: signedBulb.id, name: "Signed", address: signedBulb.address), kind: .colour)
+        if checked.verdict != .needsPermission { problems.append("check without key said \(String(describing: checked.verdict))") }
+        if !checked.signsReplies { problems.append("signed answers not noticed") }
+
+        // Wrong key: told apart from a missing one.
+        WizKey.testKey = WizKey.decodeHex("ff" + String(repeating: "ee", count: 15))
+        (_, result) = await LightControl.applyReporting([signedBulb.id: .power(!before)], in: home)
+        if case .refused(let issue)? = result.results[signedBulb.id], issue.kind == .keyRejected {} else {
+            problems.append("wrong key not reported: \(String(describing: result.results[signedBulb.id]))")
+        }
+
+        // Right key: works, and the light really changed.
+        WizKey.testKey = key
+        (updated, result) = await LightControl.applyReporting([signedBulb.id: .power(!before), lossy.id: .power(!before)], in: home)
+        if result.results[signedBulb.id] != .done { problems.append("signed change failed: \(String(describing: result.results[signedBulb.id]))") }
+        if await WizLink.getPilot(signedBulb.address)?["state"] as? Bool != !before { problems.append("signed change not applied") }
+        if !result.sentence("Test", done: "on").hasPrefix("Test on") { problems.append("Siri wording wrong when all worked") }
+        checked = await LightCheck.check(LightCheck.LightResult(id: signedBulb.id, name: "Signed", address: signedBulb.address), kind: .colour)
+        if checked.verdict != .worksWithKey { problems.append("check with key said \(String(describing: checked.verdict))") }
+        home = updated
+
+        // Lost answers: the light did it but the reply went missing. Patient resends must still end
+        // with the right state and an honest result.
+        var falseSuccess = 0, lossyMisses = 0
+        for round in 0..<8 {
+            let on = round % 2 == 0
+            let (after, outcome) = await LightControl.applyReporting([lossy.id: .power(on), signedBulb.id: .power(on)], in: home, patient: true)
+            home = after
+            for bulb in [lossy, signedBulb] {
+                var state: Bool?
+                for _ in 0..<5 where state == nil { state = await WizLink.getPilot(bulb.address)?["state"] as? Bool }
+                if state != on {
+                    lossyMisses += 1
+                    if outcome.results[bulb.id] == .done { falseSuccess += 1 }
+                }
+            }
+        }
+        report["lostAnswerMisses"] = lossyMisses
+        if falseSuccess > 0 { problems.append("\(falseSuccess) changes reported done that didn't happen") }
+        if lossyMisses > 0 { problems.append("\(lossyMisses) of 16 changes didn't land with lost answers") }
+
+        // The newest tap wins: off then on straight away must end on, on unreliable lights too.
+        var stale = 0
+        let targets = flakyHome.bulbs + [lossy]
+        var race = HomeSetup()
+        race.bulbs = targets
+        for _ in 0..<5 {
+            let ids = targets.map(\.id)
+            let offTickets = Dictionary(uniqueKeysWithValues: ids.map { ($0, Sequencer.next(for: $0)) })
+            let snapshot = race
+            let first = Task { await LightControl.applyReporting(Dictionary(uniqueKeysWithValues: ids.map { ($0, LightChange.power(false)) }), in: snapshot, patient: true, tickets: offTickets) }
+            try? await Task.sleep(for: .milliseconds(30))
+            let onTickets = Dictionary(uniqueKeysWithValues: ids.map { ($0, Sequencer.next(for: $0)) })
+            let second = await LightControl.applyReporting(Dictionary(uniqueKeysWithValues: ids.map { ($0, LightChange.power(true)) }), in: snapshot, patient: true, tickets: onTickets)
+            _ = await first.value
+            try? await Task.sleep(for: .milliseconds(400))
+            for bulb in targets {
+                var state: Bool?
+                for _ in 0..<5 where state == nil { state = await WizLink.getPilot(bulb.address)?["state"] as? Bool }
+                if state != true { stale += 1 }
+            }
+            race = second.0
+        }
+        report["staleOverrides"] = stale
+        if stale > 0 { problems.append("\(stale) times an older tap undid a newer one") }
+
+        // Wrong light: give one light another's address. The check by hardware address must catch it.
+        var mixed = HomeSetup()
+        mixed.bulbs = [Bulb(id: signedBulb.id, name: "Signed", address: lossy.address, kind: .colour, model: "", minKelvin: 2200,
+                            maxKelvin: 6500, roomID: nil, state: .default, reachable: true, signal: nil)]
+        mixed = await LightControl.refresh(mixed, allowSearch: false)
+        if mixed.bulbs.first?.reachable != false { problems.append("a different light at the same address was trusted") }
+        WizKey.testKey = nil
     }
 
     @MainActor

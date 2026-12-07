@@ -18,38 +18,61 @@ enum WizLink {
 
     // MARK: Requests
 
-    /// How long to wait after each send before sending again. WiZ lights normally answer in well under
-    /// a tenth of a second, so a lost message is resent almost at once rather than after a long pause.
-    /// Resends get further apart: most lights answer the first message, but a light dozing on Wi-Fi
-    /// can take most of a second to wake, so Lumen keeps trying for about two and a half seconds.
-    static let commandSchedule: [TimeInterval] = [0.08, 0.12, 0.2, 0.3, 0.4, 0.6, 0.8]
-    static let readSchedule: [TimeInterval] = [0.25, 0.35, 0.5]
+    /// Changes from the app: patient, like Home Assistant. A light dozing on Wi-Fi can take a second
+    /// or more to wake, so Lumen keeps resending, quickly at first and then further apart, for about
+    /// eleven seconds before saying it didn't answer.
+    static let patientSchedule: [TimeInterval] = [0.1, 0.15, 0.25, 0.5, 0.75, 1.25, 2.0, 3.0, 3.0]
+    /// Changes from widgets, Control Centre and Siri: about two and a half seconds, then an honest answer.
+    static let quickSchedule: [TimeInterval] = [0.08, 0.12, 0.2, 0.3, 0.4, 0.6, 0.8]
+    /// For a light already known not to be answering, so it can't hold the others up.
+    static let briefSchedule: [TimeInterval] = [0.1, 0.2, 0.4, 0.8]
+    static let readSchedule: [TimeInterval] = [0.25, 0.35, 0.5, 0.9]
+    /// Kept for older callers.
+    static var commandSchedule: [TimeInterval] { quickSchedule }
 
-    /// What happened to a message.
+    /// What happened to a message. Only `succeeded` means the light did it.
     enum Outcome {
-        /// The light answered (possibly with an error, e.g. a setting it doesn't support).
-        case answered([String: Any])
-        /// A newer change for the same light was sent first, so this one stopped trying.
+        /// The light answered and accepted it.
+        case succeeded([String: Any])
+        /// The light answered "no", with WiZ's error code (e.g. -32602 when a change isn't signed,
+        /// -32605 when the signature or its time is wrong).
+        case rejected(code: Int, message: String)
+        /// A newer change for the same light was sent, so this one stopped.
         case superseded
-        /// No answer at all: the light is off at the wall or has a new address.
-        case silent
+        /// No answer at all.
+        case timedOut
 
-        var reply: [String: Any]? { if case .answered(let reply) = self { reply } else { nil } }
-        var heard: Bool { if case .silent = self { false } else { true } }
+        var reply: [String: Any]? { if case .succeeded(let reply) = self { reply } else { nil } }
+        var succeeded: Bool { if case .succeeded = self { true } else { false } }
+        var answered: Bool {
+            switch self {
+            case .succeeded, .rejected: true
+            case .superseded, .timedOut: false
+            }
+        }
     }
 
-    /// Sends one message and waits for the light's answer, resending quickly because Wi-Fi drops the odd message.
+    /// Sends one message and waits for the light's answer, resending because Wi-Fi drops the odd message.
+    /// - `key`: whose turn this is (the light's hardware address); a newer change to the same light makes
+    ///   this one stop resending. Defaults to the network address.
+    /// - `ticket`: the change's place in line, if the caller already took one.
+    /// - `signed`: force signing on or off (the light check compares both); by default changes are
+    ///   signed whenever a WiZ key is set up.
     static func send(_ method: String, params: [String: Any] = [:], to address: String,
-                     schedule: [TimeInterval] = commandSchedule) async -> Outcome {
-        if offline { return .silent }
-        guard let payload = message(method, params) else { return .silent }
-        // Only changes take a ticket: a newer change to the same light makes older ones stop resending,
-        // so a late retry can never undo what you just did.
-        let ticket = method == "setPilot" ? Sequencer.next(for: address) : nil
-        let lane = method == "setPilot" ? commandQueue : backgroundQueue
+                     schedule: [TimeInterval] = quickSchedule, key: String? = nil, ticket: Int? = nil,
+                     signed: Bool? = nil) async -> Outcome {
+        if offline { return .timedOut }
+        let isChange = method == "setPilot"
+        let signingKey = (signed ?? isChange) ? WizKey.current : nil
+        if signed == true && signingKey == nil { return .rejected(code: 0, message: "No WiZ key set up") }
+        let payload = signingKey.flatMap { WizKey.signedMessage(method: method, params: params, key: $0) } ?? message(method, params)
+        guard let payload else { return .timedOut }
+        let lineKey = key ?? address
+        let ticket = isChange ? (ticket ?? Sequencer.next(for: lineKey)) : nil
+        let lane = isChange ? commandQueue : backgroundQueue
         return await withCheckedContinuation { continuation in
             lane.async {
-                continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket))
+                continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket.map { (lineKey, $0) }))
             }
         }
     }
@@ -59,11 +82,13 @@ enum WizLink {
         await send(method, params: params, to: address, schedule: schedule).reply
     }
 
-    /// Sends a message without waiting for an answer (used while a slider is being dragged).
-    static func fire(_ method: String, params: [String: Any], to address: String) {
+    /// Sends a change without waiting for an answer (used while a slider is being dragged). It takes
+    /// a place in line, so any older change still resending to that light stops.
+    static func fire(_ params: [String: Any], to address: String, key: String) {
         if offline { return }
-        guard let payload = message(method, params) else { return }
-        _ = Sequencer.next(for: address)
+        let payload = WizKey.current.flatMap { WizKey.signedMessage(method: "setPilot", params: params, key: $0) } ?? message("setPilot", params)
+        guard let payload else { return }
+        _ = Sequencer.next(for: key)
         commandQueue.async { Courier.shared.send(payload, to: address) }
     }
 
@@ -71,10 +96,11 @@ enum WizLink {
         await request("getPilot", to: address)?["result"] as? [String: Any]
     }
 
-    /// Changes a light. Returns whether the light heard it (an answer of any kind counts).
+    /// Changes a light. Returns whether the light accepted it.
     @discardableResult
-    static func setPilot(_ params: [String: Any], on address: String) async -> Bool {
-        await send("setPilot", params: params, to: address).heard
+    static func setPilot(_ params: [String: Any], on address: String, key: String? = nil,
+                         schedule: [TimeInterval] = quickSchedule) async -> Bool {
+        await send("setPilot", params: params, to: address, schedule: schedule, key: key).succeeded
     }
 
     // MARK: Finding lights
@@ -83,6 +109,8 @@ enum WizLink {
         let address: String
         let mac: String
         let pilot: [String: AnyHashable]
+        /// Newer firmware signs its own answers; such a light will want signed changes too.
+        var signsReplies = false
     }
 
     /// Asks every address on the home network whether it's a WiZ light. Takes a second or two.
@@ -98,8 +126,10 @@ enum WizLink {
     static func search(extraAddresses: [String] = [], rounds: Int = 6, minimumDuration: TimeInterval = 6) -> AsyncStream<Found> {
         AsyncStream { continuation in
             if offline { continuation.finish(); return }
-            var targets = LocalNetwork.neighbourAddresses()
-            for extra in extraAddresses where !targets.contains(extra) && LocalNetwork.parse(extra) != nil { targets.append(extra) }
+            // Addresses where lights were seen before go first, then everything else nearest first.
+            var targets = extraAddresses.filter { LocalNetwork.parse($0) != nil }
+            var seen = Set(targets)
+            for address in LocalNetwork.neighbourAddresses() where seen.insert(address).inserted { targets.append(address) }
             guard !targets.isEmpty, let payload = message("getPilot", [:]) else {
                 lastSearchReport = "This phone isn't on Wi-Fi."
                 continuation.finish()
@@ -154,27 +184,40 @@ enum WizLink {
 
     // MARK: Low level
 
-    private static func message(_ method: String, _ params: [String: Any]) -> Data? {
-        try? JSONSerialization.data(withJSONObject: ["method": method, "params": params], options: [.sortedKeys])
+    static func message(_ method: String, _ params: [String: Any]) -> Data? {
+        try? JSONSerialization.data(withJSONObject: ["method": method, "params": params], options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
     private static func exchange(_ payload: Data, method: String, address: String,
-                                 schedule: [TimeInterval], ticket: Int?) -> Outcome {
-        guard let socket = UDPSocket() else { return .silent }
+                                 schedule: [TimeInterval], ticket: (String, Int)?) -> Outcome {
+        guard let socket = UDPSocket() else { return .timedOut }
         for wait in schedule {
-            if let ticket, !Sequencer.isCurrent(ticket, for: address) { return .superseded }
+            if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
             // A send can fail for a moment (e.g. while Wi-Fi wakes up); wait briefly and try the next round.
-            if !socket.send(payload, to: address, port: port) { Thread.sleep(forTimeInterval: min(wait, 0.03)); continue }
+            if !socket.send(payload, to: address, port: port) {
+                LinkHealth.sendFailed(errno)
+                Thread.sleep(forTimeInterval: min(wait, 0.03))
+                continue
+            }
             let deadline = Date().addingTimeInterval(wait)
             while Date() < deadline {
                 guard let (data, from) = socket.receive(timeout: deadline.timeIntervalSinceNow) else { break }
                 // Only trust an answer from the light we asked, to the question we asked.
                 guard from == address, let object = decode(data) else { continue }
                 if let replyMethod = object["method"] as? String, replyMethod != method { continue }
-                if object["error"] != nil || object["result"] != nil { return .answered(object) }
+                if let error = object["error"] as? [String: Any] {
+                    LinkHealth.heard()
+                    let code = (error["code"] as? Int) ?? (error["code"] as? Double).map { Int($0) } ?? 0
+                    return .rejected(code: code, message: error["message"] as? String ?? "")
+                }
+                if let result = object["result"] as? [String: Any] {
+                    LinkHealth.heard()
+                    if result["success"] as? Bool == false { return .rejected(code: 0, message: "Not done") }
+                    return .succeeded(object)
+                }
             }
         }
-        return .silent
+        return .timedOut
     }
 
     /// Reads a light's answer, ignoring anything oversized or malformed.
@@ -208,7 +251,7 @@ enum WizLink {
                       let mac = result["mac"] as? String, !mac.isEmpty else { continue }
                 var pilot: [String: AnyHashable] = [:]
                 for (key, value) in result { if let value = value as? AnyHashable { pilot[key] = value } }
-                let light = Found(address: from, mac: mac.lowercased(), pilot: pilot)
+                let light = Found(address: from, mac: mac.lowercased(), pilot: pilot, signsReplies: object["hmac"] != nil)
                 found[from] = light
                 report(light)
             }
@@ -220,7 +263,7 @@ enum WizLink {
             // Gently: a few messages, then a short listen, so the Wi-Fi never gets swamped.
             for (index, target) in targets.enumerated() where found[target] == nil {
                 if cancelled.isSet { break }
-                if socket.send(payload, to: target, port: port) { sent += 1 } else { failedSends += 1; lastError = errno }
+                if socket.send(payload, to: target, port: port) { sent += 1 } else { failedSends += 1; lastError = errno; LinkHealth.sendFailed(errno) }
                 if index % 8 == 7 { collect(until: Date().addingTimeInterval(0.012)) }
             }
             collect(until: Date().addingTimeInterval(round == 1 ? 0.8 : 0.6))
@@ -231,6 +274,28 @@ enum WizLink {
         }
         let wifi = LocalNetwork.wifiInterface()
         lastSearchReport = "Network \(wifi?.name ?? "none") \(wifi.map { LocalNetwork.format($0.address) } ?? "-")/\(wifi.map { LocalNetwork.format($0.mask) } ?? "-") · asked \(targets.count) × \(roundsDone) · sent \(sent) · failed \(failedSends)\(failedSends > 0 ? " (error \(lastError))" : "") · replies \(answers) · lights \(found.count)"
+    }
+}
+
+/// Notes whether messages are getting out, to tell "Lumen isn't allowed on the local network" apart
+/// from one light not answering.
+enum LinkHealth {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var lastHeard = Date.distantPast
+    nonisolated(unsafe) private static var lastBlocked = Date.distantPast
+
+    static func heard() { lock.lock(); lastHeard = Date(); lock.unlock() }
+
+    static func sendFailed(_ code: Int32) {
+        // iOS refuses local sends with "no route to host" when Local Network access is off.
+        guard code == EHOSTUNREACH || code == ENETUNREACH || code == EPERM else { return }
+        lock.lock(); lastBlocked = Date(); lock.unlock()
+    }
+
+    /// Sends were refused recently and nothing has answered since.
+    static var looksBlocked: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return Date().timeIntervalSince(lastBlocked) < 30 && lastBlocked > lastHeard
     }
 }
 
@@ -263,6 +328,7 @@ final class Courier: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if socket == nil { socket = UDPSocket() }
         if socket?.send(payload, to: address, port: WizLink.port) != true {
+            LinkHealth.sendFailed(errno)
             // The network changed under us (e.g. Wi-Fi reconnected): start afresh once.
             socket = UDPSocket()
             socket?.send(payload, to: address, port: WizLink.port)
@@ -368,11 +434,11 @@ enum LocalNetwork {
     }
 
     /// Every other address on this network, nearest first. Very large networks are trimmed to the
-    /// 1,024 addresses around this phone, which covers any normal home.
+    /// 4,096 addresses around this phone, which covers any home or building network.
     static func neighbourAddresses() -> [String] {
         guard let interface = wifiInterface() else { return [] }
         var mask = interface.mask
-        if mask == 0 || ~mask > 1023 { mask = 0xFFFF_FC00 }
+        if mask == 0 || ~mask > 4095 { mask = 0xFFFF_F000 }
         let network = interface.address & mask
         let broadcast = network | ~mask
         guard broadcast > network + 1 else { return [] }

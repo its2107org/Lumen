@@ -121,14 +121,73 @@ enum LightControl {
     /// Widgets, Control Centre and shortcuts change the saved home one at a time.
     static let storeQueue = SerialRunner()
 
+    /// How a change went for one light.
+    enum LightResult: Sendable, Equatable {
+        case done
+        case refused(LightIssue)
+        case noAnswer
+        /// A newer change to the same light took over.
+        case superseded
+    }
+
+    /// What happened to a change across several lights, for Siri and shortcuts to report honestly.
+    struct Report: Sendable {
+        var results: [String: LightResult] = [:]
+        var names: [String: String] = [:]
+
+        var done: [String] { results.filter { $0.value == .done }.map(\.key) }
+        var failed: [String] {
+            results.filter { if case .refused = $0.value { true } else { $0.value == .noAnswer } }.map(\.key)
+        }
+        var allDone: Bool { failed.isEmpty }
+        var needsPermission: Bool {
+            results.values.contains { if case .refused(let issue) = $0 { issue.isPermission } else { false } }
+        }
+
+        /// e.g. "Kitchen off." or "Kitchen: 3 of 4 off. Pendant didn't respond."
+        func sentence(_ what: String, done verb: String) -> String {
+            let total = results.count
+            guard total > 0 else { return "There are no lights in \(what)." }
+            if allDone { return "\(what) \(verb)." }
+            let failedNames = failed.compactMap { names[$0] }.sorted()
+            let list = failedNames.count <= 2 ? failedNames.joined(separator: " and ") : "\(failedNames.count) lights"
+            let reason = needsPermission ? (failedNames.count == 1 ? "needs WiZ permission" : "need WiZ permission")
+                : (failedNames.count == 1 ? "didn't respond" : "didn't respond")
+            let doneCount = total - failed.count
+            if doneCount == 0 { return "\(what): \(list) \(reason). Open Lumen and tap Check my lights." }
+            return "\(what): \(doneCount) of \(total) \(verb). \(list) \(reason)."
+        }
+    }
+
     /// Applies changes to lights and returns the updated home. Lights that don't answer are looked for
     /// again on the network (their address may have changed) and tried once more.
     static func apply(_ changes: [String: LightChange], in home: HomeSetup) async -> HomeSetup {
-        var home = home
-        let targets = home.bulbs.filter { changes[$0.id] != nil }
-        guard !targets.isEmpty else { return home }
+        await applyReporting(changes, in: home).0
+    }
 
-        var failed = await send(changes, to: targets, home: &home)
+    /// The same, also saying what happened to each light.
+    /// - `patient`: the app waits longer for dozing lights than widgets and Siri do.
+    /// - `tickets`: each light's place in line, if the caller already took them (the app does, so
+    ///   it can tell which tap an answer belongs to).
+    /// - `onResult`: told about each light as soon as its outcome is known.
+    static func applyReporting(_ changes: [String: LightChange], in home: HomeSetup, patient: Bool = false,
+                               tickets: [String: Int] = [:],
+                               onResult: (@Sendable (String, LightResult) -> Void)? = nil) async -> (HomeSetup, Report) {
+        var home = home
+        var report = Report()
+        let targets = home.bulbs.filter { changes[$0.id] != nil }
+        guard !targets.isEmpty else { return (home, report) }
+        for bulb in targets { report.names[bulb.id] = bulb.name }
+        var tickets = tickets
+        for bulb in targets where tickets[bulb.id] == nil { tickets[bulb.id] = Sequencer.next(for: bulb.id) }
+        let frozenTickets = tickets
+
+        let first = await send(changes, to: targets, home: &home, patient: patient, tickets: frozenTickets)
+        var failed = Set(first.filter { $0.value == .noAnswer }.map(\.key))
+        for (id, result) in first where result != .noAnswer {
+            report.results[id] = result
+            onResult?(id, result)
+        }
         if !failed.isEmpty {
             let before = Dictionary(home.bulbs.map { ($0.id, $0.address) }, uniquingKeysWith: { first, _ in first })
             // Search straight away only if a light that was working stopped answering.
@@ -137,36 +196,48 @@ enum LightControl {
             // Only try again for lights that turned up somewhere new.
             let retry = home.bulbs.filter { failed.contains($0.id) && before[$0.id] != $0.address }
             if !retry.isEmpty {
-                let stillFailed = await send(changes, to: retry, home: &home)
-                failed = failed.subtracting(retry.map(\.id)).union(stillFailed)
+                let second = await send(changes, to: retry, home: &home, patient: false, tickets: frozenTickets)
+                for (id, result) in second where result != .noAnswer {
+                    failed.remove(id)
+                    report.results[id] = result
+                    onResult?(id, result)
+                }
             }
         }
-        // Double-check: ask each light how it looks now, and send again to any that didn't change.
-        let answered = home.bulbs.filter { changes[$0.id] != nil && !failed.contains($0.id) }
-        if !answered.isEmpty && !WizLink.offline {
-            try? await Task.sleep(for: .milliseconds(250))
-            let wrong = await mismatched(answered, comparedWith: changes)
-            if !wrong.isEmpty { _ = await send(changes, to: home.bulbs.filter { wrong.contains($0.id) }, home: &home) }
+        for id in failed {
+            report.results[id] = .noAnswer
+            onResult?(id, .noAnswer)
+            if let index = home.bulbs.firstIndex(where: { $0.id == id }) {
+                home.bulbs[index].reachable = false
+                home.bulbs[index].issue = .noAnswer
+            }
         }
-        for index in home.bulbs.indices where changes[home.bulbs[index].id] != nil {
-            home.bulbs[index].reachable = !failed.contains(home.bulbs[index].id)
+
+        // Double-check: ask each light that said yes how it looks now, and send again to any that
+        // didn't change, but only if no newer change to it has been made since.
+        let accepted = home.bulbs.filter { report.results[$0.id] == .done }
+        if !accepted.isEmpty && !WizLink.offline {
+            try? await Task.sleep(for: .milliseconds(350))
+            let wrong = await mismatched(accepted, comparedWith: changes)
+            let stillCurrent = home.bulbs.filter { wrong.contains($0.id) && Sequencer.isCurrent(frozenTickets[$0.id] ?? -1, for: $0.id) }
+            if !stillCurrent.isEmpty { _ = await send(changes, to: stillCurrent, home: &home, patient: false, tickets: frozenTickets) }
         }
-        return home
+        return (home, report)
     }
 
-    /// The lights whose on/off or brightness isn't what was just asked for.
+    /// The lights that don't look the way they were just asked to (any setting that was sent).
     private static func mismatched(_ bulbs: [Bulb], comparedWith changes: [String: LightChange]) async -> Set<String> {
         await withTaskGroup(of: String?.self) { group in
             for bulb in bulbs {
                 guard let change = changes[bulb.id] else { continue }
-                // The state was already recorded as the new one when the light answered.
+                // The state was already recorded as the new one when the light said yes.
                 let wanted = bulb.state
                 group.addTask {
                     guard let pilot = await WizLink.getPilot(bulb.address) else { return nil }
+                    // A different light at this address: don't judge (the next check will find ours).
+                    if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id { return nil }
                     let now = LightState(pilot: pilot, fallback: wanted)
-                    if now.on != wanted.on { return bulb.id }
-                    if case .brightness = change, wanted.on, bulb.kind.hasBrightness, abs(now.brightness - wanted.brightness) > 2 { return bulb.id }
-                    return nil
+                    return matches(now, wanted, change: change, kind: bulb.kind) ? nil : bulb.id
                 }
             }
             var wrong: Set<String> = []
@@ -175,43 +246,81 @@ enum LightControl {
         }
     }
 
+    /// Whether a light reads back as asked. Fades take a moment, so brightness and white are allowed a margin.
+    static func matches(_ now: LightState, _ wanted: LightState, change: LightChange, kind: LightKind) -> Bool {
+        if now.on != wanted.on { return false }
+        guard wanted.on else { return true }
+        let checkBrightness: Bool
+        let checkMode: Bool
+        switch change {
+        case .power: return true
+        case .brightness: checkBrightness = true; checkMode = false
+        case .mode: checkBrightness = false; checkMode = true
+        case .state: checkBrightness = true; checkMode = true
+        }
+        if checkBrightness, kind.hasBrightness, abs(now.brightness - wanted.brightness) > 3 { return false }
+        guard checkMode, kind != .plug, kind != .dimmable else { return true }
+        switch (now.mode, wanted.mode) {
+        case (.white(let a), .white(let b)): return !kind.hasWhiteTuning || abs(a - b) <= 150
+        case (.colour(let r1, let g1, let b1), .colour(let r2, let g2, let b2)):
+            return abs(r1 - r2) + abs(g1 - g2) + abs(b1 - b2) <= 30
+        case (.scene(let a, _), .scene(let b, _)): return a == b
+        case (_, .colour), (_, .scene): return kind != .colour
+        case (_, .white): return !kind.hasWhiteTuning
+        }
+    }
+
     static func apply(_ change: LightChange, to ids: [String], in home: HomeSetup) async -> HomeSetup {
         await apply(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { first, _ in first }), in: home)
     }
 
-    /// Returns the ids of lights that didn't answer.
-    private static func send(_ changes: [String: LightChange], to bulbs: [Bulb], home: inout HomeSetup) async -> Set<String> {
-        enum Result { case done, superseded, failed }
-        let results = await withTaskGroup(of: (String, LightState, Result).self) { group in
-            for bulb in bulbs {
+    /// Sends to each light (a few milliseconds apart, which home routers cope with better than a burst)
+    /// and records what each said. Lights that said yes get their new look recorded.
+    private static func send(_ changes: [String: LightChange], to bulbs: [Bulb], home: inout HomeSetup,
+                             patient: Bool, tickets: [String: Int]) async -> [String: LightResult] {
+        let signed = WizKey.isSet
+        let results = await withTaskGroup(of: (String, LightState, LightResult).self) { group in
+            for (position, bulb) in bulbs.enumerated() {
                 guard let change = changes[bulb.id] else { continue }
                 let newState = change.applied(to: bulb.state)
                 let params = change.params(for: bulb, newState: newState)
+                let ticket = tickets[bulb.id]
                 group.addTask {
                     if WizLink.offline { return (bulb.id, newState, .done) }
-                    // A light already known to be off at the wall gets a short try, so it can't hold others up.
-                    let schedule = bulb.reachable ? WizLink.commandSchedule : [0.1, 0.15]
-                    switch await WizLink.send("setPilot", params: params, to: bulb.address, schedule: schedule) {
-                    case .answered: return (bulb.id, newState, .done)
+                    if position > 0 { try? await Task.sleep(for: .milliseconds(20 * min(position, 12))) }
+                    // A light already known not to be answering gets a short try, so it can't hold others up.
+                    let schedule = !bulb.reachable ? WizLink.briefSchedule : (patient ? WizLink.patientSchedule : WizLink.quickSchedule)
+                    switch await WizLink.send("setPilot", params: params, to: bulb.address, schedule: schedule, key: bulb.id, ticket: ticket) {
+                    case .succeeded: return (bulb.id, newState, .done)
+                    case .rejected(let code, let message):
+                        return (bulb.id, newState, .refused(.rejected(code: code, message: message, signed: signed)))
                     case .superseded: return (bulb.id, newState, .superseded)
-                    case .silent: return (bulb.id, newState, .failed)
+                    case .timedOut: return (bulb.id, newState, .noAnswer)
                     }
                 }
             }
-            var collected: [(String, LightState, Result)] = []
+            var collected: [(String, LightState, LightResult)] = []
             for await result in group { collected.append(result) }
             return collected
         }
-        var failed: Set<String> = []
+        var outcome: [String: LightResult] = [:]
         for (id, state, result) in results {
+            outcome[id] = result
             guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { continue }
             switch result {
-            case .done: home.bulbs[index].state = state
-            case .superseded: break // A newer change is on its way and will record itself.
-            case .failed: failed.insert(id)
+            case .done:
+                home.bulbs[index].state = state
+                home.bulbs[index].reachable = true
+                home.bulbs[index].issue = nil
+            case .refused(let issue):
+                // It answered, so it's there; it just said no. Its look stays as it was.
+                home.bulbs[index].reachable = true
+                home.bulbs[index].issue = issue
+            case .superseded, .noAnswer:
+                break
             }
         }
-        return failed
+        return outcome
     }
 
     private static let sweepLock = NSLock()
@@ -237,7 +346,7 @@ enum LightControl {
     static func relocate(_ home: HomeSetup, urgent: Bool = false) async -> HomeSetup {
         guard claimSweep(urgent: urgent) else { return home }
         var home = home
-        let found = await WizLink.discover(rounds: 1)
+        let found = await WizLink.discover(extraAddresses: home.bulbs.map(\.address), rounds: 1)
         for light in found {
             if let index = home.bulbs.firstIndex(where: { $0.id == light.mac }) {
                 home.bulbs[index].address = light.address
@@ -253,7 +362,11 @@ enum LightControl {
             for bulb in home.bulbs {
                 group.addTask {
                     let reply = await WizLink.request("getPilot", to: bulb.address)
-                    return (bulb.id, reply?["result"] as? [String: Any])
+                    guard let pilot = reply?["result"] as? [String: Any] else { return (bulb.id, nil) }
+                    // The light is identified by its hardware address. If a different light now has
+                    // this network address, treat ours as missing so it's looked for.
+                    if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id { return (bulb.id, nil) }
+                    return (bulb.id, pilot)
                 }
             }
             var collected: [(String, [String: Any]?)] = []
@@ -267,6 +380,7 @@ enum LightControl {
                 home.bulbs[index].state = LightState(pilot: pilot, fallback: home.bulbs[index].state)
                 home.bulbs[index].signal = pilot["rssi"] as? Int
                 home.bulbs[index].reachable = true
+                if home.bulbs[index].issue?.kind == .noAnswer { home.bulbs[index].issue = nil }
             } else {
                 home.bulbs[index].reachable = false
                 missing = true
@@ -368,9 +482,16 @@ enum LightControl {
         return pool.map(\.state.brightness).reduce(0, +) / pool.count
     }
 
+    private final class Box<Value>: @unchecked Sendable {
+        var value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
     /// Makes a room brighter or dimmer by a step. Brighter switches it on if it's off; dimming
     /// below the lowest level switches it off.
-    static func stepRoom(_ roomID: String, by step: Int) async {
+    @discardableResult
+    static func stepRoom(_ roomID: String, by step: Int) async -> Report {
+        let box = Box(Report())
         await changeStore { home in
             let ids = ids(forRoom: roomID, in: home)
             let change: LightChange
@@ -388,30 +509,48 @@ enum LightControl {
                     change = .brightness(min(100, max(10, target)))
                 }
             }
-            return await apply(change, to: ids, in: home)
+            let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home)
+            box.value = report
+            return updated
         }
+        return box.value
     }
 
     @discardableResult
-    static func setRoom(_ roomID: String, _ change: LightChange) async -> HomeSetup {
+    static func setRoom(_ roomID: String, _ change: LightChange) async -> Report {
+        let box = Box(Report())
         await changeStore { home in
-            await apply(change, to: ids(forRoom: roomID, in: home), in: home)
+            let ids = ids(forRoom: roomID, in: home)
+            let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home)
+            box.value = report
+            return updated
         }
+        return box.value
+    }
+
+    /// Switches a room on if any of it is off... or off if any is on. Returns which way it went.
+    @discardableResult
+    static func toggleRoom(_ roomID: String) async -> (on: Bool, report: Report) {
+        let box = Box((false, Report()))
+        await changeStore { home in
+            let turnOn = !isOn(roomID: roomID, in: home)
+            let ids = ids(forRoom: roomID, in: home)
+            let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }), in: home)
+            box.value = (turnOn, report)
+            return updated
+        }
+        return box.value
     }
 
     @discardableResult
-    static func toggleRoom(_ roomID: String) async -> Bool {
-        let updated = await changeStore { home in
-            let turnOn = !isOn(roomID: roomID, in: home)
-            return await apply(.power(turnOn), to: ids(forRoom: roomID, in: home), in: home)
-        }
-        return isOn(roomID: roomID, in: updated)
-    }
-
-    static func applyMood(_ moodID: String) async {
+    static func applyMood(_ moodID: String) async -> Report {
+        let box = Box(Report())
         await changeStore { home in
             guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return home }
-            return await apply(mood.settings.mapValues { LightChange.state($0) }, in: home)
+            let (updated, report) = await applyReporting(mood.settings.mapValues { LightChange.state($0) }, in: home)
+            box.value = report
+            return updated
         }
+        return box.value
     }
 }

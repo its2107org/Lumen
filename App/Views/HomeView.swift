@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct HomeView: View {
     @State private var model = LightsModel.shared
@@ -17,6 +18,11 @@ struct HomeView: View {
                     } else if !model.newLightIDs.isEmpty {
                         newLightsBanner
                             .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    if let problem = model.networkProblem {
+                        networkBanner(problem)
+                    } else if !model.lightsNeedingPermission.isEmpty {
+                        permissionBanner
                     }
                     if let wake = hub.nextWakeUp {
                         WakeUpCard(automation: wake)
@@ -191,6 +197,55 @@ struct HomeView: View {
         } message: {
             Text("The WiZ app shows each light's address in its settings.")
         }
+    }
+
+    private func networkBanner(_ problem: LightsModel.NetworkProblem) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.title2)
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(problem == .offWiFi ? "This phone isn't on Wi-Fi" : "Lumen can't reach your network")
+                    .font(.subheadline.weight(.semibold))
+                Text(problem == .offWiFi ? "Your lights work when you're on your home Wi-Fi." : "Turn on Local Network for Lumen in Settings.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if problem == .localNetworkBlocked {
+                Button("Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+            }
+        }
+        .padding(16)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var permissionBanner: some View {
+        let count = model.lightsNeedingPermission.count
+        return HStack(spacing: 14) {
+            Image(systemName: "lock.fill")
+                .font(.title2)
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(count == 1 ? "1 light needs WiZ permission" : "\(count) lights need WiZ permission")
+                    .font(.subheadline.weight(.semibold))
+                Text("They answered but refused the change.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Fix") { router.sheet = .checkLights }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+        }
+        .padding(16)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var foundBanner: some View {
@@ -430,6 +485,9 @@ struct LightTile: View {
     @State private var suppressTap = false
 
     private var isLit: Bool { bulb.state.on && bulb.reachable }
+    /// Shown only if a light takes a while to confirm, so quick taps don't flicker.
+    @State private var slowToConfirm = false
+    private var isSending: Bool { model.sending.contains(bulb.id) }
 
     private var dimDrag: some Gesture {
         DragGesture(minimumDistance: 12)
@@ -490,10 +548,15 @@ struct LightTile: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Text(bulb.reachable ? bulb.state.summary : "Not responding")
-                    .font(.caption)
-                    .foregroundStyle(bulb.reachable ? Color.secondary : Color.orange)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if slowToConfirm {
+                        ProgressView().controlSize(.mini)
+                    }
+                    Text(slowToConfirm ? "Sending…" : bulb.statusLine)
+                        .font(.caption)
+                        .foregroundStyle(bulb.issue != nil || !bulb.reachable ? Color.orange : Color.secondary)
+                        .lineLimit(1)
+                }
             }
             .padding(14)
             .frame(maxWidth: .infinity, minHeight: 118, alignment: .leading)
@@ -525,6 +588,11 @@ struct LightTile: View {
         }
         .buttonStyle(PressableStyle())
         .simultaneousGesture(dimDrag)
+        .task(id: isSending) {
+            guard isSending else { slowToConfirm = false; return }
+            try? await Task.sleep(for: .milliseconds(700))
+            if !Task.isCancelled && isSending { slowToConfirm = true }
+        }
         .sensoryFeedback(.selection, trigger: dragStart == nil ? -1 : dragLevel / 10)
         .animation(dragStart == nil ? .smooth(duration: 0.25) : nil, value: bulb.state)
         .contextMenu {

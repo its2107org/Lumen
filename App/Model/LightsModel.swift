@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import SwiftUI
 import UIKit
 
@@ -14,6 +15,19 @@ final class LightsModel {
     private(set) var hasSearchedOnce = false
     /// Lights found by the automatic search that haven't been named yet.
     private(set) var newLightIDs: [String] = []
+    /// Lights with a change on its way that they haven't confirmed yet.
+    private(set) var sending: Set<String> = []
+    /// Something wrong with the phone's connection rather than with a light.
+    enum NetworkProblem: Equatable { case offWiFi, localNetworkBlocked }
+    private(set) var networkProblem: NetworkProblem?
+
+    /// How each light last confirmed it looked, while a change to it is unconfirmed. If the light
+    /// refuses, the screen goes back to this.
+    @ObservationIgnored private var confirmed: [String: LightState] = [:]
+    /// Which change each "sending" mark belongs to.
+    @ObservationIgnored private var sendingTicket: [String: Int] = [:]
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var onHomeNetwork = true
 
     /// Goes up with every change made in the app, so a slow status check can't overwrite a newer tap.
     @ObservationIgnored private var changeCounter = 0
@@ -30,7 +44,47 @@ final class LightsModel {
 
     private init() {
         home = HomeStore.load()
+        watchNetwork()
     }
+
+    /// Re-checks every light the moment Wi-Fi changes (e.g. arriving home, or the router restarting).
+    private func watchNetwork() {
+        guard !Demo.isDemo else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            let local = path.status == .satisfied && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+            Task { @MainActor in
+                let model = LightsModel.shared
+                let changed = model.onHomeNetwork != local
+                model.onHomeNetwork = local
+                model.updateNetworkProblem()
+                if changed && local && model.pollTask != nil {
+                    // Give the phone a moment to get its address, then look again.
+                    try? await Task.sleep(for: .seconds(1.5))
+                    await model.refreshNow()
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "lumen.network.watch", qos: .utility))
+        pathMonitor = monitor
+    }
+
+    private func updateNetworkProblem() {
+        let problem: NetworkProblem?
+        if Demo.isDemo || WizLink.offline {
+            problem = nil
+        } else if !onHomeNetwork {
+            problem = .offWiFi
+        } else if LinkHealth.looksBlocked {
+            problem = .localNetworkBlocked
+        } else {
+            problem = nil
+        }
+        if problem != networkProblem { networkProblem = problem }
+    }
+
+    /// Lights whose last change was refused because of WiZ's security settings.
+    var lightsNeedingPermission: [Bulb] { home.bulbs.filter { $0.issue?.isPermission == true } }
 
     // MARK: Reading
 
@@ -92,10 +146,56 @@ final class LightsModel {
             home.bulbs[index].state = bulb.state
             home.bulbs[index].reachable = bulb.reachable
             home.bulbs[index].address = bulb.address
+            home.bulbs[index].issue = bulb.issue
         }
     }
 
     func dismissNewLights() { newLightIDs = [] }
+
+    /// Brings addresses up to date from a search (lights are matched by hardware address).
+    func takeAddresses(from found: [WizLink.Found]) {
+        var changed = false
+        for light in found {
+            guard let index = home.bulbs.firstIndex(where: { $0.id == light.mac }) else { continue }
+            if home.bulbs[index].address != light.address { home.bulbs[index].address = light.address; changed = true }
+            if !home.bulbs[index].reachable { home.bulbs[index].reachable = true; changed = true }
+            misses[light.mac] = nil
+        }
+        if changed { HomeStore.saveInBackground(home) }
+    }
+
+    /// Takes on what "Check my lights" learned: the real model and firmware, and each light's status.
+    func takeCheckResults(_ results: [LightCheck.LightResult]) {
+        for result in results {
+            guard let index = home.bulbs.firstIndex(where: { $0.id == result.id }), let verdict = result.verdict else { continue }
+            if !result.model.isEmpty { home.bulbs[index].model = result.model }
+            switch verdict {
+            case .works, .slow, .worksWithKey:
+                home.bulbs[index].issue = nil
+                home.bulbs[index].reachable = true
+            case .needsPermission:
+                home.bulbs[index].issue = LightIssue(kind: .needsPermission, code: -32602)
+                home.bulbs[index].reachable = true
+            case .keyRejected:
+                home.bulbs[index].issue = LightIssue(kind: .keyRejected, code: -32605)
+                home.bulbs[index].reachable = true
+            case .refused(let code):
+                home.bulbs[index].issue = LightIssue(kind: .refused, code: code)
+                home.bulbs[index].reachable = true
+            case .notReachable, .wrongLight:
+                home.bulbs[index].issue = .noAnswer
+                home.bulbs[index].reachable = false
+            }
+        }
+        HomeStore.saveInBackground(home)
+    }
+
+    /// After a WiZ key is added or removed: clear the permission problems so the next tap tries again.
+    func keyChanged() {
+        WizKey.reload()
+        for index in home.bulbs.indices where home.bulbs[index].issue?.isPermission == true { home.bulbs[index].issue = nil }
+        HomeStore.saveInBackground(home)
+    }
 
     // MARK: Finding lights to add
 
@@ -202,8 +302,11 @@ final class LightsModel {
         guard Date() > quietUntil, counter == changeCounter else { return }
         var merged = home
         var visibleChange = false
+        updateNetworkProblem()
         for bulb in refreshed.bulbs {
             guard let index = merged.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
+            // A light with a change on its way keeps showing that change.
+            if sending.contains(bulb.id) { continue }
             // One missed answer can just be Wi-Fi; only call a light "not responding" after two in a row.
             var reachable = bulb.reachable
             if reachable {
@@ -218,6 +321,7 @@ final class LightsModel {
             merged.bulbs[index].reachable = reachable
             merged.bulbs[index].address = bulb.address
             merged.bulbs[index].signal = bulb.signal
+            if reachable && merged.bulbs[index].issue?.kind == .noAnswer { merged.bulbs[index].issue = nil; visibleChange = true }
         }
         if merged != home { home = merged }
         // Saving also refreshes the widgets, so only when something you'd see has changed.
@@ -298,21 +402,75 @@ final class LightsModel {
         guard !changes.isEmpty else { return }
         quietUntil = Date().addingTimeInterval(3)
         changeCounter += 1
+        var tickets: [String: Int] = [:]
+        var intended: [String: LightState] = [:]
         for index in home.bulbs.indices {
-            if let change = changes[home.bulbs[index].id] {
-                home.bulbs[index].state = change.applied(to: home.bulbs[index].state)
-            }
+            let bulb = home.bulbs[index]
+            guard let change = changes[bulb.id] else { continue }
+            if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
+            let next = change.applied(to: bulb.state)
+            home.bulbs[index].state = next
+            intended[bulb.id] = next
+            let ticket = Sequencer.next(for: bulb.id)
+            tickets[bulb.id] = ticket
+            sendingTicket[bulb.id] = ticket
+            sending.insert(bulb.id)
         }
         let snapshot = home
+        let frozen = tickets
+        let wanted = intended
         Task {
-            let updated = await LightControl.apply(changes, in: snapshot)
+            let (updated, _) = await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen) { id, result in
+                Task { @MainActor in
+                    LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id])
+                }
+            }
             for bulb in updated.bulbs where changes[bulb.id] != nil {
                 guard let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
-                home.bulbs[index].reachable = bulb.reachable
                 home.bulbs[index].address = bulb.address
             }
             scheduleSave()
         }
+    }
+
+    /// Records how a change went for one light. Only the newest change to a light gets to update
+    /// what's shown, so a slow answer to an older tap can never undo a newer one.
+    private func settle(_ id: String, _ result: LightControl.LightResult, ticket: Int, intended: LightState?) {
+        guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { return }
+        let latest = Sequencer.isCurrent(ticket, for: id)
+        // The "sending" mark goes once the change it belongs to is settled, whichever way.
+        if sendingTicket[id] == ticket {
+            sendingTicket[id] = nil
+            sending.remove(id)
+        }
+        switch result {
+        case .done:
+            if latest {
+                confirmed[id] = nil
+                home.bulbs[index].issue = nil
+                home.bulbs[index].reachable = true
+            } else if let intended {
+                // An older change landed; a newer one is still on its way. If that one fails, go back to this.
+                confirmed[id] = intended
+            }
+        case .refused(let issue):
+            guard latest else { return }
+            // It said no, so it still looks as it did.
+            if let before = confirmed[id] { home.bulbs[index].state = before }
+            confirmed[id] = nil
+            home.bulbs[index].issue = issue
+            home.bulbs[index].reachable = true
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        case .noAnswer:
+            guard latest else { return }
+            // It may have done it and the answer got lost, so keep showing what was asked, marked as unconfirmed.
+            confirmed[id] = nil
+            home.bulbs[index].issue = .noAnswer
+            home.bulbs[index].reachable = false
+        case .superseded:
+            break
+        }
+        scheduleSave()
     }
 
     /// While a slider is being dragged: updates the screen and streams the change to the lights.
@@ -322,6 +480,7 @@ final class LightsModel {
         for index in home.bulbs.indices where ids.contains(home.bulbs[index].id) {
             let bulb = home.bulbs[index]
             let next = change.applied(to: bulb.state)
+            if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
             home.bulbs[index].state = next
             pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next))
         }
@@ -339,7 +498,7 @@ final class LightsModel {
     }
 
     private func flushNow() {
-        for (_, (address, params)) in pending { WizLink.fire("setPilot", params: params, to: address) }
+        for (id, (address, params)) in pending { WizLink.fire(params, to: address, key: id) }
         pending.removeAll()
     }
 
@@ -401,14 +560,14 @@ final class LightsModel {
         Task {
             let bright: [String: Any] = kind.hasWhiteTuning ? ["state": true, "dimming": 100, "temp": 6500] : ["state": true, "dimming": 100]
             for _ in 0..<2 {
-                await WizLink.setPilot(bright, on: address)
+                await WizLink.setPilot(bright, on: address, key: "flash-" + id)
                 try? await Task.sleep(for: .milliseconds(350))
-                await WizLink.setPilot(["state": false], on: address)
+                await WizLink.setPilot(["state": false], on: address, key: "flash-" + id)
                 try? await Task.sleep(for: .milliseconds(350))
             }
             // Put it back as it was (or as you've set it since).
             let restore = self.bulb(id)?.state ?? original
-            await WizLink.setPilot(restore.pilotParams(for: kind), on: address)
+            await WizLink.setPilot(restore.pilotParams(for: kind), on: address, key: id, schedule: WizLink.patientSchedule)
             self.flashing.remove(id)
         }
     }
