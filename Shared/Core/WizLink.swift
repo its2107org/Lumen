@@ -195,7 +195,7 @@ enum WizLink {
             if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
             // A send can fail for a moment (e.g. while Wi-Fi wakes up); wait briefly and try the next round.
             if !socket.send(payload, to: address, port: port) {
-                LinkHealth.sendFailed(errno)
+                LinkHealth.sendFailed(errno, to: address)
                 Thread.sleep(forTimeInterval: min(wait, 0.03))
                 continue
             }
@@ -317,10 +317,20 @@ enum LinkHealth {
 
     static func heard() { lock.lock(); lastHeard = Date(); lock.unlock() }
 
-    static func sendFailed(_ code: Int32) {
+    nonisolated(unsafe) private static var refused: [String: Int] = [:]
+
+    static func sendFailed(_ code: Int32, to address: String? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        if let address { refused[address, default: 0] += 1 }
         // iOS refuses local sends with "no route to host" when Local Network access is off.
         guard code == EHOSTUNREACH || code == ENETUNREACH || code == EPERM else { return }
-        lock.lock(); lastBlocked = Date(); lock.unlock()
+        lastBlocked = Date()
+    }
+
+    /// How many times the phone refused to send to this address (it couldn't find it on the Wi-Fi right then).
+    static func refusals(for address: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return refused[address, default: 0]
     }
 
     /// Sends were refused recently and nothing has answered since.

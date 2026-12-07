@@ -161,6 +161,7 @@ final class LightCheck {
     nonisolated static func check(_ light: LightResult, kind: LightKind) async -> LightResult {
         var result = light
         let address = light.address
+        let refusedBefore = LinkHealth.refusals(for: address)
 
         // 1. Read it.
         var start = Date()
@@ -197,7 +198,7 @@ final class LightCheck {
             pings.append(ping.answered ? "\(elapsed(since: pingStart))" : "-")
             try? await Task.sleep(for: .milliseconds(150))
         }
-        result.steps.append(Step(label: "Quick reads (ms)", outcome: pings.joined(separator: " "), milliseconds: nil))
+        result.steps.append(Step(label: "Quick reads (ms)", outcome: pings.joined(separator: " ") + " · phone refused to send \(LinkHealth.refusals(for: address) - refusedBefore)×", milliseconds: nil))
 
         // 3. A change that changes nothing, unsigned.
         start = Date()

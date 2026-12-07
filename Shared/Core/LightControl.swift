@@ -77,7 +77,7 @@ enum LightChange: Hashable {
         switch self {
         case .power(let on): next.on = on
         case .brightness(let value): next.on = true; next.brightness = min(100, max(10, value))
-        case .mode(let mode): next.on = true; next.mode = mode
+        case .mode(let mode): next.on = true; next.mode = mode; next.mix = nil
         case .state(let full): next = full
         }
         return next
@@ -90,6 +90,8 @@ enum LightChange: Hashable {
             return ["state": on]
         case .brightness(let value):
             if bulb.kind == .plug { return ["state": true] }
+            // A colour-and-white mix is sent in full, so the light ends up exactly this bright.
+            if newState.mix != nil { return newState.pilotParams(for: bulb.kind) }
             return ["state": true, "dimming": min(100, max(10, value))]
         case .mode, .state:
             return newState.pilotParams(for: bulb.kind)

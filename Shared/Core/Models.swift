@@ -55,6 +55,10 @@ struct LightState: Codable, Hashable {
     /// 10 to 100 per cent (WiZ lights don't go lower than 10).
     var brightness: Int
     var mode: LightMode
+    /// For a light mixing colour and white (as the WiZ app and Apple Home set them): the exact red,
+    /// green, blue, cool-white and warm-white levels, scaled so the strongest is 255. Brightness then
+    /// carries how strong the mix really is, so the screen shows what the light actually gives out.
+    var mix: [Int]? = nil
 
     static let `default` = LightState(on: true, brightness: 100, mode: .white(kelvin: 2700))
 
@@ -68,10 +72,18 @@ struct LightState: Codable, Hashable {
         case .white(let kelvin):
             if kind.hasWhiteTuning { params["temp"] = kelvin }
         case .colour(let red, let green, let blue):
-            if kind.hasColour {
-                params["r"] = red
-                params["g"] = green
-                params["b"] = blue
+            if kind.hasColour, let mix, mix.count == 5 {
+                params["r"] = mix[0]
+                params["g"] = mix[1]
+                params["b"] = mix[2]
+                params["c"] = mix[3]
+                params["w"] = mix[4]
+            } else if kind.hasColour {
+                // Full strength channels, so the dimmer alone sets how bright it is.
+                let top = Double(max(red, green, blue, 1))
+                params["r"] = Int((Double(red) * 255 / top).rounded())
+                params["g"] = Int((Double(green) * 255 / top).rounded())
+                params["b"] = Int((Double(blue) * 255 / top).rounded())
             } else if kind.hasWhiteTuning {
                 params["temp"] = Self.nearestKelvin(red: red, green: green, blue: blue)
             }
@@ -133,7 +145,22 @@ struct LightState: Codable, Hashable {
         brightness = min(100, max(10, int("dimming") ?? fallback.brightness))
         let sceneID = int("sceneId") ?? 0
         let red = int("r") ?? 0, green = int("g") ?? 0, blue = int("b") ?? 0
-        if sceneID > 0 {
+        let cool = int("c") ?? 0, warm = int("w") ?? 0
+        let strongest = max(red, green, blue, cool, warm)
+        if sceneID == 0, strongest > 0, (strongest < 250 || cool > 0 || warm > 0), pilot["temp"] == nil {
+            // Channels below full strength make the light dimmer than its dimmer setting says
+            // (e.g. 100% with red 78, warm white 125 is really about half).
+            let scale = 255 / Double(strongest)
+            let full = [red, green, blue, cool, warm].map { min(255, Int((Double($0) * scale).rounded())) }
+            brightness = min(100, max(10, Int((Double(int("dimming") ?? 100) * Double(strongest) / 255).rounded())))
+            mix = full
+            // What it looks like: the colour plus the whites mixed in.
+            let r = Double(full[0]) + Double(full[4]) * 1.0 + Double(full[3])
+            let g = Double(full[1]) + Double(full[4]) * 0.72 + Double(full[3])
+            let b = Double(full[2]) + Double(full[4]) * 0.4 + Double(full[3])
+            let top = max(r, g, b, 1)
+            mode = .colour(red: Int(r / top * 255), green: Int(g / top * 255), blue: Int(b / top * 255))
+        } else if sceneID > 0 {
             mode = .scene(id: sceneID, speed: int("speed") ?? 100)
         } else if let kelvin = int("temp"), kelvin > 0 {
             mode = .white(kelvin: kelvin)

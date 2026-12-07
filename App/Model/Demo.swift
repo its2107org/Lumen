@@ -100,6 +100,16 @@ enum SelfTest {
         if LightKind(moduleName: "ESP06_SHDW9_01") != .dimmable { problems.append("dimmable model not recognised") }
         let warm = LightState(on: true, brightness: 5, mode: .white(kelvin: 2700)).pilotParams(for: .colour)
         if warm["dimming"] as? Int != 10 || warm["temp"] as? Int != 2700 { problems.append("white message wrong: \(warm)") }
+        // A colour-and-white mix at low strength (as a real light reported it) shows its real brightness,
+        // and changing brightness keeps the same mix.
+        let mixed = LightState(pilot: ["state": true, "dimming": 100, "r": 78, "g": 35, "b": 0, "c": 15, "w": 125, "sceneId": 0])
+        if abs(mixed.brightness - 49) > 1 || mixed.mix?.count != 5 { problems.append("mixed light read wrong: \(mixed)") }
+        let dimmer = LightChange.brightness(80).applied(to: mixed)
+        let mixBulb = Bulb(id: "x", name: "x", address: "127.0.0.1", kind: .colour, model: "", minKelvin: 2200, maxKelvin: 6500,
+                           roomID: nil, state: mixed, reachable: true, signal: nil)
+        let mixParams = LightChange.brightness(80).params(for: mixBulb, newState: dimmer)
+        if mixParams["w"] as? Int != 255 || mixParams["dimming"] as? Int != 80 { problems.append("mixed brightness message wrong: \(mixParams)") }
+        if LightState(pilot: mixParams).brightness != 80 { problems.append("mixed brightness doesn't read back") }
 
         // Discovery. If the build machine blocks the network search, fall back to asking it directly.
         await model.findLights()
