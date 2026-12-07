@@ -86,9 +86,9 @@ enum WizLink {
     /// Asks every address on the home network whether it's a WiZ light. Takes a second or two.
     static func discover(extraAddresses: [String] = [], rounds: Int = 2) async -> [Found] {
         if offline { return [] }
+        // Everything on the phone's own Wi-Fi, plus any address typed in by hand (if it's a home address).
         var targets = LocalNetwork.neighbourAddresses()
-        for extra in extraAddresses where !targets.contains(extra) { targets.append(extra) }
-        targets = targets.filter(LocalNetwork.isAllowedTarget)
+        for extra in extraAddresses where !targets.contains(extra) && LocalNetwork.isAllowedTarget(extra) { targets.append(extra) }
         guard !targets.isEmpty, let payload = message("getPilot", [:]) else { return [] }
         return await withCheckedContinuation { continuation in
             backgroundQueue.async {
@@ -157,19 +157,21 @@ enum WizLink {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    /// WiZ lights identify themselves with a 12-character hardware address.
+    /// WiZ lights identify themselves with a hardware address (12 hex characters, sometimes with separators).
     static func isHardwareAddress(_ mac: String) -> Bool {
-        mac.count == 12 && mac.allSatisfy(\.isHexDigit)
+        let digits = mac.filter { $0 != ":" && $0 != "-" }
+        return digits.count == 12 && digits.allSatisfy(\.isHexDigit)
     }
 
     private static func sweep(_ payload: Data, targets: [String], rounds: Int) -> [Found] {
         guard let socket = UDPSocket() else { return [] }
         var found: [String: Found] = [:]
+        let asked = Set(targets)
 
         func collect(until deadline: Date) {
             while Date() < deadline {
                 guard let (data, from) = socket.receive(timeout: max(0.01, deadline.timeIntervalSinceNow)) else { return }
-                guard LocalNetwork.isAllowedTarget(from), let object = decode(data),
+                guard asked.contains(from), let object = decode(data),
                       let result = object["result"] as? [String: Any],
                       let mac = result["mac"] as? String, Self.isHardwareAddress(mac) else { continue }
                 var pilot: [String: AnyHashable] = [:]
@@ -313,9 +315,10 @@ enum LocalNetwork {
             if address >> 16 == 0xA9FE { continue }
             candidates.append(Interface(address: address, mask: mask, name: name))
         }
-        // Wi-Fi is "en0" on the phone. Elsewhere (the simulator on a Mac) take the first private network.
-        // Never mobile data: only a home-style (private) network counts.
-        return candidates.first { $0.name == "en0" && isPrivate($0.address) } ?? candidates.first { isPrivate($0.address) }
+        // Wi-Fi is "en0" on the phone, whatever kind of addresses the router hands out (some building
+        // networks don't use the usual 192.168 kind). Elsewhere (the simulator on a Mac) take the first
+        // private network. Never mobile data.
+        return candidates.first { $0.name == "en0" } ?? candidates.first { isPrivate($0.address) }
     }
 
     private static func isPrivate(_ address: UInt32) -> Bool {
@@ -347,12 +350,26 @@ enum LocalNetwork {
         }
     }
 
-    /// Lumen only ever talks to devices inside a home network (private addresses), never to the internet.
-    /// The build checks also use this machine's own address.
+    /// Lumen only ever talks to devices on the same Wi-Fi network as the phone (or a private home
+    /// address typed in by hand), never to the wider internet. The build checks also use this machine's own address.
     static func isAllowedTarget(_ address: String) -> Bool {
         guard let value = parse(address) else { return false }
-        if value >> 24 == 127 { return true }
-        return isPrivate(value)
+        if value >> 24 == 127 || isPrivate(value) { return true }
+        guard let wifi = cachedWiFi() else { return false }
+        var mask = wifi.mask
+        if mask == 0 || ~mask > 0xFFFF { mask = 0xFFFF_0000 }
+        return value & mask == wifi.address & mask
+    }
+
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var cache: (Interface?, Date) = (nil, .distantPast)
+
+    /// The Wi-Fi details, looked up at most once a second (it's checked before every message).
+    static func cachedWiFi() -> Interface? {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        if Date().timeIntervalSince(cache.1) < 1 { return cache.0 }
+        cache = (wifiInterface(), Date())
+        return cache.0
     }
 
     /// Reads "192.168.1.40" into a number, or nil if it isn't a valid address.
