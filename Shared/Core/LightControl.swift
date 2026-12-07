@@ -141,10 +141,38 @@ enum LightControl {
                 failed = failed.subtracting(retry.map(\.id)).union(stillFailed)
             }
         }
+        // Double-check: ask each light how it looks now, and send again to any that didn't change.
+        let answered = home.bulbs.filter { changes[$0.id] != nil && !failed.contains($0.id) }
+        if !answered.isEmpty && !WizLink.offline {
+            try? await Task.sleep(for: .milliseconds(250))
+            let wrong = await mismatched(answered, comparedWith: changes)
+            if !wrong.isEmpty { _ = await send(changes, to: home.bulbs.filter { wrong.contains($0.id) }, home: &home) }
+        }
         for index in home.bulbs.indices where changes[home.bulbs[index].id] != nil {
             home.bulbs[index].reachable = !failed.contains(home.bulbs[index].id)
         }
         return home
+    }
+
+    /// The lights whose on/off or brightness isn't what was just asked for.
+    private static func mismatched(_ bulbs: [Bulb], comparedWith changes: [String: LightChange]) async -> Set<String> {
+        await withTaskGroup(of: String?.self) { group in
+            for bulb in bulbs {
+                guard let change = changes[bulb.id] else { continue }
+                // The state was already recorded as the new one when the light answered.
+                let wanted = bulb.state
+                group.addTask {
+                    guard let pilot = await WizLink.getPilot(bulb.address) else { return nil }
+                    let now = LightState(pilot: pilot, fallback: wanted)
+                    if now.on != wanted.on { return bulb.id }
+                    if case .brightness = change, wanted.on, bulb.kind.hasBrightness, abs(now.brightness - wanted.brightness) > 2 { return bulb.id }
+                    return nil
+                }
+            }
+            var wrong: Set<String> = []
+            for await id in group { if let id { wrong.insert(id) } }
+            return wrong
+        }
     }
 
     static func apply(_ change: LightChange, to ids: [String], in home: HomeSetup) async -> HomeSetup {

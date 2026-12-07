@@ -37,7 +37,8 @@ struct SettingsView: View {
                         }
                     }
                     Button {
-                        Task { await model.findLights() }
+                        router.sheet = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { router.sheet = .findLights }
                     } label: {
                         HStack {
                             Label(model.isSearching ? "Searching…" : "Find new lights", systemImage: "magnifyingglass")

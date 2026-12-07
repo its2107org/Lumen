@@ -71,14 +71,15 @@ final class LightsModel {
         if saved != home { home = saved }
         startPolling()
         if home.bulbs.isEmpty, !hasSearchedOnce {
-            Task { await findLights() }
+            hasSearchedOnce = true
+            if Router.shared.sheet == nil { Router.shared.sheet = .findLights }
         } else if Date().timeIntervalSince(lastAutoSearch) > 10 * 60 {
             // Quietly look for new lights a moment after opening, at most every ten minutes.
             lastAutoSearch = Date()
             Task {
                 // After the first status check, so it never competes with your first tap.
                 try? await Task.sleep(for: .seconds(4))
-                await findLights(quietly: true)
+                await search(quietly: true)
             }
         }
     }
@@ -95,6 +96,84 @@ final class LightsModel {
     }
 
     func dismissNewLights() { newLightIDs = [] }
+
+    // MARK: Finding lights to add
+
+    /// Lights that answered the last search, in the order they answered.
+    private(set) var found: [WizLink.Found] = []
+    /// Found lights that aren't in Lumen yet.
+    var waiting: [WizLink.Found] { found.filter { light in !home.bulbs.contains { $0.id == light.mac } } }
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    /// The quiet search's finds are only shown as a banner, until you look at them.
+    private(set) var hasUnseenFinds = false
+
+    func markFindsSeen() { hasUnseenFinds = false }
+
+    /// Searches the Wi-Fi thoroughly (several rounds, about six seconds), listing each light as it answers.
+    /// Lights already in Lumen get their address brought up to date on the way.
+    func search(quietly: Bool = false, extraAddress: String? = nil) async {
+        if isSearching { return }
+        isSearching = true
+        lastSearchMessage = nil
+        if !quietly { found = [] }
+        defer { isSearching = false; hasSearchedOnce = true }
+        for await light in WizLink.search(extraAddresses: extraAddress.map { [$0] } ?? []) {
+            if let index = home.bulbs.firstIndex(where: { $0.id == light.mac }) {
+                home.bulbs[index].address = light.address
+                home.bulbs[index].reachable = true
+                misses[light.mac] = nil
+            }
+            if let index = found.firstIndex(where: { $0.mac == light.mac }) { found[index] = light } else { found.append(light) }
+        }
+        HomeStore.saveInBackground(home)
+        if quietly {
+            if !waiting.isEmpty {
+                hasUnseenFinds = true
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+        } else if found.isEmpty {
+            lastSearchMessage = "No lights answered."
+        }
+    }
+
+    /// Adds a found light to Lumen, reading what kind of light it is first.
+    func add(_ light: WizLink.Found) async {
+        guard !home.bulbs.contains(where: { $0.id == light.mac }) else { return }
+        var pilot: [String: Any] = [:]
+        for (key, value) in light.pilot { pilot[key] = value.base }
+        let details = await WizLink.details(light.address)
+        guard !home.bulbs.contains(where: { $0.id == light.mac }) else { return }
+        let model = details?.model ?? ""
+        home.bulbs.append(Bulb(
+            id: light.mac,
+            name: LightControl.freshName(in: home),
+            address: light.address,
+            kind: model.isEmpty ? .colour : LightKind(moduleName: model),
+            model: model,
+            minKelvin: details?.minKelvin ?? 2200,
+            maxKelvin: details?.maxKelvin ?? 6500,
+            roomID: nil,
+            state: LightState(pilot: pilot),
+            reachable: true,
+            signal: pilot["rssi"] as? Int
+        ))
+        newLightIDs.append(light.mac)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        HomeStore.saveInBackground(home)
+    }
+
+    func addAll() async {
+        await withTaskGroup(of: Void.self) { group in
+            for light in waiting { group.addTask { await self.add(light) } }
+        }
+    }
+
+    /// Flashes a found light (not yet added) so you can tell which it is.
+    func flash(_ light: WizLink.Found) {
+        let temp = Bulb(id: light.mac, name: "", address: light.address, kind: .colour, model: "", minKelvin: 2200,
+                        maxKelvin: 6500, roomID: nil, state: LightState(pilot: light.pilot.mapValues { $0.base }), reachable: true, signal: nil)
+        identify(temp)
+    }
 
     func appWentToBackground() {
         pollTask?.cancel()
