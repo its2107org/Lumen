@@ -127,7 +127,11 @@ enum SelfTest {
         var after: [String: String] = [:]
         for (key, value) in pilot ?? [:] { after[key] = "\(value)" }
         report["after"] = after
-        if pilot?["r"] as? Int != 255 || pilot?["b"] as? Int != 128 { problems.append("colour not applied: \(String(describing: pilot))") }
+        if pilot?["r"] as? Int != 255 || pilot?["b"] as? Int != 128 {
+            let raw = await WizLink.send("getPilot", to: bulb.address, schedule: WizLink.patientSchedule)
+            let saved = HomeStore.load().bulbs.first { $0.id == bulb.id }
+            problems.append("colour not applied: \(String(describing: pilot)) at \(bulb.address), saved \(saved?.address ?? "-") \(String(describing: saved?.issue)), read again: \(raw)")
+        }
         if pilot?["dimming"] as? Int != 42 { problems.append("brightness not applied") }
 
         // Shortcut-style actions.

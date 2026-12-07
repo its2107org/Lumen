@@ -60,6 +60,7 @@ if [ -f "$DATA/Documents/selftest.json" ]; then
 d=json.load(open("shots/selftest.json"))
 for p in d.get("problems",[]): print("::error::" + str(p)[:900])
 print("::notice::" + json.dumps({k:v for k,v in d.items() if k not in ("problems","found","after")})[:900])' || true
+  grep -q '"all passed"' shots/selftest.json || { head -c 3000 shots/fake_bulb.log | tr '\n' '|' | sed 's/^/::notice::bulb log /'; echo; }
   grep -q '"all passed"' shots/selftest.json || { echo "::error::Self-check against the pretend light failed"; exit 1; }
 else
   echo "::error::Self-check produced no result"
