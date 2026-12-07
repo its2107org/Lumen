@@ -150,7 +150,7 @@ struct MoodsWidget: Widget {
                 if entry.home.moods.isEmpty {
                     VStack(spacing: 6) {
                         Image(systemName: "sparkles").font(.title2).foregroundStyle(.secondary)
-                        Text("Save a mood in Lumen to see it here").font(.caption).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                        Text("No moods yet").font(.caption).multilineTextAlignment(.center).foregroundStyle(.secondary)
                     }
                 } else {
                     MoodButtons(moods: Array(entry.home.moods.prefix(4)), columns: 2)

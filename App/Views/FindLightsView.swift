@@ -26,7 +26,6 @@ struct FindLightsView: View {
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(headline).font(.headline)
-                            Text(subline).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .padding(.vertical, 4)
@@ -39,14 +38,11 @@ struct FindLightsView: View {
                         }
                     } header: {
                         Text("Lights on your Wi-Fi")
-                    } footer: {
-                        Text("Tap Flash to see which light it is.")
                     }
                 }
 
                 if !model.isSearching && model.found.isEmpty {
                     Section {
-                        Text("Check the lights are switched on at the wall and this phone is on the same Wi-Fi.")
                         Text(WizLink.lastSearchReport)
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.tertiary)
@@ -99,8 +95,6 @@ struct FindLightsView: View {
                     Task { await model.search(extraAddress: value) }
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("The WiZ app shows each light's address in its settings.")
             }
             .animation(.smooth, value: model.found.map(\.mac))
         }
@@ -117,9 +111,6 @@ struct FindLightsView: View {
         return waiting == 0 ? "All \(model.found.count) lights added" : "\(model.found.count) found · \(waiting) to add"
     }
 
-    private var subline: String {
-        model.isSearching ? "Lights that are dozing can take a few seconds to answer." : "Searched every address on your Wi-Fi."
-    }
 
     private func row(_ light: WizLink.Found) -> some View {
         let state = LightState(pilot: light.pilot.mapValues { $0.base })

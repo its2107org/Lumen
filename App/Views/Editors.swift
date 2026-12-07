@@ -186,10 +186,6 @@ struct MoodEditor: View {
                             }
                         }
                     }
-                } footer: {
-                    Text(existing == nil
-                         ? "Saves how the ticked lights look right now, including lights that are off."
-                         : "Tap Update to save how the ticked lights look right now.")
                 }
                 Section("Icon") {
                     SymbolGrid(symbols: Symbols.moods, selection: $symbol)
@@ -279,8 +275,6 @@ struct SetUpLightsView: View {
                     ForEach(ordered) { bulb in
                         SetUpRow(bulb: bulb, isNew: model.newLightIDs.contains(bulb.id), addRoom: { addingRoom = true })
                     }
-                } footer: {
-                    Text("Tap Flash and watch which light blinks, then give it a name and a room.")
                 }
             }
             .navigationTitle("Your lights")

@@ -24,9 +24,7 @@ struct CheckLightsView: View {
                     }
                     .disabled(check.isRunning || model.bulbs.isEmpty)
                 } footer: {
-                    Text(check.finishedAt == nil
-                         ? "Tests every light on its own, without changing how it looks. Takes about a minute."
-                         : check.summary)
+                    if check.finishedAt != nil { Text(check.summary) }
                 }
 
                 if check.needsPermission || check.keyRejected || !model.lightsNeedingPermission.isEmpty {
@@ -51,10 +49,6 @@ struct CheckLightsView: View {
                         }
                     } header: {
                         Text("Other devices")
-                    } footer: {
-                        if !check.knownButMissing.isEmpty {
-                            Text("These are in your WiZ home but didn't answer here. Check they're switched on at the wall and on the same Wi-Fi as this phone.")
-                        }
                     }
                 }
 
@@ -63,8 +57,6 @@ struct CheckLightsView: View {
                         ShareLink(item: check.reportText) {
                             Label("Share the result", systemImage: "square.and.arrow.up")
                         }
-                    } footer: {
-                        Text("Plain text: each light's model, address and how it answered. Your WiZ key is never included.")
                     }
                 }
 
@@ -118,19 +110,19 @@ struct PermissionFixSection: View {
     var body: some View {
         Section {
             if keyRejected {
-                Text("Your lights didn't accept the WiZ key in Lumen. It may be from a different WiZ home, or out of date. Export it again from the WiZ app (steps below) and choose the new file.")
+                Text("Key not accepted. Export it again from the WiZ app.")
             } else {
-                Text("Newer WiZ lights only obey apps that have permission. Either of these fixes it:")
+                Text("Do one of these in the WiZ app:")
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("Easiest: allow all controls").font(.subheadline.weight(.semibold))
-                Text("In the WiZ app, open Settings, then Security, and choose **Allow all controls**. Then come back and tap Check again.")
+                Text("Allow all controls").font(.subheadline.weight(.semibold))
+                Text("Settings › Security › Allow all controls")
                     .font(.subheadline)
             }
             .padding(.vertical, 2)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Most secure: give Lumen your WiZ key").font(.subheadline.weight(.semibold))
-                Text("In the WiZ app, open your home's settings, then **Integrations**, then **Local integrations**, and export. Save the file, then tap **Choose WiZ file** below.")
+                Text("Or add your WiZ key").font(.subheadline.weight(.semibold))
+                Text("Home settings › Integrations › Local integrations › Export, then Choose WiZ file below")
                     .font(.subheadline)
             }
             .padding(.vertical, 2)
@@ -176,7 +168,7 @@ struct WizKeySection: View {
         } header: {
             Text("WiZ key")
         } footer: {
-            Text("Only needed if your lights need permission. The key stays in this iPhone's keychain, shared only with Lumen's widgets, and is never sent anywhere.")
+            Text("Kept on this iPhone only.")
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.json, .plainText, .data]) { result in
             guard case .success(let url) = result else { return }
@@ -191,9 +183,9 @@ struct WizKeySection: View {
             if let key = read.key, WizKey.save(key) {
                 isSet = true
                 model.keyChanged()
-                message = "Key added" + (read.devices.isEmpty ? "." : ", and \(read.devices.count) WiZ devices noted.") + " Tap Check again to test it."
+                message = "Key added."
             } else {
-                message = "That file doesn't contain a WiZ key. Use the export from the WiZ app's Local integrations."
+                message = "No WiZ key in that file."
             }
         }
         .alert("Paste your WiZ key", isPresented: $pasting) {
@@ -204,15 +196,15 @@ struct WizKeySection: View {
                 if WizKey.save(pasted) {
                     isSet = true
                     model.keyChanged()
-                    message = "Key added. Tap Check again to test it."
+                    message = "Key added."
                 } else {
-                    message = "That isn't a WiZ key. It should be 32 letters (a to f) and numbers."
+                    message = "Not a valid key."
                 }
                 pasted = ""
             }
             Button("Cancel", role: .cancel) { pasted = "" }
         } message: {
-            Text("It's the \"udp_signing_key\" in the WiZ export file.")
+            Text("udp_signing_key from the WiZ export")
         }
     }
 }

@@ -17,7 +17,7 @@ struct AutomationsView: View {
                     ContentUnavailableView {
                         Label("Lumen needs Apple Home", systemImage: "house.badge.exclamationmark")
                     } description: {
-                        Text("Automations run on your Apple TV or HomePod. Allow Lumen to use Home in Settings.")
+                        Text("Allow Lumen to use Home in Settings.")
                     } actions: {
                         Button("Open Settings") {
                             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
@@ -70,7 +70,7 @@ struct AutomationsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Add your lights to Apple Home first")
                             .font(.headline)
-                        Text("Automations run on your home hub, which needs to know your lights. Tap Add a light, then scan the code on the light or its box.")
+                        Text("Tap Add a light and scan the code on the light or its box.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -97,8 +97,6 @@ struct AutomationsView: View {
                             let doomed = offsets.map { hub.automations[$0] }
                             Task { for automation in doomed { await hub.delete(automation) } }
                         }
-                    } footer: {
-                        Text("These run on your Apple TV or HomePod, so they work even when your phone is away or switched off.")
                     }
                 }
                 Section {
@@ -111,7 +109,7 @@ struct AutomationsView: View {
     }
 
     private var wizHelp: String {
-        "New lights: scan the code on the box. Lights you already use: in the WiZ app, open Settings, then Integrations, then Matter, to get their code."
+        "Scan the code on the box. For lights already set up, get the code in the WiZ app: Settings › Integrations › Matter."
     }
 
     private var addLightButton: some View {
@@ -284,7 +282,7 @@ struct AutomationEditor: View {
             DayPicker(days: $automation.days)
         } footer: {
             if automation.kind == .wakeUp {
-                Text("Fully bright at \(endTime). Set it to finish when your alarm goes off.")
+                Text("Full brightness at \(endTime)")
             }
         }
     }
@@ -326,8 +324,6 @@ struct AutomationEditor: View {
                 Picker("Switch off after", selection: $automation.minutes) {
                     ForEach([1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120], id: \.self) { Text("\($0) min").tag($0) }
                 }
-            } footer: {
-                Text("Whenever one of these lights is switched on, from anywhere, it goes off again after this long.")
             }
         case .timedOff, .leave:
             EmptyView()

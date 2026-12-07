@@ -63,7 +63,7 @@ struct WelcomeView: View {
             VStack(spacing: 10) {
                 Text("Lumen")
                     .font(.system(size: 40, weight: .bold, design: .rounded))
-                Text(model.isSearching ? "Looking for your WiZ lights…" : "Control your WiZ lights directly over your home Wi-Fi.")
+                Text(model.isSearching ? "Searching…" : "WiZ lights, directly over Wi-Fi.")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -75,8 +75,7 @@ struct WelcomeView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(message, systemImage: "wifi.exclamationmark")
                         .font(.headline)
-                    Text("Check your phone is on the same Wi-Fi as the lights, and that the lights are switched on at the wall.")
-                    Text("If you tapped Don't Allow when asked about devices on your network, turn on Local Network for Lumen in Settings.")
+                    Text("Check Local Network is on for Lumen in Settings.")
                     Text(searchDetail)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.tertiary)
@@ -130,8 +129,6 @@ struct WelcomeView: View {
                 Task { await model.findLights(extraAddress: value) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The WiZ app shows each light's address in its settings.")
         }
     }
 }

@@ -100,18 +100,14 @@ struct SettingsView: View {
                     LabeledContent("This phone's address", value: LocalNetwork.ownAddress() ?? "Not on Wi-Fi")
                 } header: {
                     Text("About")
-                } footer: {
-                    Text("Lumen talks to your lights directly over your home Wi-Fi. Nothing goes through the internet, and it works alongside the WiZ app and Apple Home.")
                 }
 
                 Section {
-                    Label("No internet, no account, no tracking", systemImage: "wifi.slash")
-                    Label("Your rooms, names and moods are kept in the iPhone's encrypted keychain (256-bit, quantum-resistant)", systemImage: "lock.shield")
-                    Label("Only talks to devices on your home network", systemImage: "house")
+                    Label("No account or internet", systemImage: "wifi.slash")
+                    Label("Stored encrypted on this iPhone", systemImage: "lock.shield")
+                    Label("Home network only", systemImage: "house")
                 } header: {
                     Text("Privacy and security")
-                } footer: {
-                    Text("WiZ lights only understand plain, unencrypted messages on your home Wi-Fi. That's how WiZ built them, so it can't be changed by an app. Keep your Wi-Fi password private and your lights stay safe.")
                 }
             }
             .navigationTitle("Settings")
@@ -136,13 +132,11 @@ struct SettingsView: View {
                     }
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Only needed if a light doesn't turn up by itself. The WiZ app shows each light's address under its settings.")
             }
             .alert("That isn't a home network address", isPresented: $invalidAddress) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("It should look like 192.168.1.40. Lumen only talks to devices on your home Wi-Fi.")
+                Text("For example 192.168.1.40")
             }
         }
     }
@@ -189,8 +183,6 @@ struct BulbDetailView: View {
                 }
                 Section {
                     Button("Forget this light", role: .destructive) { confirmForget = true }
-                } footer: {
-                    Text("It will come back next time you search for lights.")
                 }
             }
             .navigationTitle(bulb.name)

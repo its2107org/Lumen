@@ -128,7 +128,7 @@ struct HomeView: View {
                             }
                     }
                     Button { router.sheet = .newMood } label: {
-                        Label(model.moods.isEmpty ? "Save how your lights look now" : "New", systemImage: "plus")
+                        Label(model.moods.isEmpty ? "New mood" : "New", systemImage: "plus")
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 16)
                             .frame(height: 52)
@@ -194,8 +194,6 @@ struct HomeView: View {
                 Task { await model.findLights(extraAddress: value) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The WiZ app shows each light's address in its settings.")
         }
     }
 
@@ -205,11 +203,13 @@ struct HomeView: View {
                 .font(.title2)
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text(problem == .offWiFi ? "This phone isn't on Wi-Fi" : "Lumen can't reach your network")
+                Text(problem == .offWiFi ? "This phone isn't on Wi-Fi" : "No access to local network")
                     .font(.subheadline.weight(.semibold))
-                Text(problem == .offWiFi ? "Your lights work when you're on your home Wi-Fi." : "Turn on Local Network for Lumen in Settings.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if problem == .localNetworkBlocked {
+                    Text("Turn on Local Network in Settings")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if problem == .localNetworkBlocked {
@@ -234,9 +234,6 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(count == 1 ? "1 light needs WiZ permission" : "\(count) lights need WiZ permission")
                     .font(.subheadline.weight(.semibold))
-                Text("They answered but refused the change.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             Spacer()
             Button("Fix") { router.sheet = .checkLights }
@@ -257,9 +254,6 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(count == 1 ? "New light on your Wi-Fi" : "\(count) new lights on your Wi-Fi")
                     .font(.subheadline.weight(.semibold))
-                Text("Add them to Lumen.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             Spacer()
             Button("Review") { router.sheet = .findLights }
@@ -287,9 +281,6 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(count == 1 ? "New light found" : "\(count) new lights found")
                     .font(.subheadline.weight(.semibold))
-                Text("Give them names and rooms.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             Spacer()
             Button("Set up") { router.sheet = .setUpLights }
@@ -315,12 +306,9 @@ struct HomeView: View {
                     .font(.title2)
                     .foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Name your lights and put them in rooms")
+                    Text("Set up lights")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("Each light flashes so you can tell which is which.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
