@@ -1,6 +1,6 @@
 # Lumen: plan to make light control reliable
 
-*Revised 7 December 2026 after ChatGPT's review. Nothing here has been built yet.*
+*Revised 7 December 2026 after ChatGPT's and Gemini's reviews. Nothing here has been built yet.*
 
 **Short version (revised).** First, Lumen will stop pretending: every tap shows whether each light really confirmed it, and a built-in "Check my lights" run proves what is actually wrong with each device, signing included, without you testing anything by hand. Then the proven fixes follow. Persistent connections and lights-report-themselves come later, only if the check shows they're needed.
 
@@ -40,7 +40,6 @@ Source: [pywizlight bulb.py](https://raw.githubusercontent.com/sbidy/pywizlight/
 - WiZ lights made since 2021 can join Apple Home through Matter (WiZ app → Integrations → Matter, firmware 1.29 or newer).
 - But through Matter you get only on/off, brightness and colour: no WiZ scenes.
 - User reports for WiZ over Matter are poor: frequent "No response" ([Home Assistant community](https://community.home-assistant.io/t/feedback-wiz-bulbs-a-product-to-avoid-to-use-with-matter/774987), [Homey community](https://community.homey.app/t/wiz-matter-local-or-cloud/139601), [MacRumors](https://forums.macrumors.com/threads/help-matter-devices-have-no-response-in-apple-home.2433800)).
-- One Home Assistant report says switching off also fails over Matter on firmware 1.38 ([issue 177463](https://github.com/home-assistant/core/issues/177463)).
 - With a home hub, Apple sends an app's command phone → Apple TV → light: two network hops instead of one ([Apple developer forums](https://developer.apple.com/forums/thread/788785)).
 - Matter over Wi-Fi also depends on router features (IPv6, multicast) that apartment and internet-provider routers often get wrong ([connectivity guide](https://riddix.github.io/home-assistant-matter-hub/guides/connectivity-issues)).
 
@@ -58,6 +57,9 @@ Source: [pywizlight bulb.py](https://raw.githubusercontent.com/sbidy/pywizlight/
 - **Signing isn't proven yet.** The error code alone doesn't prove it. WiZ has two security settings ("Only verified controls" and "Allow all controls"), and one report shows a 1.38 bulb accepting on and brightness but refusing off. So the app must test, not assume.
 - **An old command can undo a new tap.** Lumen's read-back check can resend an older command after a newer tap, and the slider uses a separate path. Longer retries would make "off then quickly on" more likely to end off.
 - **Keep checking, even with push.** Home Assistant still checks lights regularly, and iPhones pause apps. Push alone isn't safe.
+- **"Replaced by a newer tap" also counts as success today** (Gemini, confirmed in the code). Lumen needs a proper result, not a yes/no.
+- **Widgets, Control Centre and Siri** run the same code in small, short-lived helpers. They need the signing key too, and they can't wait 13 seconds.
+- **Error codes mean different things.** "Invalid params" (-32602) usually means unsigned; "Security error" (-32605) means a wrong key or a clock that's off (e.g. a light that just got power back). They need different fixes.
 - **Wrong-light risk.** Lumen trusts a saved address without checking the light's hardware ID. If the router hands that address to another WiZ light, Lumen could control the wrong lamp. On big networks it also scans only part of the range.
 
 ---
@@ -75,7 +77,8 @@ Keep direct control on your Wi-Fi and Apple Home for automations, but change the
 - Each light keeps two states: what you **asked** for and what the light last **confirmed**.
 - A tap changes the screen at once with a small "sending" mark. If the light refuses, the screen goes back and says why. If there's no answer, it says "Couldn't confirm".
 - Rooms, widgets and Siri report real results, e.g. "8 of 9 lights off. Hallway didn't respond."
-- Only a reply that says **success** counts.
+- Every send ends in exactly one of: **succeeded**, **refused** (with the error code), **replaced by a newer tap**, or **no answer**. Only "succeeded" counts as done.
+- After a tap's retries fail, the light shows the problem straight away. The longer grace period is only for background checks, never for something you just tapped.
 
 **What you notice:** the app never claims a light switched when it didn't.
 
@@ -87,18 +90,22 @@ One button in Settings (and offered automatically the first time a light refuses
 - sends a harmless test (for example a 1% brightness nudge and back), first unsigned, then signed if a key is set up, and reads back each time;
 - times each answer and records the exact error.
 
+Lumen also spots lights that need signing as soon as it finds them (newer firmware marks its replies with `"env":"pro"`), so it can warn you before a tap fails. Each refusal's exact error code is kept, so "missing key" and "wrong key or clock" get different advice.
+
 It ends with one plain result per light ("Works", "Needs WiZ permission", "Slow but works", "Not reachable") and a single **Share** button. No passwords or keys are ever included in what's shared.
 
 **"Needs WiZ permission"** only shows when the test proves signing makes the difference. Then Lumen offers the fix:
 
 - **Easiest:** turn on **Allow all controls** in the WiZ app (exact steps shown, button opens the WiZ app).
-- **Most secure:** export from the WiZ app (**Home settings → Integrations → Local integrations → Export**) and pick the file in Lumen. Lumen keeps only the key, in the iPhone's keychain, on this phone only, and widgets can use it. The export also gives Lumen the full list of your WiZ devices (see 3.5).
+- **Most secure:** export from the WiZ app (**Home settings → Integrations → Local integrations → Export**) and pick the file in Lumen, or paste the 32-character key. Lumen keeps only the key, in the iPhone's keychain shared with Lumen's widgets (stays on this phone; works on the Lock Screen after the first unlock). The export also gives Lumen the full list of your WiZ devices (see 3.5).
 
 ### 3.3 The newest tap always wins
 
 - Every action on a light gets a running number. Before any resend, correction or screen update, Lumen checks it's still the newest one; if not, it's dropped.
 - The slider, the final slider value, taps, widgets and Siri all go through this one path.
 - The read-back check covers everything you asked for (power, brightness, warmth, colour, scene), and waits for fades to finish.
+- Room and All off commands go to each light 20 ms apart instead of all at once, which apartment routers handle better.
+- Widgets, Control Centre and Siri use a quick mode: signed, about 2–3 seconds of retries, then an honest answer.
 - Resends become more patient (Home Assistant's pattern: about 0.75, 2.25, 5 and 8 seconds), which is only safe because of the running number.
 
 **What you notice:** "off, then quickly on" ends on. Dozing lights catch up instead of being written off.
@@ -137,9 +144,9 @@ Automations (wake-up fade, timers, arrive/leave) stay in Apple Home so your Appl
 ## 5. Technical summary (for reviewers)
 
 - **App:** native SwiftUI, iOS 26, https://github.com/its2107org/Lumen. Network: `Shared/Core/WizLink.swift`; changes and re-finding: `Shared/Core/LightControl.swift`; app state and polling: `App/Model/LightsModel.swift`.
-- **Phase 1:** requested vs confirmed state; success-only ack (`result.success == true`); per-light results returned to UI, widgets and App Intents.
-- **Phase 2:** in-app diagnostic: `getSystemConfig`/`getModelConfig`, unsigned vs signed nudge-and-readback, timings, errors; shareable report with key, export link and raw file excluded. Key from the WiZ export file via Files import, stored as a device-only shared Keychain item. Signing: compact `params` JSON incl. `sigTs`, base64 HMAC-SHA256 keyed by hex-decoded `udp_signing_key`, `env:"pro"`; signed once per logical request and the same bytes resent; `registration` signed when a key exists.
-- **Phase 3:** per-bulb monotonic sequence numbers gating retries, corrective writes and UI updates; slider previews on the same path; full-field readback with fade allowance; pywizlight backoff.
+- **Phase 1:** requested vs confirmed state; replace `Outcome.heard` (which treats `.superseded` and error replies as success) with `succeeded / rejected(code,message) / superseded / timedOut`; per-light results returned to UI, widgets and App Intents.
+- **Phase 2:** in-app diagnostic: `getSystemConfig`/`getModelConfig`, unsigned vs signed nudge-and-readback, timings, errors; shareable report with key, export link and raw file excluded. Key from the WiZ export file via Files import, stored as a device-only shared Keychain item. Signing: compact `params` JSON incl. `sigTs`, base64 HMAC-SHA256 keyed by hex-decoded `udp_signing_key`, `env:"pro"`; `params` serialized once to compact bytes and spliced verbatim into the envelope, so the signed bytes are exactly the sent bytes; signed once per logical request and re-signed if older than 30 s (the bulb rejects ~60 s); `env:"pro"` in getPilot replies flags signing-required at discovery; -32602 and -32605 recorded separately; `registration` signed when a key exists.
+- **Phase 3:** per-bulb monotonic sequence numbers gating retries, corrective writes and UI updates; slider previews on the same path; full-field readback with fade allowance; pywizlight backoff in the app; one-shot extension mode (≤3 s, no listeners) for widgets and intents; 20 ms stagger for group commands; active-tap failure surfaced immediately, passive availability on a grace period.
 - **Phase 4:** polling fallback with grace period; re-read on unlock, resume and Wi-Fi change; distinguish off-network, Local Network denied, and single bulb unreachable.
-- **Phase 5:** MAC as identity, IP as cached location, validate MAC on every reply; full-subnet sweep; WiZ export as expected inventory.
-- **Deferred:** persistent per-bulb sockets, push on 38900, multicast entitlement, Apple Home fallback.
+- **Phase 5:** MAC as identity, IP as cached location, validate MAC on every reply; full-subnet sweep, known addresses probed first; WiZ export as expected inventory.
+- **Deferred:** persistent per-bulb sockets, push on 38900, multicast entitlement, Apple Home fallback. If push is built later: close on background, rebind/re-register/refresh on active and on NWPathMonitor changes, SO_REUSEADDR, polling fallback if bind fails, never in extensions; prefer NWConnection for long-lived sockets; relocate must tear down and reopen the per-bulb socket.
