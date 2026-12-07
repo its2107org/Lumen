@@ -15,36 +15,60 @@ enum WizLink {
 
     // MARK: Requests
 
-    /// Sends one message and waits for the light's answer, trying a few times because Wi-Fi drops the odd message.
-    static func request(_ method: String, params: [String: Any] = [:], to address: String,
-                        timeout: TimeInterval = 0.45, attempts: Int = 3) async -> [String: Any]? {
-        if offline { return nil }
-        guard let payload = message(method, params) else { return nil }
+    /// How long to wait after each send before sending again. WiZ lights normally answer in well under
+    /// a tenth of a second, so a lost message is resent almost at once rather than after a long pause.
+    static let commandSchedule: [TimeInterval] = [0.1, 0.15, 0.25, 0.35, 0.45]
+    static let readSchedule: [TimeInterval] = [0.2, 0.3, 0.4]
+
+    /// What happened to a message.
+    enum Outcome {
+        /// The light answered (possibly with an error, e.g. a setting it doesn't support).
+        case answered([String: Any])
+        /// A newer change for the same light was sent first, so this one stopped trying.
+        case superseded
+        /// No answer at all: the light is off at the wall or has a new address.
+        case silent
+
+        var reply: [String: Any]? { if case .answered(let reply) = self { reply } else { nil } }
+        var heard: Bool { if case .silent = self { false } else { true } }
+    }
+
+    /// Sends one message and waits for the light's answer, resending quickly because Wi-Fi drops the odd message.
+    static func send(_ method: String, params: [String: Any] = [:], to address: String,
+                     schedule: [TimeInterval] = commandSchedule) async -> Outcome {
+        if offline { return .silent }
+        guard LocalNetwork.isAllowedTarget(address), let payload = message(method, params) else { return .silent }
+        // Only changes take a ticket: a newer change to the same light makes older ones stop resending,
+        // so a late retry can never undo what you just did.
+        let ticket = method == "setPilot" ? Sequencer.next(for: address) : nil
         return await withCheckedContinuation { continuation in
             queue.async {
-                continuation.resume(returning: exchange(payload, address: address, timeout: timeout, attempts: attempts))
+                continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket))
             }
         }
+    }
+
+    static func request(_ method: String, params: [String: Any] = [:], to address: String,
+                        schedule: [TimeInterval] = readSchedule) async -> [String: Any]? {
+        await send(method, params: params, to: address, schedule: schedule).reply
     }
 
     /// Sends a message without waiting for an answer (used while a slider is being dragged).
     static func fire(_ method: String, params: [String: Any], to address: String) {
         if offline { return }
-        guard let payload = message(method, params) else { return }
-        queue.async {
-            let socket = UDPSocket()
-            socket?.send(payload, to: address, port: port)
-        }
+        guard LocalNetwork.isAllowedTarget(address), let payload = message(method, params) else { return }
+        _ = Sequencer.next(for: address)
+        queue.async { Courier.shared.send(payload, to: address) }
     }
 
     static func getPilot(_ address: String) async -> [String: Any]? {
         await request("getPilot", to: address)?["result"] as? [String: Any]
     }
 
+    /// Changes a light. Returns whether the light heard it (an answer of any kind counts).
     @discardableResult
     static func setPilot(_ params: [String: Any], on address: String) async -> Bool {
-        let reply = await request("setPilot", params: params, to: address)
-        return (reply?["result"] as? [String: Any])?["success"] as? Bool ?? false
+        await send("setPilot", params: params, to: address).heard
     }
 
     // MARK: Finding lights
@@ -60,6 +84,7 @@ enum WizLink {
         if offline { return [] }
         var targets = LocalNetwork.neighbourAddresses()
         for extra in extraAddresses where !targets.contains(extra) { targets.append(extra) }
+        targets = targets.filter(LocalNetwork.isAllowedTarget)
         guard !targets.isEmpty, let payload = message("getPilot", [:]) else { return [] }
         return await withCheckedContinuation { continuation in
             queue.async {
@@ -79,10 +104,10 @@ enum WizLink {
         guard let system = await request("getSystemConfig", to: address)?["result"] as? [String: Any] else { return nil }
         let model = system["moduleName"] as? String ?? ""
         var range: [Int] = []
-        if let modelConfig = await request("getModelConfig", to: address, attempts: 2)?["result"] as? [String: Any] {
+        if let modelConfig = await request("getModelConfig", to: address)?["result"] as? [String: Any] {
             range = numbers(modelConfig["cctRange"])
         }
-        if range.isEmpty, let user = await request("getUserConfig", to: address, attempts: 2)?["result"] as? [String: Any] {
+        if range.isEmpty, let user = await request("getUserConfig", to: address)?["result"] as? [String: Any] {
             range = numbers(user["extRange"])
             if range.isEmpty { range = numbers(user["whiteRange"]) }
         }
@@ -103,20 +128,33 @@ enum WizLink {
         try? JSONSerialization.data(withJSONObject: ["method": method, "params": params], options: [.sortedKeys])
     }
 
-    private static func exchange(_ payload: Data, address: String, timeout: TimeInterval, attempts: Int) -> [String: Any]? {
-        guard let socket = UDPSocket() else { return nil }
-        for _ in 0..<max(1, attempts) {
-            guard socket.send(payload, to: address, port: port) else { continue }
-            let deadline = Date().addingTimeInterval(timeout)
+    private static func exchange(_ payload: Data, method: String, address: String,
+                                 schedule: [TimeInterval], ticket: Int?) -> Outcome {
+        guard let socket = UDPSocket() else { return .silent }
+        for wait in schedule {
+            if let ticket, !Sequencer.isCurrent(ticket, for: address) { return .superseded }
+            guard socket.send(payload, to: address, port: port) else { return .silent }
+            let deadline = Date().addingTimeInterval(wait)
             while Date() < deadline {
                 guard let (data, from) = socket.receive(timeout: deadline.timeIntervalSinceNow) else { break }
-                guard from == address,
-                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-                if object["error"] != nil { return object }
-                if object["result"] != nil { return object }
+                // Only trust an answer from the light we asked, to the question we asked.
+                guard from == address, let object = decode(data) else { continue }
+                if let replyMethod = object["method"] as? String, replyMethod != method { continue }
+                if object["error"] != nil || object["result"] != nil { return .answered(object) }
             }
         }
-        return nil
+        return .silent
+    }
+
+    /// Reads a light's answer, ignoring anything oversized or malformed.
+    static func decode(_ data: Data) -> [String: Any]? {
+        guard data.count <= 2048 else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// WiZ lights identify themselves with a 12-character hardware address.
+    static func isHardwareAddress(_ mac: String) -> Bool {
+        mac.count == 12 && mac.allSatisfy(\.isHexDigit)
     }
 
     private static func sweep(_ payload: Data, targets: [String], rounds: Int) -> [Found] {
@@ -126,9 +164,9 @@ enum WizLink {
         func collect(until deadline: Date) {
             while Date() < deadline {
                 guard let (data, from) = socket.receive(timeout: max(0.01, deadline.timeIntervalSinceNow)) else { return }
-                guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                guard LocalNetwork.isAllowedTarget(from), let object = decode(data),
                       let result = object["result"] as? [String: Any],
-                      let mac = result["mac"] as? String else { continue }
+                      let mac = result["mac"] as? String, Self.isHardwareAddress(mac) else { continue }
                 var pilot: [String: AnyHashable] = [:]
                 for (key, value) in result { if let value = value as? AnyHashable { pilot[key] = value } }
                 found[from] = Found(address: from, mac: mac.lowercased(), pilot: pilot)
@@ -144,6 +182,44 @@ enum WizLink {
             collect(until: Date().addingTimeInterval(0.9))
         }
         return Array(found.values)
+    }
+}
+
+/// Hands out numbered tickets per light so an older change stops resending once a newer one is sent.
+enum Sequencer {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var latest: [String: Int] = [:]
+    nonisolated(unsafe) private static var counter = 0
+
+    static func next(for address: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        counter += 1
+        latest[address] = counter
+        return counter
+    }
+
+    static func isCurrent(_ ticket: Int, for address: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return latest[address] == ticket
+    }
+}
+
+/// One socket kept open for quick one-way messages (slider drags), so nothing is set up per message.
+final class Courier: @unchecked Sendable {
+    static let shared = Courier()
+    private let lock = NSLock()
+    private var socket: UDPSocket?
+
+    func send(_ payload: Data, to address: String) {
+        lock.lock(); defer { lock.unlock() }
+        if socket == nil { socket = UDPSocket() }
+        if socket?.send(payload, to: address, port: WizLink.port) != true {
+            // The network changed under us (e.g. Wi-Fi reconnected): start afresh once.
+            socket = UDPSocket()
+            socket?.send(payload, to: address, port: WizLink.port)
+        }
+        // Throw away any answers so they don't pile up.
+        socket?.drain()
     }
 }
 
@@ -175,6 +251,12 @@ final class UDPSocket {
             }
         }
         return sent == data.count
+    }
+
+    /// Discards any messages waiting to be read.
+    func drain() {
+        var buffer = [UInt8](repeating: 0, count: 2048)
+        while recv(descriptor, &buffer, buffer.count, MSG_DONTWAIT) > 0 {}
     }
 
     /// Waits up to `timeout` seconds for one message. Returns the message and who sent it.
@@ -249,6 +331,35 @@ enum LocalNetwork {
     }
 
     static func ownAddress() -> String? { wifiInterface().map { format($0.address) } }
+
+    /// Waits (up to a limit) for the phone to be on Wi-Fi, e.g. a shortcut that runs as you walk in
+    /// the door, a few seconds before the phone has rejoined the home network.
+    static func waitForWiFi(upTo seconds: Double) async {
+        let deadline = Date().addingTimeInterval(seconds)
+        while wifiInterface() == nil, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    /// Lumen only ever talks to devices inside a home network (private addresses), never to the internet.
+    /// The build checks also use this machine's own address.
+    static func isAllowedTarget(_ address: String) -> Bool {
+        guard let value = parse(address) else { return false }
+        if value >> 24 == 127 { return true }
+        return isPrivate(value)
+    }
+
+    /// Reads "192.168.1.40" into a number, or nil if it isn't a valid address.
+    static func parse(_ address: String) -> UInt32? {
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var value: UInt32 = 0
+        for part in parts {
+            guard !part.isEmpty, part.count <= 3, part.allSatisfy(\.isNumber), let number = UInt32(part), number <= 255 else { return nil }
+            value = value << 8 | number
+        }
+        return value
+    }
 
     static func format(_ value: UInt32) -> String {
         "\(value >> 24 & 0xFF).\(value >> 16 & 0xFF).\(value >> 8 & 0xFF).\(value & 0xFF)"

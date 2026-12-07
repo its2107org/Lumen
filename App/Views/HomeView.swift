@@ -10,6 +10,10 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
+                    if !model.newLightIDs.isEmpty {
+                        newLightsBanner
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                     moodsRow
                     if !model.home.unassigned.isEmpty && !model.rooms.isEmpty {
                         setUpBanner
@@ -30,6 +34,7 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 40)
+                .animation(.smooth, value: model.newLightIDs)
             }
             .background(AmbientBackground(colors: litColors))
             .navigationTitle("Lumen")
@@ -136,6 +141,36 @@ struct HomeView: View {
                 }
             }
         }
+    }
+
+    private var newLightsBanner: some View {
+        let count = model.newLightIDs.count
+        return HStack(spacing: 14) {
+            Image(systemName: "sparkles")
+                .font(.title2)
+                .foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(count == 1 ? "New light found" : "\(count) new lights found")
+                    .font(.subheadline.weight(.semibold))
+                Text("Give them names and rooms.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Set up") { router.sheet = .setUpLights }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+            Button { model.dismissNewLights() } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(16)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var setUpBanner: some View {
