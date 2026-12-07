@@ -22,21 +22,30 @@ enum HomeStore {
         return home
     }
 
-    /// Saves off the main thread, one save after another, so the screen never waits for the keychain.
+    /// Every save goes through one queue, in order, so an older save can never land on top of a newer one.
     private static let saveQueue = DispatchQueue(label: "lumen.save", qos: .utility)
 
+    /// Saves without making the screen wait for the keychain.
     static func saveInBackground(_ home: HomeSetup, refreshWidgets: Bool = true) {
         if demoHome != nil { demoHome = home; return }
-        saveQueue.async { save(home, refreshWidgets: refreshWidgets) }
+        saveQueue.async { write(home, refreshWidgets: refreshWidgets) }
     }
 
-    /// Waits for any background saves to finish (used when the app is about to be suspended).
-    static func finishSaving() { saveQueue.sync {} }
-
+    /// Saves and waits until it's done (after any saves already queued).
     static func save(_ home: HomeSetup, refreshWidgets: Bool = true) {
         if demoHome != nil {
             demoHome = home
-        } else if let data = try? JSONEncoder().encode(home) {
+            if refreshWidgets { refreshSystemSurfaces() }
+            return
+        }
+        saveQueue.sync { write(home, refreshWidgets: refreshWidgets) }
+    }
+
+    /// Waits for any background saves to finish.
+    static func finishSaving() { saveQueue.sync {} }
+
+    private static func write(_ home: HomeSetup, refreshWidgets: Bool) {
+        if let data = try? JSONEncoder().encode(home) {
             let shared = SharedVault.write(data, service: service, account: account)
             if let url = backupURL {
                 if shared {

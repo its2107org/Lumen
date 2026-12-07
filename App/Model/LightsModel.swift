@@ -102,7 +102,6 @@ final class LightsModel {
         flushNow()
         saveTask?.cancel()
         HomeStore.save(home)
-        HomeStore.finishSaving()
     }
 
     private func startPolling() {
@@ -368,6 +367,7 @@ final class LightsModel {
 
     func forget(_ bulb: Bulb) {
         newLightIDs.removeAll { $0 == bulb.id }
+        misses[bulb.id] = nil
         update { home in
             home.bulbs.removeAll { $0.id == bulb.id }
             for index in home.moods.indices { home.moods[index].settings[bulb.id] = nil }

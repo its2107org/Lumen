@@ -37,7 +37,7 @@ final class HomeHub: NSObject {
     @ObservationIgnored private var services: [String: HMService] = [:]
     @ObservationIgnored private var loaded = false
     /// Changes to Apple Home happen one at a time, so quick taps can't tangle.
-    @ObservationIgnored private let queue = SerialRunner()
+    private let queue = SerialRunner()
 
     private override init() { super.init() }
 
@@ -151,10 +151,11 @@ final class HomeHub: NSObject {
             self.automations = list
             AutomationStore.save(list)
             await self.install(automation)
-            if self.lastError != nil {
+            if let failure = self.lastError {
                 self.automations = previous
                 AutomationStore.save(previous)
                 if let old = previous.first(where: { $0.id == automation.id }) { await self.install(old) }
+                self.lastError = failure
             }
         }
     }
@@ -166,7 +167,14 @@ final class HomeHub: NSObject {
         AutomationStore.save(automations)
         await ensureReady()
         await queue.run { @MainActor in
-            guard let home = self.home, !Demo.isDemo else { return }
+            if Demo.isDemo { return }
+            guard let home = self.home else {
+                // Couldn't reach Apple Home: put the switch back.
+                self.automations = self.automations.map { $0.id == automation.id ? automation : $0 }
+                AutomationStore.save(self.automations)
+                self.lastError = "Apple Home isn't available right now. Try again in a moment."
+                return
+            }
             for trigger in home.triggers where Self.belongs(trigger, to: automation) {
                 try? await self.perform { trigger.enable(enabled, completionHandler: $0) }
             }
@@ -201,7 +209,11 @@ final class HomeHub: NSObject {
 
     /// Replaces whatever Apple Home has for this automation with a fresh copy.
     private func install(_ automation: Automation) async {
-        guard let home, !Demo.isDemo else { return }
+        if Demo.isDemo { return }
+        guard let home else {
+            lastError = "Apple Home isn't available right now. Try again in a moment."
+            return
+        }
         busy = true
         lastError = nil
         defer { busy = false }
