@@ -32,7 +32,7 @@ enum WizKey {
     @discardableResult
     static func save(_ text: String) -> Bool {
         guard let hex = clean(text), let key = decodeHex(hex) else { return false }
-        SharedVault.write(Data(hex.utf8), service: service, account: keyAccount)
+        SharedVault.write(Data(hex.utf8), service: service, account: keyAccount, thisDeviceOnly: true)
         lock.lock(); cached = (true, key); lock.unlock()
         return true
     }

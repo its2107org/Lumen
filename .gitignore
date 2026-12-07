@@ -10,3 +10,16 @@ fastlane/report.xml
 fastlane/README.md
 vendor/
 .bundle/
+.env
+.env.*
+*.p8
+AuthKey_*.p8
+*.p12
+*.cer
+*.certSigningRequest
+*.key
+*.pem
+*.provisionprofile
+*.xcarchive
+*wiz*export*.json
+secrets/

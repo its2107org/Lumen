@@ -42,10 +42,10 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
       - name: Keep the build log
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: build-log
+          retention-days: 3
           path: |
             buildlog
-            *.ipa

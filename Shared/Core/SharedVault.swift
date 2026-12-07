@@ -25,12 +25,12 @@ enum SharedVault {
     }
 
     @discardableResult
-    static func write(_ data: Data, service: String, account: String) -> Bool {
+    static func write(_ data: Data, service: String, account: String, thisDeviceOnly: Bool = false) -> Bool {
         for useGroup in [true, false] {
             var query = baseQuery(service: service, account: account, useGroup: useGroup)
             SecItemDelete(query as CFDictionary)
             query[kSecValueData as String] = data
-            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            query[kSecAttrAccessible as String] = thisDeviceOnly ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlock
             let status = SecItemAdd(query as CFDictionary, nil)
             if status == errSecSuccess { return true }
             if status != errSecMissingEntitlement { return false }

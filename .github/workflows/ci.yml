@@ -45,6 +45,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: simulator-check
+          retention-days: 7
           path: |
             shots
             build.log
