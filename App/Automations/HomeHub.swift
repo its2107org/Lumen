@@ -85,14 +85,15 @@ final class HomeHub: NSObject {
         var found: [Light] = []
         var map: [String: HMService] = [:]
         for accessory in home.accessories {
-            for service in accessory.services where service.serviceType == HMServiceTypeLightbulb {
+            // Lights, plus smart plugs and switches (on and off only).
+            for service in accessory.services where Self.controllable.contains(service.serviceType) {
                 let id = service.uniqueIdentifier.uuidString
                 map[id] = service
                 let types = Set(service.characteristics.map(\.characteristicType))
                 found.append(Light(
                     id: id,
                     // Apple Home shows the accessory's name; a light's own service is often just called "Light".
-                    name: accessory.services.filter({ $0.serviceType == HMServiceTypeLightbulb }).count > 1 && !service.name.isEmpty ? service.name : accessory.name,
+                    name: accessory.services.filter({ Self.controllable.contains($0.serviceType) }).count > 1 && !service.name.isEmpty ? service.name : accessory.name,
                     room: accessory.room?.name ?? "",
                     dimmable: types.contains(HMCharacteristicTypeBrightness),
                     warmth: types.contains(HMCharacteristicTypeColorTemperature)
@@ -103,6 +104,8 @@ final class HomeHub: NSObject {
         lights = found.sorted { ($0.room, $0.name) < ($1.room, $1.name) }
         status = .ready
     }
+
+    static let controllable: Set<String> = [HMServiceTypeLightbulb, HMServiceTypeOutlet, HMServiceTypeSwitch]
 
     var rooms: [String] { Array(Set(lights.map(\.room))).sorted() }
 
