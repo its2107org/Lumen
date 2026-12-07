@@ -40,6 +40,14 @@ struct RootView: View {
 
 struct WelcomeView: View {
     @State private var model = LightsModel.shared
+    @State private var addingAddress = false
+    @State private var address = ""
+
+    /// What was tried, in one line, to help put things right.
+    private var searchDetail: String {
+        guard let own = LocalNetwork.ownAddress() else { return "This phone isn't on Wi-Fi." }
+        return "Asked \(LocalNetwork.neighbourAddresses().count) addresses around \(own). None answered."
+    }
 
     var body: some View {
         VStack(spacing: 28) {
@@ -64,8 +72,14 @@ struct WelcomeView: View {
                         .font(.headline)
                     Text("Check your phone is on the same Wi-Fi as the lights, and that the lights are switched on at the wall.")
                     Text("If you tapped Don't Allow when asked about devices on your network, turn on Local Network for Lumen in Settings.")
-                    Button("Open Settings") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    Text(searchDetail)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                    HStack(spacing: 20) {
+                        Button("Open Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        }
+                        Button("Add by address") { addingAddress = true }
                     }
                     .font(.subheadline.weight(.semibold))
                 }
@@ -98,6 +112,18 @@ struct WelcomeView: View {
         }
         .animation(.smooth, value: model.isSearching)
         .animation(.smooth, value: model.lastSearchMessage)
+        .alert("Add a light", isPresented: $addingAddress) {
+            TextField("For example 192.168.1.40", text: $address)
+                .keyboardType(.decimalPad)
+            Button("Add") {
+                let value = address.trimmingCharacters(in: .whitespaces)
+                address = ""
+                Task { await model.findLights(extraAddress: value) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The WiZ app shows each light's address in its settings.")
+        }
     }
 }
 
