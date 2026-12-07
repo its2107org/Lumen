@@ -56,6 +56,10 @@ head -40 shots/fake_bulb.log || true
 if [ -f "$DATA/Documents/selftest.json" ]; then
   cp "$DATA/Documents/selftest.json" shots/selftest.json
   python3 -m json.tool shots/selftest.json
+  python3 -c 'import json,sys
+d=json.load(open("shots/selftest.json"))
+for p in d.get("problems",[]): print("::error::" + str(p)[:900])
+print("::notice::" + json.dumps({k:v for k,v in d.items() if k not in ("problems","found","after")})[:900])' || true
   grep -q '"all passed"' shots/selftest.json || { echo "::error::Self-check against the pretend light failed"; exit 1; }
 else
   echo "::error::Self-check produced no result"
