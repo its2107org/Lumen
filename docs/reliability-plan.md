@@ -1,14 +1,16 @@
 # Lumen: plan to make light control reliable
 
-*Draft for review, 7 December 2026. Nothing here has been built yet.*
+*Revised 7 December 2026 after ChatGPT's review. Nothing here has been built yet.*
 
-**Short version.** The most likely reason your lights ignore taps is not Wi-Fi or distance. Newer WiZ firmware only obeys commands that carry a security signature, and Lumen doesn't sign. It does still **read** the lights, so they show up and then ignore you. On top of that, Lumen gives up too quickly when a light is slow, and it treats a light's "no" as a "yes". The plan fixes all three, using the methods that Home Assistant's WiZ support uses (it is open source and widely used). Apple Home stays for automations and as a backup, not as the main way to control lights.
+**Short version (revised).** First, Lumen will stop pretending: every tap shows whether each light really confirmed it, and a built-in "Check my lights" run proves what is actually wrong with each device, signing included, without you testing anything by hand. Then the proven fixes follow. Persistent connections and lights-report-themselves come later, only if the check shows they're needed.
+
+**Original short version.** The most likely reason your lights ignore taps is not Wi-Fi or distance. Newer WiZ firmware only obeys commands that carry a security signature, and Lumen doesn't sign. It does still **read** the lights, so they show up and then ignore you. On top of that, Lumen gives up too quickly when a light is slow, and it treats a light's "no" as a "yes". The plan fixes all three, using the methods that Home Assistant's WiZ support uses (it is open source and widely used). Apple Home stays for automations and as a backup, not as the main way to control lights.
 
 ---
 
 ## 1. What I found
 
-### 1.1 Newer WiZ firmware rejects unsigned commands (the main cause)
+### 1.1 Newer WiZ firmware rejects unsigned commands (the likely main cause, to be proven)
 
 - From around firmware 1.34 (and confirmed on 1.38 and 1.39), WiZ lights require a **signature** on every command that changes them (`setPilot`). Reading a light (`getPilot`) still works without one.
 - A command without a signature gets the reply `error -32602 "Invalid params"`. A wrong signature gets `-32605 "Security error"`.
@@ -50,92 +52,94 @@ Source: [pywizlight bulb.py](https://raw.githubusercontent.com/sbidy/pywizlight/
 
 ---
 
-## 2. What I recommend
+### 1.6 What the review added
 
-Keep talking to the lights directly on your Wi-Fi (fastest, all features), but do it the way Home Assistant does, and add signing. Apple Home stays for automations, and later as a backup for any light that stops answering.
+- **A second false-success bug.** Lumen changes the screen straight away and never puts it back if the light refused. Siri can say "All lights off" after failures. Fixing the network code alone isn't enough.
+- **Signing isn't proven yet.** The error code alone doesn't prove it. WiZ has two security settings ("Only verified controls" and "Allow all controls"), and one report shows a 1.38 bulb accepting on and brightness but refusing off. So the app must test, not assume.
+- **An old command can undo a new tap.** Lumen's read-back check can resend an older command after a newer tap, and the slider uses a separate path. Longer retries would make "off then quickly on" more likely to end off.
+- **Keep checking, even with push.** Home Assistant still checks lights regularly, and iPhones pause apps. Push alone isn't safe.
+- **Wrong-light risk.** Lumen trusts a saved address without checking the light's hardware ID. If the router hands that address to another WiZ light, Lumen could control the wrong lamp. On big networks it also scans only part of the range.
 
 ---
 
-## 3. What changes in the app
+## 2. What I recommend
 
-### 3.1 One-time "Connect to WiZ" step (new)
+Keep direct control on your Wi-Fi and Apple Home for automations, but change the order: **make Lumen honest and self-diagnosing first**, let the evidence decide the fix, then add the fixes. Nothing for you to test by hand.
 
-The first time a light refuses a command, Lumen shows a short card with two ways to fix it:
+---
 
-- **Easiest:** turn on **Allow all controls** in the WiZ app. The card has exact steps and a button that opens the WiZ app.
-- **Most secure:** let Lumen sign its commands like the WiZ app does. In the WiZ app go to **Home settings → Integrations → Local integrations → Export** and share it to Lumen. Lumen reads the key and stores it in the iPhone's keychain (encrypted, never leaves the phone, never in the code or online).
+## 3. What changes in the app, in build order
 
-After that, every command is signed with a fresh timestamp, including each resend.
+### 3.1 Honest results everywhere
 
-**What you notice:** taps actually work. If a light still refuses, Lumen says why in plain words ("This light needs permission from the WiZ app") instead of pretending it worked.
+- Each light keeps two states: what you **asked** for and what the light last **confirmed**.
+- A tap changes the screen at once with a small "sending" mark. If the light refuses, the screen goes back and says why. If there's no answer, it says "Couldn't confirm".
+- Rooms, widgets and Siri report real results, e.g. "8 of 9 lights off. Hallway didn't respond."
+- Only a reply that says **success** counts.
 
-### 3.2 Patient, orderly sending (rebuilt)
+**What you notice:** the app never claims a light switched when it didn't.
 
-- One open connection per light, kept for the life of the app session.
-- One message at a time per light; a newer tap replaces an older one that hasn't gone yet, so the light always ends up where you left it.
-- Resends follow Home Assistant's pattern: right away, then at about 0.75, 2.25, 5 and 8 seconds.
-- Only a reply that says **success** counts. An error is shown as an error.
-- After a change, Lumen reads the light back once to confirm it took.
+### 3.2 "Check my lights" (automatic diagnosis)
 
-**What you notice:** a tap goes out instantly (the screen changes at once). A dozing light catches up within a second or two instead of being written off.
+One button in Settings (and offered automatically the first time a light refuses). It takes about a minute and, for every device:
 
-### 3.3 Lights report their own changes (new)
+- reads its type, model, firmware and current state;
+- sends a harmless test (for example a 1% brightness nudge and back), first unsigned, then signed if a key is set up, and reads back each time;
+- times each answer and records the exact error.
 
-- Lumen registers with each light, and lights tell the phone when they change (including if you use a wall switch or the WiZ app). It re-registers every 20 seconds while the app is open.
-- The 4-second polling stops.
+It ends with one plain result per light ("Works", "Needs WiZ permission", "Slow but works", "Not reachable") and a single **Share** button. No passwords or keys are ever included in what's shared.
 
-**What you notice:** the app shows the real state of each light, updating by itself, with far less Wi-Fi chatter.
+**"Needs WiZ permission"** only shows when the test proves signing makes the difference. Then Lumen offers the fix:
 
-### 3.4 Honest status (changed)
+- **Easiest:** turn on **Allow all controls** in the WiZ app (exact steps shown, button opens the WiZ app).
+- **Most secure:** export from the WiZ app (**Home settings → Integrations → Local integrations → Export**) and pick the file in Lumen. Lumen keeps only the key, in the iPhone's keychain, on this phone only, and widgets can use it. The export also gives Lumen the full list of your WiZ devices (see 3.5).
 
-- "Not responding" appears only after about a minute with no heartbeat and no reply, not after one missed answer.
-- Three clear states per light:
-  - **Ready.**
-  - **Needs WiZ permission:** it answered but refused. Tapping it opens the fix from 3.1.
-  - **Not responding:** off at the wall or off the Wi-Fi.
+### 3.3 The newest tap always wins
 
-**What you notice:** no more flickering "disconnected" messages.
+- Every action on a light gets a running number. Before any resend, correction or screen update, Lumen checks it's still the newest one; if not, it's dropped.
+- The slider, the final slider value, taps, widgets and Siri all go through this one path.
+- The read-back check covers everything you asked for (power, brightness, warmth, colour, scene), and waits for fades to finish.
+- Resends become more patient (Home Assistant's pattern: about 0.75, 2.25, 5 and 8 seconds), which is only safe because of the running number.
 
-### 3.5 Better finding (changed)
+**What you notice:** "off, then quickly on" ends on. Dozing lights catch up instead of being written off.
 
-- The search lasts about 10 seconds, asking each address several times with growing gaps, so dozing lights answer.
-- The Find lights list shows each device's **type** (colour bulb, white bulb, filament, plug), its **model** and whether it **accepts commands** yet. You can see your 9th device even before you control it.
-- **Flash** to identify still works, and so do Add and Add all.
+### 3.4 Steady checking with clear reasons
 
-### 3.6 One-screenshot connection report (new)
+- Lumen keeps checking lights regularly, but each light gets a grace period before "Not responding".
+- When you unlock the phone, open the app or Wi-Fi changes, it re-reads every light straight away.
+- It tells apart: **your phone isn't on home Wi-Fi**, **Lumen isn't allowed on the local network** (with the button to fix it), and **one light is unreachable**.
 
-Settings → Connection shows, for every light: its address, last reply, last error and signing status, plus a summary of the last search. If anything is still wrong, one screenshot gives everything needed, with no back-and-forth.
+### 3.5 Each light identified by its hardware ID
 
-### 3.7 Apple Home (kept, narrowed)
+- The hardware ID is the light's identity; its address is just where it was last seen. Every answer is checked against the ID, so Lumen can't control the wrong lamp.
+- Searching covers your whole network, not just part of it.
+- With the WiZ export, Lumen knows every device you own, so a missing one shows as "Known to WiZ, not reached yet" (your 9th device) instead of silently missing.
 
-- Automations (wake-up fade, timers, arriving and leaving) stay in Apple Home, because your Apple TV runs them while your phone is away.
-- **Later, optional:** for lights you've also added to Apple Home, Lumen could fall back to Apple Home if direct control fails. This would only come after 3.1–3.5 are proven on your lights.
+### 3.6 Apple Home (kept)
+
+Automations (wake-up fade, timers, arrive/leave) stay in Apple Home so your Apple TV runs them while your phone is away. A fallback to Apple Home for direct taps is **not** planned unless the check shows a light only works that way.
+
+### 3.7 Deferred until the check shows a need
+
+- One open connection per light, kept open.
+- Lights reporting their own changes (push on port 38900).
+- Requesting Apple's broadcast permission for faster finding.
 
 ---
 
 ## 4. Testing before you get it
 
-- The pretend lights used in the build checks will act like new firmware: they refuse unsigned commands, check signatures and timestamps, doze, and drop messages.
-- A known-answer test checks Lumen's signatures against the example in pywizlight's own tests.
-- Pass bar: every pretend light found, and every switch landing, with signing both on and off.
+- The pretend lights in the build checks act like new firmware: refuse unsigned commands, check signatures and timestamps, doze, drop messages, and in one case **carry out a command but lose the reply**. Another pretend light swaps addresses with a neighbour.
+- Signing is checked against pywizlight's known-answer example and a multi-setting command, on the exact bytes sent.
+- Pass bar, all automatic: zero false "done" messages, zero commands to the wrong light, zero old commands overriding a newer tap, and time-to-confirmed recorded for every test.
+- On your phone, the "Check my lights" result is the real-world test. You just tap it once and share the result.
 
-## 5. Open questions for review
+## 5. Technical summary (for reviewers)
 
-1. Is the signature exactly HMAC-SHA256 over the compact `params` JSON including `sigTs`, in the order sent? This will be checked against pywizlight's known-answer test before shipping.
-2. iOS can't send broadcast messages without a special Apple permission (`com.apple.developer.networking.multicast`). Is it worth requesting it, so finding becomes a single broadcast like Home Assistant's?
-3. Push updates need the phone to listen on UDP port 38900 while the app is open. Any iOS limits to watch for?
-4. Is there a better way than "Allow all controls" or exporting a key that keeps setup to one step?
-
-## 6. Technical summary (for reviewers)
-
-- **App:** native SwiftUI iPhone app, iOS 26, open source at https://github.com/its2107org/Lumen. Main network code: `Shared/Core/WizLink.swift` (UDP messages), `Shared/Core/LightControl.swift` (changes, re-finding moved lights), `App/Model/LightsModel.swift` (app state, polling).
-- **Current protocol use:** JSON over UDP to port 38899 (`getPilot`, `setPilot`, `getSystemConfig`, `getModelConfig`). Discovery is a unicast sweep of every address on the subnet, because broadcast is blocked without the multicast entitlement.
-- **Planned changes:**
-  - signed `setPilot` (`env:"pro"`, `params.sigTs`, base64 HMAC-SHA256 keyed by the hex-decoded `udp_signing_key`), with the key in the Keychain;
-  - persistent per-bulb sockets and a per-bulb serial send queue;
-  - pywizlight backoff (0 / 0.75 / 2.25 / 5.25 / 8.25 s);
-  - success-only acknowledgement;
-  - `registration` push on port 38900, re-registered every 20 s, instead of 4-second polling;
-  - availability based on a ~60 s heartbeat;
-  - device type and model shown in discovery;
-  - an in-app diagnostics page.
+- **App:** native SwiftUI, iOS 26, https://github.com/its2107org/Lumen. Network: `Shared/Core/WizLink.swift`; changes and re-finding: `Shared/Core/LightControl.swift`; app state and polling: `App/Model/LightsModel.swift`.
+- **Phase 1:** requested vs confirmed state; success-only ack (`result.success == true`); per-light results returned to UI, widgets and App Intents.
+- **Phase 2:** in-app diagnostic: `getSystemConfig`/`getModelConfig`, unsigned vs signed nudge-and-readback, timings, errors; shareable report with key, export link and raw file excluded. Key from the WiZ export file via Files import, stored as a device-only shared Keychain item. Signing: compact `params` JSON incl. `sigTs`, base64 HMAC-SHA256 keyed by hex-decoded `udp_signing_key`, `env:"pro"`; signed once per logical request and the same bytes resent; `registration` signed when a key exists.
+- **Phase 3:** per-bulb monotonic sequence numbers gating retries, corrective writes and UI updates; slider previews on the same path; full-field readback with fade allowance; pywizlight backoff.
+- **Phase 4:** polling fallback with grace period; re-read on unlock, resume and Wi-Fi change; distinguish off-network, Local Network denied, and single bulb unreachable.
+- **Phase 5:** MAC as identity, IP as cached location, validate MAC on every reply; full-subnet sweep; WiZ export as expected inventory.
+- **Deferred:** persistent per-bulb sockets, push on 38900, multicast entitlement, Apple Home fallback.
