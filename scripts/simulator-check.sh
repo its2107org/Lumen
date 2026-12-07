@@ -64,6 +64,7 @@ for mode in light dark; do
   shoot "scenes-$mode" -LumenDemo -LumenDemoScenes
   shoot "mood-$mode" -LumenDemo -LumenDemoMood
   shoot "settings-$mode" -LumenDemo -LumenDemoSettings
+  shoot "automations-$mode" -LumenDemo -LumenDemoAutomations
   shoot "welcome-$mode" -LumenDemoWelcome
   shoot "widgets-$mode" -LumenDemo -LumenDemoWidgets
 done

@@ -28,6 +28,8 @@ struct RootView: View {
                 RoomEditor(existing: nil)
             case .setUpLights:
                 SetUpLightsView()
+            case .automations:
+                AutomationsView()
             }
         }
         .tint(.accentColor)

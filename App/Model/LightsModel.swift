@@ -248,9 +248,29 @@ final class LightsModel {
         apply(.power(turnOn), to: ids)
     }
 
+    /// How the lights looked just before All off, so it can be undone for a few seconds.
+    private(set) var undoAllOff: [String: LightState]?
+    @ObservationIgnored private var undoTask: Task<Void, Never>?
+
     func allOff() {
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        let lit = home.bulbs.filter(\.state.on)
+        undoAllOff = Dictionary(lit.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
         apply(.power(false), to: home.bulbs.map(\.id))
+        undoTask?.cancel()
+        undoTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            self?.undoAllOff = nil
+        }
+    }
+
+    func undoLastAllOff() {
+        guard let saved = undoAllOff else { return }
+        undoAllOff = nil
+        undoTask?.cancel()
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        apply(saved.mapValues { LightChange.state($0) })
     }
 
     func applyMood(_ mood: Mood) {

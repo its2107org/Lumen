@@ -39,15 +39,20 @@ platform :ios do
         Spaceship::ConnectAPI::BundleId.create(name: name, identifier: identifier, platform: "IOS")
       UI.success("Identifier ready: #{identifier}")
     end
+
+    # Apple Home, for automations (wake-up light, timers, arriving and leaving).
+    Spaceship::ConnectAPI::BundleId.find(BUNDLE_ID).update_capability("HOMEKIT", enabled: true)
+    UI.success("Apple Home switched on for #{BUNDLE_ID}")
   end
 
   desc "Create or refresh signing certificates and profiles"
-  lane :certs do
+  lane :certs do |options|
     setup_ci if ENV["CI"]
     api_key
     match(
       type: "appstore",
       readonly: false,
+      force: options[:force] || false,
       force_for_new_devices: false,
       git_basic_authorization: match_auth,
       app_identifier: IDENTIFIERS.values

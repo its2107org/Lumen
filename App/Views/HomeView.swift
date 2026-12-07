@@ -37,21 +37,44 @@ struct HomeView: View {
                 .animation(.smooth, value: model.newLightIDs)
             }
             .background(AmbientBackground(colors: litColors))
+            .overlay(alignment: .bottom) {
+                if model.undoAllOff != nil {
+                    Button { model.undoLastAllOff() } label: {
+                        Label("All off · Undo", systemImage: "arrow.uturn.backward")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                            .background(.regularMaterial, in: Capsule())
+                            .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.snappy, value: model.undoAllOff != nil)
             .navigationTitle("Lumen")
             .refreshable { await model.refreshNow() }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button { router.sheet = .settings } label: {
                         Image(systemName: "gearshape")
                     }
                     .accessibilityLabel("Settings")
+                    Button { router.sheet = .automations } label: {
+                        Image(systemName: "clock.arrow.2.circlepath")
+                    }
+                    .accessibilityLabel("Automations")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
                         Button { router.sheet = .newMood } label: { Label("Save a mood", systemImage: "sparkles") }
                         Button { router.sheet = .newRoom } label: { Label("Add a room", systemImage: "square.split.bottomrightquarter") }
                         Button { router.sheet = .setUpLights } label: { Label("Name and arrange lights", systemImage: "lightbulb.2") }
-                        Button { Task { await model.findLights() } } label: { Label("Find new lights", systemImage: "magnifyingglass") }
+                        Button { router.sheet = .automations } label: { Label("Wake-up light, timers and more", systemImage: "clock.arrow.2.circlepath") }
+                        Divider()
+                        Button { Task { await model.findLights() } } label: { Label("Find lights on my Wi-Fi", systemImage: "magnifyingglass") }
+                        Button { Task { await HomeHub.shared.addLight(); try? await Task.sleep(for: .seconds(3)); await model.findLights() } } label: { Label("Set up a brand-new light", systemImage: "qrcode.viewfinder") }
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -206,8 +229,34 @@ struct LightTile: View {
     @State private var router = Router.shared
     @State private var renaming = false
     @State private var newName = ""
+    /// Sliding a finger sideways across a tile dims or brightens it, as in Control Centre.
+    @State private var dragStart: Int?
+    @State private var tileWidth: CGFloat = 170
 
     private var isLit: Bool { bulb.state.on && bulb.reachable }
+
+    private var dimDrag: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { drag in
+                guard bulb.kind.hasBrightness else { return }
+                if dragStart == nil {
+                    // Only sideways movement; up and down still scrolls the page.
+                    guard abs(drag.translation.width) > abs(drag.translation.height) * 1.5 else { return }
+                    dragStart = bulb.state.on ? bulb.state.brightness : 10
+                }
+                guard let start = dragStart else { return }
+                let level = min(100, max(10, start + Int((drag.translation.width / max(1, tileWidth)) * 100)))
+                if level != bulb.state.brightness || !bulb.state.on {
+                    model.preview(.brightness(level), to: [bulb.id])
+                    if level == 10 || level == 100 { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                }
+            }
+            .onEnded { _ in
+                guard dragStart != nil else { return }
+                dragStart = nil
+                model.commit(.brightness(bulb.state.brightness), to: [bulb.id])
+            }
+    }
 
     var body: some View {
         Button {
@@ -249,6 +298,19 @@ struct LightTile: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, minHeight: 118, alignment: .leading)
+            .overlay(alignment: .bottom) {
+                if isLit && bulb.kind.hasBrightness {
+                    GeometryReader { geo in
+                        Capsule()
+                            .fill(bulb.state.displayColor.opacity(0.9))
+                            .frame(width: max(6, (geo.size.width - 28) * CGFloat(bulb.state.brightness) / 100), height: 3)
+                            .padding(.horizontal, 14)
+                    }
+                    .frame(height: 3)
+                    .padding(.bottom, 7)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tileWidth = $0 }
             .background {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(.regularMaterial)
@@ -263,7 +325,8 @@ struct LightTile: View {
             .opacity(bulb.reachable ? 1 : 0.6)
         }
         .buttonStyle(PressableStyle())
-        .animation(.smooth(duration: 0.25), value: bulb.state)
+        .simultaneousGesture(dimDrag)
+        .animation(dragStart == nil ? .smooth(duration: 0.25) : nil, value: bulb.state)
         .contextMenu {
             Button { model.toggle([bulb.id]) } label: {
                 Label(bulb.state.on ? "Turn off" : "Turn on", systemImage: "power")
