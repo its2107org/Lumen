@@ -32,7 +32,9 @@ struct HomeView: View {
                     if !others.isEmpty {
                         roomSection(room: nil, lights: others)
                     }
-                    if model.rooms.isEmpty {
+                    if model.bulbs.isEmpty {
+                        noLightsCard
+                    } else if model.rooms.isEmpty {
                         setUpBanner
                     }
                 }
@@ -141,6 +143,51 @@ struct HomeView: View {
                     LightTile(bulb: bulb)
                 }
             }
+        }
+    }
+
+    @State private var addingAddress = false
+    @State private var address = ""
+
+    private var noLightsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(model.isSearching ? "Looking for lights…" : "No lights yet")
+                .font(.headline)
+            if let message = model.lastSearchMessage, !model.isSearching {
+                Text(message).font(.subheadline).foregroundStyle(.secondary)
+            }
+            if !WizLink.lastSearchReport.isEmpty {
+                Text(WizLink.lastSearchReport)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+            }
+            Button { Task { await model.findLights() } } label: {
+                Label("Find lights on my Wi-Fi", systemImage: "magnifyingglass")
+            }
+            .disabled(model.isSearching)
+            Button { Task { await HomeHub.shared.addLight(); try? await Task.sleep(for: .seconds(3)); await model.findLights() } } label: {
+                Label("Set up a brand-new light", systemImage: "qrcode.viewfinder")
+            }
+            Button { addingAddress = true } label: {
+                Label("Add a light by its address", systemImage: "number")
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .alert("Add a light", isPresented: $addingAddress) {
+            TextField("For example 192.168.1.40", text: $address)
+                .keyboardType(.decimalPad)
+            Button("Add") {
+                let value = address.trimmingCharacters(in: .whitespaces)
+                address = ""
+                Task { await model.findLights(extraAddress: value) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The WiZ app shows each light's address in its settings.")
         }
     }
 
