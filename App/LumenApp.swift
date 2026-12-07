@@ -43,6 +43,7 @@ final class Router {
         case newRoom
         case setUpLights
         case automations
+        case findLights
 
         var id: String {
             switch self {
@@ -53,6 +54,7 @@ final class Router {
             case .newRoom: "new-room"
             case .setUpLights: "set-up"
             case .automations: "automations"
+            case .findLights: "find-lights"
             }
         }
     }

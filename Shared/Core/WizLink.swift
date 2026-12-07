@@ -20,8 +20,10 @@ enum WizLink {
 
     /// How long to wait after each send before sending again. WiZ lights normally answer in well under
     /// a tenth of a second, so a lost message is resent almost at once rather than after a long pause.
-    static let commandSchedule: [TimeInterval] = [0.1, 0.15, 0.25, 0.35, 0.45]
-    static let readSchedule: [TimeInterval] = [0.2, 0.3, 0.4]
+    /// Resends get further apart: most lights answer the first message, but a light dozing on Wi-Fi
+    /// can take most of a second to wake, so Lumen keeps trying for about two and a half seconds.
+    static let commandSchedule: [TimeInterval] = [0.08, 0.12, 0.2, 0.3, 0.4, 0.6, 0.8]
+    static let readSchedule: [TimeInterval] = [0.25, 0.35, 0.5]
 
     /// What happened to a message.
     enum Outcome {
@@ -85,16 +87,40 @@ enum WizLink {
 
     /// Asks every address on the home network whether it's a WiZ light. Takes a second or two.
     static func discover(extraAddresses: [String] = [], rounds: Int = 2) async -> [Found] {
-        if offline { return [] }
-        // Everything on the phone's own Wi-Fi, plus any address typed in by hand (if it's a home address).
-        var targets = LocalNetwork.neighbourAddresses()
-        for extra in extraAddresses where !targets.contains(extra) && LocalNetwork.parse(extra) != nil { targets.append(extra) }
-        guard !targets.isEmpty, let payload = message("getPilot", [:]) else { return [] }
-        return await withCheckedContinuation { continuation in
+        var all: [Found] = []
+        for await light in search(extraAddresses: extraAddresses, rounds: rounds, minimumDuration: 0) { all.append(light) }
+        return all
+    }
+
+    /// Searches the home Wi-Fi and reports each light the moment it answers. WiZ lights save power by
+    /// dozing on Wi-Fi, so some answer only to the second or third call: it keeps asking the addresses
+    /// that haven't answered, round after round, for at least `minimumDuration` seconds.
+    static func search(extraAddresses: [String] = [], rounds: Int = 6, minimumDuration: TimeInterval = 6) -> AsyncStream<Found> {
+        AsyncStream { continuation in
+            if offline { continuation.finish(); return }
+            var targets = LocalNetwork.neighbourAddresses()
+            for extra in extraAddresses where !targets.contains(extra) && LocalNetwork.parse(extra) != nil { targets.append(extra) }
+            guard !targets.isEmpty, let payload = message("getPilot", [:]) else {
+                lastSearchReport = "This phone isn't on Wi-Fi."
+                continuation.finish()
+                return
+            }
+            let cancelled = Flag()
+            continuation.onTermination = { _ in cancelled.set() }
             backgroundQueue.async {
-                continuation.resume(returning: sweep(payload, targets: targets, rounds: rounds))
+                sweep(payload, targets: targets, rounds: rounds, minimumDuration: minimumDuration, cancelled: cancelled) {
+                    continuation.yield($0)
+                }
+                continuation.finish()
             }
         }
+    }
+
+    final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func set() { lock.lock(); value = true; lock.unlock() }
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
     }
 
     /// Details that don't change: the model name (which says whether it does colour) and its white range.
@@ -166,35 +192,45 @@ enum WizLink {
     /// What the last search did, in one line, shown when nothing turns up.
     nonisolated(unsafe) static var lastSearchReport = ""
 
-    private static func sweep(_ payload: Data, targets: [String], rounds: Int) -> [Found] {
-        guard let socket = UDPSocket() else { lastSearchReport = "Couldn't open a network connection."; return [] }
+    private static func sweep(_ payload: Data, targets: [String], rounds: Int, minimumDuration: TimeInterval,
+                              cancelled: Flag, found report: (Found) -> Void) {
+        guard let socket = UDPSocket() else { lastSearchReport = "Couldn't open a network connection."; return }
+        let started = Date()
         var found: [String: Found] = [:]
-        var sent = 0, failedSends = 0, answers = 0, lastError: Int32 = 0
+        var sent = 0, failedSends = 0, answers = 0, lastError: Int32 = 0, roundsDone = 0
 
         func collect(until deadline: Date) {
             while Date() < deadline {
-                guard let (data, from) = socket.receive(timeout: max(0.01, deadline.timeIntervalSinceNow)) else { return }
+                guard let (data, from) = socket.receive(timeout: max(0.005, deadline.timeIntervalSinceNow)) else { return }
                 answers += 1
-                guard let object = decode(data),
+                guard found[from] == nil, let object = decode(data),
                       let result = object["result"] as? [String: Any],
                       let mac = result["mac"] as? String, !mac.isEmpty else { continue }
                 var pilot: [String: AnyHashable] = [:]
                 for (key, value) in result { if let value = value as? AnyHashable { pilot[key] = value } }
-                found[from] = Found(address: from, mac: mac.lowercased(), pilot: pilot)
+                let light = Found(address: from, mac: mac.lowercased(), pilot: pilot)
+                found[from] = light
+                report(light)
             }
         }
 
-        for _ in 0..<max(1, rounds) {
+        var round = 0
+        while !cancelled.isSet {
+            round += 1
+            // Gently: a few messages, then a short listen, so the Wi-Fi never gets swamped.
             for (index, target) in targets.enumerated() where found[target] == nil {
+                if cancelled.isSet { break }
                 if socket.send(payload, to: target, port: port) { sent += 1 } else { failedSends += 1; lastError = errno }
-                // A tiny pause every few sends so the Wi-Fi chip isn't flooded.
-                if index % 16 == 15 { collect(until: Date().addingTimeInterval(0.015)) }
+                if index % 8 == 7 { collect(until: Date().addingTimeInterval(0.012)) }
             }
-            collect(until: Date().addingTimeInterval(0.9))
+            collect(until: Date().addingTimeInterval(round == 1 ? 0.8 : 0.6))
+            roundsDone = round
+            let longEnough = Date().timeIntervalSince(started) >= minimumDuration
+            if round >= max(1, rounds) && longEnough { break }
+            if found.count == targets.count { break }
         }
         let wifi = LocalNetwork.wifiInterface()
-        lastSearchReport = "Network \(wifi?.name ?? "none") \(wifi.map { LocalNetwork.format($0.address) } ?? "-")/\(wifi.map { LocalNetwork.format($0.mask) } ?? "-") · asked \(targets.count) · sent \(sent) · failed \(failedSends)\(failedSends > 0 ? " (error \(lastError))" : "") · replies \(answers) · lights \(found.count)"
-        return Array(found.values)
+        lastSearchReport = "Network \(wifi?.name ?? "none") \(wifi.map { LocalNetwork.format($0.address) } ?? "-")/\(wifi.map { LocalNetwork.format($0.mask) } ?? "-") · asked \(targets.count) × \(roundsDone) · sent \(sent) · failed \(failedSends)\(failedSends > 0 ? " (error \(lastError))" : "") · replies \(answers) · lights \(found.count)"
     }
 }
 

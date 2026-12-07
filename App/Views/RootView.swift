@@ -31,6 +31,8 @@ struct RootView: View {
                 SetUpLightsView()
             case .automations:
                 AutomationsView()
+            case .findLights:
+                FindLightsView()
             }
         }
         .tint(.accentColor)
@@ -95,7 +97,7 @@ struct WelcomeView: View {
             Spacer()
 
             Button {
-                Task { await model.findLights() }
+                Router.shared.sheet = .findLights
             } label: {
                 HStack(spacing: 10) {
                     if model.isSearching { ProgressView().tint(.white) }

@@ -162,6 +162,32 @@ enum SelfTest {
         if pickedPilot?["dimming"] as? Int != 70 { problems.append("picked-lights widget step wrong") }
         report["widgetChecks"] = problems.isEmpty ? "passed" : "failed"
 
+        // Unreliable Wi-Fi: four pretend lights that ignore a third of their messages must all be
+        // found, and every switch must reach every one of them.
+        var flaky: [WizLink.Found] = []
+        for await light in WizLink.search(extraAddresses: (2...5).map { "127.0.0.\($0)" }, minimumDuration: 3) where light.address.hasPrefix("127.0.0.") && light.address != "127.0.0.1" {
+            flaky.append(light)
+        }
+        report["flakyFound"] = flaky.count
+        if flaky.count != 4 { problems.append("found \(flaky.count) of 4 unreliable lights") }
+        var flakyHome = HomeSetup()
+        flakyHome.bulbs = flaky.map { light in
+            Bulb(id: light.mac, name: light.mac, address: light.address, kind: .colour, model: "", minKelvin: 2200, maxKelvin: 6500,
+                 roomID: nil, state: .default, reachable: true, signal: nil)
+        }
+        var misses = 0
+        for round in 0..<8 {
+            let on = round % 2 == 0
+            flakyHome = await LightControl.apply(.power(on), to: flakyHome.bulbs.map(\.id), in: flakyHome)
+            for bulb in flakyHome.bulbs {
+                var reply: [String: Any]?
+                for _ in 0..<5 where reply == nil { reply = await WizLink.getPilot(bulb.address) }
+                if reply?["state"] as? Bool != on { misses += 1 }
+            }
+        }
+        report["flakyMisses"] = misses
+        if misses > 0 { problems.append("\(misses) of 32 switches didn't reach an unreliable light") }
+
         // A light that changed address is found again.
         guard searchWorked else {
             finish(report, problems)

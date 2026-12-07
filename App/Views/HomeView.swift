@@ -11,7 +11,10 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    if !model.newLightIDs.isEmpty {
+                    if model.hasUnseenFinds && !model.waiting.isEmpty {
+                        foundBanner
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    } else if !model.newLightIDs.isEmpty {
                         newLightsBanner
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
@@ -79,8 +82,8 @@ struct HomeView: View {
                         Button { router.sheet = .setUpLights } label: { Label("Name and arrange lights", systemImage: "lightbulb.2") }
                         Button { router.sheet = .automations } label: { Label("Wake-up light, timers and more", systemImage: "clock.arrow.2.circlepath") }
                         Divider()
-                        Button { Task { await model.findLights() } } label: { Label("Find lights on my Wi-Fi", systemImage: "magnifyingglass") }
-                        Button { Task { await HomeHub.shared.addLight(); try? await Task.sleep(for: .seconds(3)); await model.findLights() } } label: { Label("Set up a brand-new light", systemImage: "qrcode.viewfinder") }
+                        Button { router.sheet = .findLights } label: { Label("Find lights on my Wi-Fi", systemImage: "magnifyingglass") }
+                        Button { Task { await HomeHub.shared.addLight(); try? await Task.sleep(for: .seconds(3)); router.sheet = .findLights } } label: { Label("Set up a brand-new light", systemImage: "qrcode.viewfinder") }
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -162,11 +165,10 @@ struct HomeView: View {
                     .foregroundStyle(.tertiary)
                     .textSelection(.enabled)
             }
-            Button { Task { await model.findLights() } } label: {
+            Button { router.sheet = .findLights } label: {
                 Label("Find lights on my Wi-Fi", systemImage: "magnifyingglass")
             }
-            .disabled(model.isSearching)
-            Button { Task { await HomeHub.shared.addLight(); try? await Task.sleep(for: .seconds(3)); await model.findLights() } } label: {
+            Button { Task { await HomeHub.shared.addLight(); try? await Task.sleep(for: .seconds(3)); router.sheet = .findLights } } label: {
                 Label("Set up a brand-new light", systemImage: "qrcode.viewfinder")
             }
             Button { addingAddress = true } label: {
@@ -189,6 +191,36 @@ struct HomeView: View {
         } message: {
             Text("The WiZ app shows each light's address in its settings.")
         }
+    }
+
+    private var foundBanner: some View {
+        let count = model.waiting.count
+        return HStack(spacing: 14) {
+            Image(systemName: "sparkles")
+                .font(.title2)
+                .foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(count == 1 ? "New light on your Wi-Fi" : "\(count) new lights on your Wi-Fi")
+                    .font(.subheadline.weight(.semibold))
+                Text("Add them to Lumen.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Review") { router.sheet = .findLights }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+            Button { model.markFindsSeen() } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(16)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var newLightsBanner: some View {

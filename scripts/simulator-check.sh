@@ -27,7 +27,15 @@ mkdir -p shots
 # 1. End-to-end check against a pretend light.
 python3 scripts/fake_bulb.py shots/fake_bulb.log &
 BULB=$!
-trap 'kill $BULB 2>/dev/null || true' EXIT
+# Four more pretend lights that ignore a third of what they're sent, to test finding and control
+# when Wi-Fi is unreliable.
+EXTRA=""
+for n in 2 3 4 5; do
+  sudo ifconfig lo0 alias 127.0.0.$n up
+  python3 scripts/fake_bulb.py shots/flaky_bulbs.log 127.0.0.$n a8bb50ffff0$n 0.35 &
+  EXTRA="$EXTRA $!"
+done
+trap 'kill $BULB $EXTRA 2>/dev/null || true' EXIT
 sleep 1
 ifconfig | grep "inet " || true
 xcrun simctl launch --terminate-running-process "$UDID" "$BID" -LumenSelfTest
@@ -47,7 +55,7 @@ else
   exit 1
 fi
 xcrun simctl terminate "$UDID" "$BID" || true
-kill $BULB 2>/dev/null || true
+kill $BULB $EXTRA 2>/dev/null || true
 
 # 2. Screenshots with a pretend home.
 shoot() { # name, extra args
