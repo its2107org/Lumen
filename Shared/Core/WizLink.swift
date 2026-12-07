@@ -21,7 +21,7 @@ enum WizLink {
     /// Changes from the app: patient, like Home Assistant. A light dozing on Wi-Fi can take a second
     /// or more to wake, so Lumen keeps resending, quickly at first and then further apart, for about
     /// eleven seconds before saying it didn't answer.
-    static let patientSchedule: [TimeInterval] = [0.1, 0.15, 0.25, 0.5, 0.75, 1.25, 2.0, 3.0, 3.0]
+    static let patientSchedule: [TimeInterval] = [0.1, 0.1, 0.15, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5]
     /// Changes from widgets, Control Centre and Siri: about two and a half seconds, then an honest answer.
     static let quickSchedule: [TimeInterval] = [0.08, 0.12, 0.2, 0.3, 0.4, 0.6, 0.8]
     /// For a light already known not to be answering, so it can't hold the others up.
@@ -240,40 +240,71 @@ enum WizLink {
         guard let socket = UDPSocket() else { lastSearchReport = "Couldn't open a network connection."; return }
         let started = Date()
         var found: [String: Found] = [:]
+        /// Answered, but without saying which light it is: asked again afterwards.
+        var unnamed: Set<String> = []
+        var reached: Set<String> = []
         var sent = 0, failedSends = 0, answers = 0, lastError: Int32 = 0, roundsDone = 0
+
+        func take(_ result: [String: Any], mac: String, from: String, signed: Bool) {
+            var pilot: [String: AnyHashable] = [:]
+            for (key, value) in result { if let value = value as? AnyHashable { pilot[key] = value } }
+            let light = Found(address: from, mac: WizKey.normalisedMac(mac), pilot: pilot, signsReplies: signed)
+            found[from] = light
+            unnamed.remove(from)
+            report(light)
+        }
 
         func collect(until deadline: Date) {
             while Date() < deadline {
                 guard let (data, from) = socket.receive(timeout: max(0.005, deadline.timeIntervalSinceNow)) else { return }
                 answers += 1
-                guard found[from] == nil, let object = decode(data),
-                      let result = object["result"] as? [String: Any],
-                      let mac = result["mac"] as? String, !mac.isEmpty else { continue }
-                var pilot: [String: AnyHashable] = [:]
-                for (key, value) in result { if let value = value as? AnyHashable { pilot[key] = value } }
-                let light = Found(address: from, mac: mac.lowercased(), pilot: pilot, signsReplies: object["hmac"] != nil)
-                found[from] = light
-                report(light)
+                guard found[from] == nil, let object = decode(data) else { continue }
+                guard let result = object["result"] as? [String: Any],
+                      let mac = result["mac"] as? String, isHardwareAddress(mac) else {
+                    // Something on port 38899 answered (an error, or no hardware address): a WiZ device, so ask who it is.
+                    unnamed.insert(from)
+                    continue
+                }
+                take(result, mac: mac, from: from, signed: object["hmac"] != nil)
             }
         }
 
+        // The phone has to look up each address on the Wi-Fi before it can send to it. Asking hundreds
+        // at once overwhelms that and most sends are refused (as seen on a real phone: 936 of 992), so
+        // it goes a few at a time, and keeps going round. An address that was refused is tried again
+        // next round; after about 20 seconds the phone forgets the refusal, so a thorough search runs
+        // past that to catch devices that were dozing the first time.
         var round = 0
         while !cancelled.isSet {
             round += 1
-            // Gently: a few messages, then a short listen, so the Wi-Fi never gets swamped.
-            for (index, target) in targets.enumerated() where found[target] == nil {
+            for (index, target) in targets.enumerated() where found[target] == nil && !unnamed.contains(target) {
                 if cancelled.isSet { break }
-                if socket.send(payload, to: target, port: port) { sent += 1 } else { failedSends += 1; lastError = errno; LinkHealth.sendFailed(errno) }
-                if index % 8 == 7 { collect(until: Date().addingTimeInterval(0.012)) }
+                if socket.send(payload, to: target, port: port) {
+                    sent += 1
+                    reached.insert(target)
+                } else {
+                    failedSends += 1
+                    lastError = errno
+                    LinkHealth.sendFailed(errno)
+                }
+                if index % 4 == 3 { collect(until: Date().addingTimeInterval(0.025)) }
             }
-            collect(until: Date().addingTimeInterval(round == 1 ? 0.8 : 0.6))
+            collect(until: Date().addingTimeInterval(round == 1 ? 0.8 : 0.5))
             roundsDone = round
             let longEnough = Date().timeIntervalSince(started) >= minimumDuration
             if round >= max(1, rounds) && longEnough { break }
-            if found.count == targets.count { break }
+            if found.count + unnamed.count >= targets.count { break }
+        }
+        // Devices that answered without naming themselves: ask for their details.
+        for address in unnamed where !cancelled.isSet {
+            guard let ask = message("getSystemConfig", [:]) else { break }
+            if case .succeeded(let object) = exchange(ask, method: "getSystemConfig", address: address, schedule: readSchedule, ticket: nil),
+               let result = object["result"] as? [String: Any], let mac = result["mac"] as? String, isHardwareAddress(mac) {
+                take(result, mac: mac, from: address, signed: object["hmac"] != nil)
+            }
         }
         let wifi = LocalNetwork.wifiInterface()
-        lastSearchReport = "Network \(wifi?.name ?? "none") \(wifi.map { LocalNetwork.format($0.address) } ?? "-")/\(wifi.map { LocalNetwork.format($0.mask) } ?? "-") · asked \(targets.count) × \(roundsDone) · sent \(sent) · failed \(failedSends)\(failedSends > 0 ? " (error \(lastError))" : "") · replies \(answers) · lights \(found.count)"
+        lastSearchReport = "Network \(wifi?.name ?? "none") \(wifi.map { LocalNetwork.format($0.address) } ?? "-")/\(wifi.map { LocalNetwork.format($0.mask) } ?? "-") · asked \(targets.count) × \(roundsDone) in \(Int(Date().timeIntervalSince(started)))s · sent \(sent) · refused \(failedSends)\(failedSends > 0 ? " (error \(lastError))" : "") · never reached \(targets.count - reached.count) · replies \(answers) · devices \(found.count)\(unnamed.isEmpty ? "" : " · unnamed \(unnamed.sorted().joined(separator: ","))")"
     }
 }
 

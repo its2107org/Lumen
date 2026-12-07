@@ -103,7 +103,7 @@ final class LightCheck {
 
         // First, a search, so lights that moved address are tested where they are now.
         var found: [WizLink.Found] = []
-        for await light in WizLink.search(extraAddresses: model.bulbs.map(\.address), rounds: 3, minimumDuration: 4) {
+        for await light in WizLink.search(extraAddresses: model.bulbs.map(\.address), rounds: 3, minimumDuration: 24) {
             found.append(light)
         }
         searchSummary = WizLink.lastSearchReport
@@ -178,12 +178,26 @@ final class LightCheck {
         }
         result.signal = pilot["rssi"] as? Int
         let isOn = pilot["state"] as? Bool ?? true
+        result.steps.append(Step(label: "Reading", outcome: WizKey.orderedJSON(pilot.filter { $0.key != "mac" && $0.key != "sigTs" }) ?? "-", milliseconds: nil))
 
         // 2. What it is.
         if let system = await WizLink.request("getSystemConfig", to: address, schedule: WizLink.patientSchedule)?["result"] as? [String: Any] {
             result.model = system["moduleName"] as? String ?? ""
             result.firmware = system["fwVersion"] as? String ?? ""
         }
+        if let user = await WizLink.request("getUserConfig", to: address, schedule: WizLink.patientSchedule)?["result"] as? [String: Any] {
+            let fades = ["fadeIn", "fadeOut", "dftDim", "pwmFreq"].compactMap { key in user[key].map { "\(key) \($0)" } }
+            if !fades.isEmpty { result.steps.append(Step(label: "Settings", outcome: fades.joined(separator: ", "), milliseconds: nil)) }
+        }
+        // Five quick reads in a row: the first can include waking the light; the rest show its usual speed.
+        var pings: [String] = []
+        for _ in 0..<5 {
+            let pingStart = Date()
+            let ping = await WizLink.send("getPilot", to: address, schedule: WizLink.patientSchedule)
+            pings.append(ping.answered ? "\(elapsed(since: pingStart))" : "-")
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        result.steps.append(Step(label: "Quick reads (ms)", outcome: pings.joined(separator: " "), milliseconds: nil))
 
         // 3. A change that changes nothing, unsigned.
         start = Date()
@@ -207,7 +221,7 @@ final class LightCheck {
         // 5. Read back.
         if let after = await WizLink.getPilot(address) {
             let same = (after["state"] as? Bool) == isOn
-            result.steps.append(Step(label: "Read back", outcome: same ? "as before" : "changed", milliseconds: nil))
+            result.steps.append(Step(label: "Read back", outcome: same ? "unchanged (as intended)" : "changed", milliseconds: nil))
         }
 
         // Verdict.

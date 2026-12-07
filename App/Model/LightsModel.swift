@@ -217,7 +217,8 @@ final class LightsModel {
         lastSearchMessage = nil
         if !quietly { found = [] }
         defer { isSearching = false; hasSearchedOnce = true }
-        for await light in WizLink.search(extraAddresses: extraAddress.map { [$0] } ?? []) {
+        let known = home.bulbs.map(\.address) + (extraAddress.map { [$0] } ?? [])
+        for await light in WizLink.search(extraAddresses: known, minimumDuration: quietly ? 6 : 24) {
             if let index = home.bulbs.firstIndex(where: { $0.id == light.mac }) {
                 home.bulbs[index].address = light.address
                 home.bulbs[index].reachable = true
