@@ -130,7 +130,7 @@ struct LightState: Codable, Hashable {
             return nil
         }
         on = (pilot["state"] as? Bool) ?? fallback.on
-        brightness = int("dimming") ?? fallback.brightness
+        brightness = min(100, max(10, int("dimming") ?? fallback.brightness))
         let sceneID = int("sceneId") ?? 0
         let red = int("r") ?? 0, green = int("g") ?? 0, blue = int("b") ?? 0
         if sceneID > 0 {

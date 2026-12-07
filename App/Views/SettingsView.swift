@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var addingRoom = false
     @State private var addingAddress = false
     @State private var address = ""
+    @State private var invalidAddress = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -95,6 +96,16 @@ struct SettingsView: View {
                 } footer: {
                     Text("Lumen talks to your lights directly over your home Wi-Fi. Nothing goes through the internet, and it works alongside the WiZ app and Apple Home.")
                 }
+
+                Section {
+                    Label("No internet, no account, no tracking", systemImage: "wifi.slash")
+                    Label("Your rooms, names and moods are kept in the iPhone's encrypted keychain (256-bit, quantum-resistant)", systemImage: "lock.shield")
+                    Label("Only talks to devices on your home network", systemImage: "house")
+                } header: {
+                    Text("Privacy and security")
+                } footer: {
+                    Text("WiZ lights only understand plain, unencrypted messages on your home Wi-Fi. That's how WiZ built them, so it can't be changed by an app. Keep your Wi-Fi password private and your lights stay safe.")
+                }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -110,11 +121,21 @@ struct SettingsView: View {
                     .keyboardType(.decimalPad)
                 Button("Add") {
                     let value = address.trimmingCharacters(in: .whitespaces)
-                    Task { await model.findLights(extraAddress: value) }
+                    address = ""
+                    if LocalNetwork.isAllowedTarget(value) {
+                        Task { await model.findLights(extraAddress: value) }
+                    } else {
+                        invalidAddress = true
+                    }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Only needed if a light doesn't turn up by itself. The WiZ app shows each light's address under its settings.")
+            }
+            .alert("That isn't a home network address", isPresented: $invalidAddress) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("It should look like 192.168.1.40. Lumen only talks to devices on your home Wi-Fi.")
             }
         }
     }

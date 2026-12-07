@@ -32,7 +32,7 @@ enum HomeStore {
                     try? FileManager.default.removeItem(at: url)
                 } else {
                     try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try? data.write(to: url, options: .atomic)
+                    try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 }
             }
         }
@@ -77,8 +77,30 @@ enum LightChange: Hashable {
     }
 }
 
+/// Runs jobs one after another, so two quick taps on a widget can't both read the same starting point
+/// and lose one of the changes.
+final class SerialRunner: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tail: Task<Void, Never>?
+
+    func run<T: Sendable>(_ job: @escaping @Sendable () async -> T) async -> T {
+        lock.lock()
+        let previous = tail
+        let task = Task { () -> T in
+            await previous?.value
+            return await job()
+        }
+        tail = Task { _ = await task.value }
+        lock.unlock()
+        return await task.value
+    }
+}
+
 /// Sends changes to lights and keeps track of how they look.
 enum LightControl {
+    /// Widgets, Control Centre and shortcuts change the saved home one at a time.
+    static let storeQueue = SerialRunner()
+
     /// Applies changes to lights and returns the updated home. Lights that don't answer are looked for
     /// again on the network (their address may have changed) and tried once more.
     static func apply(_ changes: [String: LightChange], in home: HomeSetup) async -> HomeSetup {
@@ -88,9 +110,14 @@ enum LightControl {
 
         var failed = await send(changes, to: targets, home: &home)
         if !failed.isEmpty {
-            home = await relocate(home)
-            let retry = home.bulbs.filter { failed.contains($0.id) }
-            failed = await send(changes, to: retry, home: &home)
+            let before = Dictionary(uniqueKeysWithValues: home.bulbs.map { ($0.id, $0.address) })
+            home = await relocate(home, urgent: true)
+            // Only try again for lights that turned up somewhere new.
+            let retry = home.bulbs.filter { failed.contains($0.id) && before[$0.id] != $0.address }
+            if !retry.isEmpty {
+                let stillFailed = await send(changes, to: retry, home: &home)
+                failed = failed.subtracting(retry.map(\.id)).union(stillFailed)
+            }
         }
         for index in home.bulbs.indices where changes[home.bulbs[index].id] != nil {
             home.bulbs[index].reachable = !failed.contains(home.bulbs[index].id)
@@ -99,7 +126,7 @@ enum LightControl {
     }
 
     static func apply(_ change: LightChange, to ids: [String], in home: HomeSetup) async -> HomeSetup {
-        await apply(Dictionary(uniqueKeysWithValues: ids.map { ($0, change) }), in: home)
+        await apply(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { first, _ in first }), in: home)
     }
 
     /// Returns the ids of lights that didn't answer.
@@ -127,8 +154,22 @@ enum LightControl {
         return failed
     }
 
+    private static let sweepLock = NSLock()
+    nonisolated(unsafe) private static var lastSweep = Date.distantPast
+
+    /// Whether a network search is allowed now. Searching asks every address on the Wi-Fi, so it's kept
+    /// rare: at most every 3 seconds when you've just tapped something, every 30 seconds otherwise.
+    private static func claimSweep(urgent: Bool) -> Bool {
+        sweepLock.lock(); defer { sweepLock.unlock() }
+        let gap: TimeInterval = urgent ? 3 : 30
+        guard Date().timeIntervalSince(lastSweep) >= gap else { return false }
+        lastSweep = Date()
+        return true
+    }
+
     /// Finds lights whose address has changed, by their hardware address.
-    static func relocate(_ home: HomeSetup) async -> HomeSetup {
+    static func relocate(_ home: HomeSetup, urgent: Bool = false) async -> HomeSetup {
+        guard claimSweep(urgent: urgent) else { return home }
         var home = home
         let found = await WizLink.discover(rounds: 1)
         for light in found {
@@ -140,12 +181,12 @@ enum LightControl {
     }
 
     /// Asks every light how it looks right now.
-    static func refresh(_ home: HomeSetup) async -> HomeSetup {
+    static func refresh(_ home: HomeSetup, allowSearch: Bool = true) async -> HomeSetup {
         var home = home
         let results = await withTaskGroup(of: (String, [String: Any]?).self) { group in
             for bulb in home.bulbs {
                 group.addTask {
-                    let reply = await WizLink.request("getPilot", to: bulb.address, timeout: 0.6, attempts: 2)
+                    let reply = await WizLink.request("getPilot", to: bulb.address)
                     return (bulb.id, reply?["result"] as? [String: Any])
                 }
             }
@@ -165,19 +206,20 @@ enum LightControl {
                 missing = true
             }
         }
-        if missing {
+        if missing && allowSearch {
             let before = home.bulbs.map(\.address)
             home = await relocate(home)
-            if home.bulbs.map(\.address) != before { return await refresh(home) }
+            if home.bulbs.map(\.address) != before { return await refresh(home, allowSearch: false) }
         }
         return home
     }
 
-    /// Looks for lights on the network and adds any new ones. Returns the updated home and how many were new.
-    static func findLights(in home: HomeSetup, extraAddresses: [String] = []) async -> (HomeSetup, Int) {
+    /// Looks for lights on the network and adds any new ones. Returns the updated home and the new lights' ids.
+    static func findLights(in home: HomeSetup, extraAddresses: [String] = []) async -> (HomeSetup, [String]) {
         var home = home
         let found = await WizLink.discover(extraAddresses: extraAddresses)
-        var added = 0
+        sweepLock.lock(); lastSweep = Date(); sweepLock.unlock()
+        var added: [String] = []
         for light in found.sorted(by: { $0.address.localizedStandardCompare($1.address) == .orderedAscending }) {
             var pilot: [String: Any] = [:]
             for (key, value) in light.pilot { pilot[key] = value.base }
@@ -189,10 +231,9 @@ enum LightControl {
             }
             let details = await WizLink.details(light.address)
             let model = details?.model ?? ""
-            let number = home.bulbs.count + 1
             home.bulbs.append(Bulb(
                 id: light.mac,
-                name: "Light \(number)",
+                name: freshName(in: home),
                 address: light.address,
                 kind: model.isEmpty ? .colour : LightKind(moduleName: model),
                 model: model,
@@ -203,9 +244,32 @@ enum LightControl {
                 reachable: true,
                 signal: pilot["rssi"] as? Int
             ))
-            added += 1
+            added.append(light.mac)
         }
         return (home, added)
+    }
+
+    /// "Light 1", "Light 2"... using the first number not already taken.
+    static func freshName(in home: HomeSetup) -> String {
+        let taken = Set(home.bulbs.map { $0.name.lowercased() })
+        var number = 1
+        while taken.contains("light \(number)") { number += 1 }
+        return "Light \(number)"
+    }
+
+    /// Loads the saved home, changes it, saves it, and lets the open app know. One at a time.
+    @discardableResult
+    static func changeStore(_ job: @escaping @Sendable (HomeSetup) async -> HomeSetup) async -> HomeSetup {
+        let updated = await storeQueue.run {
+            if !WizLink.offline { await LocalNetwork.waitForWiFi(upTo: 20) }
+            let updated = await job(HomeStore.load())
+            HomeStore.save(updated)
+            return updated
+        }
+        #if LUMEN_APP
+        await MainActor.run { LightsModel.shared.adoptLightStates(from: updated) }
+        #endif
+        return updated
     }
 
     // MARK: Handy group actions (used by widgets, Control Centre and shortcuts)
@@ -240,47 +304,47 @@ enum LightControl {
     /// Makes a room brighter or dimmer by a step. Brighter switches it on if it's off; dimming
     /// below the lowest level switches it off.
     static func stepRoom(_ roomID: String, by step: Int) async {
-        let home = HomeStore.load()
-        let ids = ids(forRoom: roomID, in: home)
-        let change: LightChange
-        if !isOn(roomID: roomID, in: home) {
-            guard step > 0 else { return }
-            change = .power(true)
-        } else {
-            let current = brightness(roomID: roomID, in: home)
-            // Snap to the step grid so repeated taps land on round numbers (10, 20, 30...).
-            let size = max(1, abs(step))
-            let target = step > 0 ? (current / size + 1) * size : ((current + size - 1) / size - 1) * size
-            if step < 0 && current <= 10 {
-                change = .power(false)
+        await changeStore { home in
+            let ids = ids(forRoom: roomID, in: home)
+            let change: LightChange
+            if !isOn(roomID: roomID, in: home) {
+                guard step > 0 else { return home }
+                change = .power(true)
             } else {
-                change = .brightness(min(100, max(10, target)))
+                let current = brightness(roomID: roomID, in: home)
+                // Snap to the step grid so repeated taps land on round numbers (10, 20, 30...).
+                let size = max(1, abs(step))
+                let target = step > 0 ? (current / size + 1) * size : ((current + size - 1) / size - 1) * size
+                if step < 0 && current <= 10 {
+                    change = .power(false)
+                } else {
+                    change = .brightness(min(100, max(10, target)))
+                }
             }
+            return await apply(change, to: ids, in: home)
         }
-        HomeStore.save(await apply(change, to: ids, in: home))
     }
 
     @discardableResult
     static func setRoom(_ roomID: String, _ change: LightChange) async -> HomeSetup {
-        let home = HomeStore.load()
-        let updated = await apply(change, to: ids(forRoom: roomID, in: home), in: home)
-        HomeStore.save(updated)
-        return updated
+        await changeStore { home in
+            await apply(change, to: ids(forRoom: roomID, in: home), in: home)
+        }
     }
 
     @discardableResult
     static func toggleRoom(_ roomID: String) async -> Bool {
-        let home = HomeStore.load()
-        let turnOn = !isOn(roomID: roomID, in: home)
-        let updated = await apply(.power(turnOn), to: ids(forRoom: roomID, in: home), in: home)
-        HomeStore.save(updated)
-        return turnOn
+        let updated = await changeStore { home in
+            let turnOn = !isOn(roomID: roomID, in: home)
+            return await apply(.power(turnOn), to: ids(forRoom: roomID, in: home), in: home)
+        }
+        return isOn(roomID: roomID, in: updated)
     }
 
     static func applyMood(_ moodID: String) async {
-        let home = HomeStore.load()
-        guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return }
-        let changes = mood.settings.mapValues { LightChange.state($0) }
-        HomeStore.save(await apply(changes, in: home))
+        await changeStore { home in
+            guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return home }
+            return await apply(mood.settings.mapValues { LightChange.state($0) }, in: home)
+        }
     }
 }

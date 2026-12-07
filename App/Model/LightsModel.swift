@@ -12,12 +12,19 @@ final class LightsModel {
     private(set) var isSearching = false
     private(set) var lastSearchMessage: String?
     private(set) var hasSearchedOnce = false
+    /// Lights found by the automatic search that haven't been named yet.
+    private(set) var newLightIDs: [String] = []
+
+    /// Goes up with every change made in the app, so a slow status check can't overwrite a newer tap.
+    @ObservationIgnored private var changeCounter = 0
+    @ObservationIgnored private var lastAutoSearch = Date.distantPast
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var quietUntil = Date.distantPast
     @ObservationIgnored private var pending: [String: [String: Any]] = [:]
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var flashing: Set<String> = []
 
     private init() {
         home = HomeStore.load()
@@ -40,12 +47,34 @@ final class LightsModel {
     // MARK: Keeping in step with the lights
 
     func appBecameActive() {
-        home = HomeStore.load()
+        guard !Demo.isDemo else { return }
+        let saved = HomeStore.load()
+        if saved != home { home = saved }
         startPolling()
         if home.bulbs.isEmpty, !hasSearchedOnce {
             Task { await findLights() }
+        } else if Date().timeIntervalSince(lastAutoSearch) > 10 * 60 {
+            // Quietly look for new lights a moment after opening, at most every ten minutes.
+            lastAutoSearch = Date()
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                await findLights(quietly: true)
+            }
         }
     }
+
+    /// Takes on how lights look after a widget, Control Centre button or shortcut changed them.
+    func adoptLightStates(from saved: HomeSetup) {
+        changeCounter += 1
+        for bulb in saved.bulbs {
+            guard let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
+            home.bulbs[index].state = bulb.state
+            home.bulbs[index].reachable = bulb.reachable
+            home.bulbs[index].address = bulb.address
+        }
+    }
+
+    func dismissNewLights() { newLightIDs = [] }
 
     func appWentToBackground() {
         pollTask?.cancel()
@@ -65,11 +94,12 @@ final class LightsModel {
     }
 
     private func refreshIfQuiet() async {
-        guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline else { return }
+        guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline, !isSearching else { return }
         let before = home
+        let counter = changeCounter
         let refreshed = await LightControl.refresh(before)
-        // Ignore the answer if the user changed something meanwhile.
-        guard Date() > quietUntil else { return }
+        // Ignore the answer if anything was changed meanwhile.
+        guard Date() > quietUntil, counter == changeCounter else { return }
         var merged = home
         for bulb in refreshed.bulbs {
             guard let index = merged.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
@@ -90,48 +120,74 @@ final class LightsModel {
     }
 
     /// Looks for lights on the home Wi-Fi. The first time, iOS asks permission while the search runs,
-    /// so if nothing turns up Lumen quietly tries again a few times.
-    func findLights(extraAddress: String? = nil) async {
+    /// so if nothing turns up Lumen quietly tries again a few times. A quiet search (on opening the app)
+    /// shows nothing unless it finds a new light.
+    func findLights(extraAddress: String? = nil, quietly: Bool = false) async {
         if isSearching {
             // One search at a time: wait for the one already running.
             while isSearching { try? await Task.sleep(for: .milliseconds(100)) }
             if extraAddress == nil { return }
         }
         isSearching = true
-        lastSearchMessage = nil
+        if !quietly { lastSearchMessage = nil }
         defer { isSearching = false; hasSearchedOnce = true }
 
-        var added = 0
+        var added: [String] = []
         var attempts = 0
         repeat {
-            let (updated, count) = await LightControl.findLights(in: home, extraAddresses: extraAddress.map { [$0] } ?? [])
-            home = updated
-            added += count
+            let counter = changeCounter
+            let (found, newIDs) = await LightControl.findLights(in: home, extraAddresses: extraAddress.map { [$0] } ?? [])
+            merge(found, keepingStatesIfChangedSince: counter)
+            added += newIDs
             attempts += 1
             if home.bulbs.isEmpty, attempts < 4 { try? await Task.sleep(for: .seconds(2.5)) }
-        } while home.bulbs.isEmpty && attempts < 4
+        } while home.bulbs.isEmpty && attempts < 4 && !quietly
 
         HomeStore.save(home)
-        if home.bulbs.isEmpty {
-            lastSearchMessage = "No lights found yet."
-        } else if added == 0 {
-            lastSearchMessage = "No new lights. All \(home.bulbs.count) are here."
-        } else {
-            lastSearchMessage = added == 1 ? "Found 1 new light." : "Found \(added) new lights."
+        if !added.isEmpty {
+            newLightIDs = Array(Set(newLightIDs + added))
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
-        if added > 0 { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        if quietly { return }
+        if let extraAddress, !home.bulbs.contains(where: { $0.address == extraAddress }) {
+            lastSearchMessage = "No light answered at \(extraAddress)."
+        } else if home.bulbs.isEmpty {
+            lastSearchMessage = "No lights found yet."
+        } else if added.isEmpty {
+            lastSearchMessage = home.bulbs.count == 1 ? "No new lights. Your 1 light is here." : "No new lights. All \(home.bulbs.count) are here."
+        } else {
+            lastSearchMessage = added.count == 1 ? "Found 1 new light." : "Found \(added.count) new lights."
+        }
+    }
+
+    /// Takes in a search result without losing anything changed in the app while the search ran
+    /// (new rooms, names, or taps).
+    private func merge(_ found: HomeSetup, keepingStatesIfChangedSince counter: Int) {
+        let tapped = counter != changeCounter
+        for bulb in found.bulbs {
+            if let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) {
+                home.bulbs[index].address = bulb.address
+                home.bulbs[index].reachable = bulb.reachable
+                if !tapped { home.bulbs[index].state = bulb.state }
+            } else {
+                var fresh = bulb
+                fresh.name = LightControl.freshName(in: home)
+                home.bulbs.append(fresh)
+            }
+        }
     }
 
     // MARK: Changing lights
 
     /// Shows the change straight away and sends it to the lights (used for taps).
     func apply(_ change: LightChange, to ids: [String]) {
-        apply(Dictionary(uniqueKeysWithValues: ids.map { ($0, change) }))
+        apply(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { first, _ in first }))
     }
 
     func apply(_ changes: [String: LightChange]) {
         guard !changes.isEmpty else { return }
         quietUntil = Date().addingTimeInterval(3)
+        changeCounter += 1
         for index in home.bulbs.indices {
             if let change = changes[home.bulbs[index].id] {
                 home.bulbs[index].state = change.applied(to: home.bulbs[index].state)
@@ -140,7 +196,7 @@ final class LightsModel {
         let snapshot = home
         Task {
             let updated = await LightControl.apply(changes, in: snapshot)
-            for bulb in updated.bulbs {
+            for bulb in updated.bulbs where changes[bulb.id] != nil {
                 guard let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
                 home.bulbs[index].reachable = bulb.reachable
                 home.bulbs[index].address = bulb.address
@@ -152,6 +208,7 @@ final class LightsModel {
     /// While a slider is being dragged: updates the screen and streams the change to the lights.
     func preview(_ change: LightChange, to ids: [String]) {
         quietUntil = Date().addingTimeInterval(3)
+        changeCounter += 1
         for index in home.bulbs.indices where ids.contains(home.bulbs[index].id) {
             let bulb = home.bulbs[index]
             let next = change.applied(to: bulb.state)
@@ -160,10 +217,13 @@ final class LightsModel {
         }
         if flushTask == nil {
             flushNow()
+            // At most one message per light every 50 milliseconds: smooth to watch, without
+            // swamping the light (which would make it lag behind your finger).
             flushTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(70))
-                self?.flushTask = nil
-                self?.flushNow()
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled, let self else { return }
+                self.flushTask = nil
+                self.flushNow()
             }
         }
     }
@@ -200,18 +260,26 @@ final class LightsModel {
 
     /// Flashes a light twice so you can tell which one it is.
     func identify(_ bulb: Bulb) {
+        guard !flashing.contains(bulb.id) else { return }
+        flashing.insert(bulb.id)
         let original = bulb.state
         let address = bulb.address
         let kind = bulb.kind
-        quietUntil = Date().addingTimeInterval(4)
+        let id = bulb.id
+        quietUntil = Date().addingTimeInterval(5)
+        changeCounter += 1
         Task {
+            let bright: [String: Any] = kind.hasWhiteTuning ? ["state": true, "dimming": 100, "temp": 6500] : ["state": true, "dimming": 100]
             for _ in 0..<2 {
-                await WizLink.setPilot(["state": true, "dimming": 100, "temp": 6500], on: address)
+                await WizLink.setPilot(bright, on: address)
                 try? await Task.sleep(for: .milliseconds(350))
                 await WizLink.setPilot(["state": false], on: address)
                 try? await Task.sleep(for: .milliseconds(350))
             }
-            await WizLink.setPilot(original.pilotParams(for: kind), on: address)
+            // Put it back as it was (or as you've set it since).
+            let restore = self.bulb(id)?.state ?? original
+            await WizLink.setPilot(restore.pilotParams(for: kind), on: address)
+            self.flashing.remove(id)
         }
     }
 
@@ -240,12 +308,14 @@ final class LightsModel {
     }
 
     func move(_ bulbID: String, to roomID: UUID?) {
+        if roomID != nil { newLightIDs.removeAll { $0 == bulbID } }
         update { home in
             if let index = home.bulbs.firstIndex(where: { $0.id == bulbID }) { home.bulbs[index].roomID = roomID }
         }
     }
 
     func forget(_ bulb: Bulb) {
+        newLightIDs.removeAll { $0 == bulb.id }
         update { home in
             home.bulbs.removeAll { $0.id == bulb.id }
             for index in home.moods.indices { home.moods[index].settings[bulb.id] = nil }

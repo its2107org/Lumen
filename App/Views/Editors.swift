@@ -276,8 +276,8 @@ struct SetUpLightsView: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(model.bulbs) { bulb in
-                        SetUpRow(bulb: bulb, addRoom: { addingRoom = true })
+                    ForEach(ordered) { bulb in
+                        SetUpRow(bulb: bulb, isNew: model.newLightIDs.contains(bulb.id), addRoom: { addingRoom = true })
                     }
                 } footer: {
                     Text("Tap Flash and watch which light blinks, then give it a name and a room.")
@@ -289,12 +289,27 @@ struct SetUpLightsView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .sheet(isPresented: $addingRoom) { RoomEditor(existing: nil) }
+            .onDisappear { model.dismissNewLights() }
         }
     }
+
+    /// New lights first, then lights without a room, then the rest. The order is fixed when the
+    /// screen opens so rows don't jump about while you name them.
+    private var ordered: [Bulb] {
+        model.bulbs.sorted { a, b in
+            let rank = { (bulb: Bulb) in initialNew.contains(bulb.id) ? 0 : (initialUnassigned.contains(bulb.id) ? 1 : 2) }
+            if rank(a) != rank(b) { return rank(a) < rank(b) }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    @State private var initialNew: Set<String> = Set(LightsModel.shared.newLightIDs)
+    @State private var initialUnassigned: Set<String> = Set(LightsModel.shared.home.unassigned.map(\.id))
 }
 
 private struct SetUpRow: View {
     let bulb: Bulb
+    var isNew = false
     let addRoom: () -> Void
     @State private var model = LightsModel.shared
     @State private var name = ""
@@ -312,6 +327,14 @@ private struct SetUpRow: View {
                     .submitLabel(.done)
                     .onSubmit { model.rename(bulb, to: name) }
                     .onChange(of: focused) { _, isFocused in if !isFocused { model.rename(bulb, to: name) } }
+                if isNew {
+                    Text("New")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.2), in: Capsule())
+                        .foregroundStyle(.tint)
+                }
                 Button {
                     model.identify(bulb)
                 } label: {
@@ -340,5 +363,7 @@ private struct SetUpRow: View {
         }
         .padding(.vertical, 4)
         .onAppear { name = bulb.name }
+        // Keep a name typed just before tapping Done.
+        .onDisappear { if name != bulb.name { model.rename(bulb, to: name) } }
     }
 }
