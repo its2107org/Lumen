@@ -21,10 +21,12 @@ final class LightsModel {
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var quietUntil = Date.distantPast
-    @ObservationIgnored private var pending: [String: [String: Any]] = [:]
+    /// Slider values waiting to be sent: light id to (address, message).
+    @ObservationIgnored private var pending: [String: (String, [String: Any])] = [:]
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var flashing: Set<String> = []
+    @ObservationIgnored private var misses: [String: Int] = [:]
 
     private init() {
         home = HomeStore.load()
@@ -57,7 +59,8 @@ final class LightsModel {
             // Quietly look for new lights a moment after opening, at most every ten minutes.
             lastAutoSearch = Date()
             Task {
-                try? await Task.sleep(for: .seconds(1.5))
+                // After the first status check, so it never competes with your first tap.
+                try? await Task.sleep(for: .seconds(4))
                 await findLights(quietly: true)
             }
         }
@@ -80,7 +83,9 @@ final class LightsModel {
         pollTask?.cancel()
         pollTask = nil
         flushNow()
+        saveTask?.cancel()
         HomeStore.save(home)
+        HomeStore.finishSaving()
     }
 
     private func startPolling() {
@@ -101,17 +106,27 @@ final class LightsModel {
         // Ignore the answer if anything was changed meanwhile.
         guard Date() > quietUntil, counter == changeCounter else { return }
         var merged = home
+        var visibleChange = false
         for bulb in refreshed.bulbs {
             guard let index = merged.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
+            // One missed answer can just be Wi-Fi; only call a light "not responding" after two in a row.
+            var reachable = bulb.reachable
+            if reachable {
+                misses[bulb.id] = nil
+            } else {
+                misses[bulb.id, default: 0] += 1
+                if misses[bulb.id, default: 0] < 2 && merged.bulbs[index].reachable { reachable = true }
+            }
+            let old = merged.bulbs[index]
+            if old.state != bulb.state || old.reachable != reachable || old.address != bulb.address { visibleChange = true }
             merged.bulbs[index].state = bulb.state
-            merged.bulbs[index].reachable = bulb.reachable
+            merged.bulbs[index].reachable = reachable
             merged.bulbs[index].address = bulb.address
             merged.bulbs[index].signal = bulb.signal
         }
-        if merged != home {
-            home = merged
-            HomeStore.save(home)
-        }
+        if merged != home { home = merged }
+        // Saving also refreshes the widgets, so only when something you'd see has changed.
+        if visibleChange { HomeStore.saveInBackground(home) }
     }
 
     func refreshNow() async {
@@ -136,14 +151,14 @@ final class LightsModel {
         var attempts = 0
         repeat {
             let counter = changeCounter
-            let (found, newIDs) = await LightControl.findLights(in: home, extraAddresses: extraAddress.map { [$0] } ?? [])
+            let (found, newIDs) = await LightControl.findLights(in: home, extraAddresses: extraAddress.map { [$0] } ?? [], rounds: quietly ? 1 : 2)
             merge(found, keepingStatesIfChangedSince: counter)
             added += newIDs
             attempts += 1
             if home.bulbs.isEmpty, attempts < 4 { try? await Task.sleep(for: .seconds(2.5)) }
         } while home.bulbs.isEmpty && attempts < 4 && !quietly
 
-        HomeStore.save(home)
+        HomeStore.saveInBackground(home)
         if !added.isEmpty {
             newLightIDs = Array(Set(newLightIDs + added))
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -213,7 +228,7 @@ final class LightsModel {
             let bulb = home.bulbs[index]
             let next = change.applied(to: bulb.state)
             home.bulbs[index].state = next
-            pending[bulb.address] = change.params(for: bulb, newState: next)
+            pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next))
         }
         if flushTask == nil {
             flushNow()
@@ -229,7 +244,7 @@ final class LightsModel {
     }
 
     private func flushNow() {
-        for (address, params) in pending { WizLink.fire("setPilot", params: params, to: address) }
+        for (_, (address, params)) in pending { WizLink.fire("setPilot", params: params, to: address) }
         pending.removeAll()
     }
 
@@ -310,13 +325,13 @@ final class LightsModel {
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, let self else { return }
-            HomeStore.save(self.home)
+            HomeStore.saveInBackground(self.home)
         }
     }
 
     private func update(_ change: (inout HomeSetup) -> Void) {
         change(&home)
-        HomeStore.save(home)
+        HomeStore.saveInBackground(home)
     }
 
     func rename(_ bulb: Bulb, to name: String) {

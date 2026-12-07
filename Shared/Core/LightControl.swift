@@ -22,6 +22,17 @@ enum HomeStore {
         return home
     }
 
+    /// Saves off the main thread, one save after another, so the screen never waits for the keychain.
+    private static let saveQueue = DispatchQueue(label: "lumen.save", qos: .utility)
+
+    static func saveInBackground(_ home: HomeSetup, refreshWidgets: Bool = true) {
+        if demoHome != nil { demoHome = home; return }
+        saveQueue.async { save(home, refreshWidgets: refreshWidgets) }
+    }
+
+    /// Waits for any background saves to finish (used when the app is about to be suspended).
+    static func finishSaving() { saveQueue.sync {} }
+
     static func save(_ home: HomeSetup, refreshWidgets: Bool = true) {
         if demoHome != nil {
             demoHome = home
@@ -110,8 +121,10 @@ enum LightControl {
 
         var failed = await send(changes, to: targets, home: &home)
         if !failed.isEmpty {
-            let before = Dictionary(uniqueKeysWithValues: home.bulbs.map { ($0.id, $0.address) })
-            home = await relocate(home, urgent: true)
+            let before = Dictionary(home.bulbs.map { ($0.id, $0.address) }, uniquingKeysWith: { first, _ in first })
+            // Search straight away only if a light that was working stopped answering.
+            let urgent = targets.contains { $0.reachable && failed.contains($0.id) }
+            home = await relocate(home, urgent: urgent)
             // Only try again for lights that turned up somewhere new.
             let retry = home.bulbs.filter { failed.contains($0.id) && before[$0.id] != $0.address }
             if !retry.isEmpty {
@@ -131,25 +144,35 @@ enum LightControl {
 
     /// Returns the ids of lights that didn't answer.
     private static func send(_ changes: [String: LightChange], to bulbs: [Bulb], home: inout HomeSetup) async -> Set<String> {
-        let results = await withTaskGroup(of: (String, LightState, Bool).self) { group in
+        enum Result { case done, superseded, failed }
+        let results = await withTaskGroup(of: (String, LightState, Result).self) { group in
             for bulb in bulbs {
                 guard let change = changes[bulb.id] else { continue }
                 let newState = change.applied(to: bulb.state)
                 let params = change.params(for: bulb, newState: newState)
                 group.addTask {
-                    var ok = true
-                    if !WizLink.offline { ok = await WizLink.setPilot(params, on: bulb.address) }
-                    return (bulb.id, newState, ok)
+                    if WizLink.offline { return (bulb.id, newState, .done) }
+                    // A light already known to be off at the wall gets a short try, so it can't hold others up.
+                    let schedule = bulb.reachable ? WizLink.commandSchedule : [0.1, 0.15]
+                    switch await WizLink.send("setPilot", params: params, to: bulb.address, schedule: schedule) {
+                    case .answered: return (bulb.id, newState, .done)
+                    case .superseded: return (bulb.id, newState, .superseded)
+                    case .silent: return (bulb.id, newState, .failed)
+                    }
                 }
             }
-            var collected: [(String, LightState, Bool)] = []
+            var collected: [(String, LightState, Result)] = []
             for await result in group { collected.append(result) }
             return collected
         }
         var failed: Set<String> = []
-        for (id, state, ok) in results {
+        for (id, state, result) in results {
             guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { continue }
-            if ok { home.bulbs[index].state = state } else { failed.insert(id) }
+            switch result {
+            case .done: home.bulbs[index].state = state
+            case .superseded: break // A newer change is on its way and will record itself.
+            case .failed: failed.insert(id)
+            }
         }
         return failed
     }
@@ -221,9 +244,9 @@ enum LightControl {
     }
 
     /// Looks for lights on the network and adds any new ones. Returns the updated home and the new lights' ids.
-    static func findLights(in home: HomeSetup, extraAddresses: [String] = []) async -> (HomeSetup, [String]) {
+    static func findLights(in home: HomeSetup, extraAddresses: [String] = [], rounds: Int = 2) async -> (HomeSetup, [String]) {
         var home = home
-        let found = await WizLink.discover(extraAddresses: extraAddresses)
+        let found = await WizLink.discover(extraAddresses: extraAddresses, rounds: rounds)
         sweepLock.lock(); lastSweep = Date(); sweepLock.unlock()
         var added: [String] = []
         for light in found.sorted(by: { $0.address.localizedStandardCompare($1.address) == .orderedAscending }) {
@@ -265,9 +288,10 @@ enum LightControl {
 
     /// Loads the saved home, changes it, saves it, and lets the open app know. One at a time.
     @discardableResult
-    static func changeStore(_ job: @escaping @Sendable (HomeSetup) async -> HomeSetup) async -> HomeSetup {
+    static func changeStore(waitingForWiFi seconds: Double = 5, _ job: @escaping @Sendable (HomeSetup) async -> HomeSetup) async -> HomeSetup {
+        // Wait for Wi-Fi before queueing, so one wait can't hold up other taps.
+        if !WizLink.offline { await LocalNetwork.waitForWiFi(upTo: seconds) }
         let updated = await storeQueue.run {
-            if !WizLink.offline { await LocalNetwork.waitForWiFi(upTo: 20) }
             let updated = await job(HomeStore.load())
             HomeStore.save(updated)
             return updated

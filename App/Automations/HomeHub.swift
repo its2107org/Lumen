@@ -35,6 +35,9 @@ final class HomeHub: NSObject {
 
     @ObservationIgnored private var manager: HMHomeManager?
     @ObservationIgnored private var services: [String: HMService] = [:]
+    @ObservationIgnored private var loaded = false
+    /// Changes to Apple Home happen one at a time, so quick taps can't tangle.
+    @ObservationIgnored private let queue = SerialRunner()
 
     private override init() { super.init() }
 
@@ -54,6 +57,8 @@ final class HomeHub: NSObject {
 
     fileprivate func refresh() {
         guard let manager else { return }
+        // Before Apple Home has answered once, the permission state isn't settled yet.
+        guard loaded else { return }
         if manager.authorizationStatus.contains(.determined) && !manager.authorizationStatus.contains(.authorized) {
             status = .notAllowed
             return
@@ -63,7 +68,7 @@ final class HomeHub: NSObject {
             return
         }
         homeName = home.name
-        hasHub = home.homeHubState != .notAvailable
+        hasHub = home.homeHubState == .connected
         var found: [Light] = []
         var map: [String: HMService] = [:]
         for accessory in home.accessories {
@@ -73,7 +78,8 @@ final class HomeHub: NSObject {
                 let types = Set(service.characteristics.map(\.characteristicType))
                 found.append(Light(
                     id: id,
-                    name: service.name.isEmpty ? accessory.name : service.name,
+                    // Apple Home shows the accessory's name; a light's own service is often just called "Light".
+                    name: accessory.services.filter({ $0.serviceType == HMServiceTypeLightbulb }).count > 1 && !service.name.isEmpty ? service.name : accessory.name,
                     room: accessory.room?.name ?? "",
                     dimmable: types.contains(HMCharacteristicTypeBrightness),
                     warmth: types.contains(HMCharacteristicTypeColorTemperature)
@@ -103,6 +109,7 @@ final class HomeHub: NSObject {
     /// Shows Apple's own set-up screen, which scans the code on a new light (or the code from the WiZ
     /// app for an existing one) and joins it to the Wi-Fi and the home over Bluetooth.
     func addLight() async {
+        if manager == nil && !Demo.isDemo { start() }
         lastError = nil
         do {
             let request = HMAccessorySetupRequest()
@@ -112,7 +119,7 @@ final class HomeHub: NSObject {
         } catch {
             let code = (error as NSError).code
             // Closing the set-up screen isn't a problem worth showing.
-            if code != HMError.Code.operationCancelled.rawValue && code != HMError.Code.userDeclinedAddingUser.rawValue {
+            if code != HMError.Code.operationCancelled.rawValue && code != NSUserCancelledError {
                 lastError = "The light wasn't added. \(error.localizedDescription)"
             }
         }
@@ -120,12 +127,21 @@ final class HomeHub: NSObject {
 
     // MARK: Saving automations
 
+    /// Saves an automation and hands it to Apple Home. If Apple Home refuses, nothing is kept.
     func save(_ automation: Automation) async {
-        var list = automations
-        if let index = list.firstIndex(where: { $0.id == automation.id }) { list[index] = automation } else { list.append(automation) }
-        automations = list
-        AutomationStore.save(list)
-        await install(automation)
+        await queue.run { @MainActor in
+            let previous = self.automations
+            var list = previous
+            if let index = list.firstIndex(where: { $0.id == automation.id }) { list[index] = automation } else { list.append(automation) }
+            self.automations = list
+            AutomationStore.save(list)
+            await self.install(automation)
+            if self.lastError != nil {
+                self.automations = previous
+                AutomationStore.save(previous)
+                if let old = previous.first(where: { $0.id == automation.id }) { await self.install(old) }
+            }
+        }
     }
 
     func setEnabled(_ automation: Automation, _ enabled: Bool) async {
@@ -133,16 +149,18 @@ final class HomeHub: NSObject {
         changed.enabled = enabled
         automations = automations.map { $0.id == changed.id ? changed : $0 }
         AutomationStore.save(automations)
-        guard let home, !Demo.isDemo else { return }
-        for trigger in home.triggers where Self.belongs(trigger, to: automation) {
-            try? await perform { trigger.enable(enabled, completionHandler: $0) }
+        await queue.run { @MainActor in
+            guard let home = self.home, !Demo.isDemo else { return }
+            for trigger in home.triggers where Self.belongs(trigger, to: automation) {
+                try? await self.perform { trigger.enable(enabled, completionHandler: $0) }
+            }
         }
     }
 
     func delete(_ automation: Automation) async {
         automations.removeAll { $0.id == automation.id }
         AutomationStore.save(automations)
-        await uninstall(automation)
+        await queue.run { @MainActor in await self.uninstall(automation) }
     }
 
     private static func tag(_ automation: Automation) -> String {
@@ -173,20 +191,25 @@ final class HomeHub: NSObject {
         await uninstall(automation)
         let chosen = automation.lightIDs.compactMap { services[$0] }
         guard !chosen.isEmpty else { lastError = "Choose at least one light."; return }
+        // Switch-off timers get a trigger per light, so switching on one light never switches on the others.
+        let groups: [[HMService]] = automation.kind == .autoOff ? chosen.map { [$0] } : [chosen]
+        var number = 0
         do {
-            for (index, step) in Self.plan(for: automation).enumerated() {
-                let name = "\(Self.tag(automation)) \(index + 1)"
+            for group in groups {
+            for step in Self.plan(for: automation) {
+                number += 1
+                let name = "\(Self.tag(automation)) \(number)"
                 let set: HMActionSet = try await withCheckedThrowingContinuation { continuation in
                     home.addActionSet(withName: name) { set, error in
                         if let set { continuation.resume(returning: set) } else { continuation.resume(throwing: error ?? HMError(.genericError)) }
                     }
                 }
-                for service in chosen {
+                for service in group {
                     for action in Self.actions(for: step.look, on: service) {
                         try await perform { set.addAction(action, completionHandler: $0) }
                     }
                 }
-                let trigger = HMEventTrigger(name: name, events: step.events(chosen), end: step.endEvents,
+                let trigger = HMEventTrigger(name: name, events: step.events(group), end: step.endEvents,
                                              recurrences: step.recurrences, predicate: step.predicate)
                 try await perform { home.addTrigger(trigger, completionHandler: $0) }
                 try await perform { trigger.addActionSet(set, completionHandler: $0) }
@@ -194,7 +217,10 @@ final class HomeHub: NSObject {
                     try await perform { trigger.enable(true, completionHandler: $0) }
                 }
             }
+            }
         } catch {
+            // Don't leave half an automation behind.
+            await uninstall(automation)
             lastError = "Apple Home couldn't save this: \(error.localizedDescription)"
         }
     }
@@ -256,6 +282,12 @@ final class HomeHub: NSObject {
                 let level = Int((Double(automation.startBrightness) + fraction * Double(automation.endBrightness - automation.startBrightness)).rounded())
                 let (fire, days) = at(start + offset)
                 steps.append(Step(look: Look(on: true, brightness: level, kelvin: automation.kelvin),
+                                  events: { _ in [HMCalendarEvent(fire: fire)] }, recurrences: days))
+            }
+            // Always finish exactly at the end brightness.
+            if length % gap != 0 {
+                let (fire, days) = at(start + length)
+                steps.append(Step(look: Look(on: true, brightness: automation.endBrightness, kelvin: automation.kelvin),
                                   events: { _ in [HMCalendarEvent(fire: fire)] }, recurrences: days))
             }
             return steps
@@ -346,10 +378,16 @@ final class HomeHub: NSObject {
 
 extension HomeHub: HMHomeManagerDelegate {
     nonisolated func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {
-        Task { @MainActor in self.refresh() }
+        Task { @MainActor in
+            self.loaded = true
+            self.refresh()
+        }
     }
 
     nonisolated func homeManager(_ manager: HMHomeManager, didUpdate status: HMHomeManagerAuthorizationStatus) {
-        Task { @MainActor in self.refresh() }
+        Task { @MainActor in
+            if status.contains(.determined) { self.loaded = true }
+            self.refresh()
+        }
     }
 }

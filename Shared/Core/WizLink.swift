@@ -8,7 +8,10 @@ import Foundation
 /// shout, which iOS only allows for apps with special approval).
 enum WizLink {
     static let port: UInt16 = 38899
-    private static let queue = DispatchQueue(label: "lumen.wiz", qos: .userInitiated, attributes: .concurrent)
+    /// Changes you make go on a fast lane; status checks and searches on a slower one, so a search
+    /// can never hold up a tap.
+    private static let commandQueue = DispatchQueue(label: "lumen.wiz.command", qos: .userInteractive, attributes: .concurrent)
+    private static let backgroundQueue = DispatchQueue(label: "lumen.wiz.background", qos: .utility, attributes: .concurrent)
 
     /// Set in demo mode and screenshots: nothing is sent.
     nonisolated(unsafe) static var offline = false
@@ -41,8 +44,9 @@ enum WizLink {
         // Only changes take a ticket: a newer change to the same light makes older ones stop resending,
         // so a late retry can never undo what you just did.
         let ticket = method == "setPilot" ? Sequencer.next(for: address) : nil
+        let lane = method == "setPilot" ? commandQueue : backgroundQueue
         return await withCheckedContinuation { continuation in
-            queue.async {
+            lane.async {
                 continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket))
             }
         }
@@ -58,7 +62,7 @@ enum WizLink {
         if offline { return }
         guard LocalNetwork.isAllowedTarget(address), let payload = message(method, params) else { return }
         _ = Sequencer.next(for: address)
-        queue.async { Courier.shared.send(payload, to: address) }
+        commandQueue.async { Courier.shared.send(payload, to: address) }
     }
 
     static func getPilot(_ address: String) async -> [String: Any]? {
@@ -87,7 +91,7 @@ enum WizLink {
         targets = targets.filter(LocalNetwork.isAllowedTarget)
         guard !targets.isEmpty, let payload = message("getPilot", [:]) else { return [] }
         return await withCheckedContinuation { continuation in
-            queue.async {
+            backgroundQueue.async {
                 continuation.resume(returning: sweep(payload, targets: targets, rounds: rounds))
             }
         }
@@ -133,7 +137,8 @@ enum WizLink {
         guard let socket = UDPSocket() else { return .silent }
         for wait in schedule {
             if let ticket, !Sequencer.isCurrent(ticket, for: address) { return .superseded }
-            guard socket.send(payload, to: address, port: port) else { return .silent }
+            // A send can fail for a moment (e.g. while Wi-Fi wakes up); wait briefly and try the next round.
+            if !socket.send(payload, to: address, port: port) { Thread.sleep(forTimeInterval: min(wait, 0.03)); continue }
             let deadline = Date().addingTimeInterval(wait)
             while Date() < deadline {
                 guard let (data, from) = socket.receive(timeout: deadline.timeIntervalSinceNow) else { break }
@@ -309,7 +314,8 @@ enum LocalNetwork {
             candidates.append(Interface(address: address, mask: mask, name: name))
         }
         // Wi-Fi is "en0" on the phone. Elsewhere (the simulator on a Mac) take the first private network.
-        return candidates.first { $0.name == "en0" } ?? candidates.first { isPrivate($0.address) } ?? candidates.first
+        // Never mobile data: only a home-style (private) network counts.
+        return candidates.first { $0.name == "en0" && isPrivate($0.address) } ?? candidates.first { isPrivate($0.address) }
     }
 
     private static func isPrivate(_ address: UInt32) -> Bool {
