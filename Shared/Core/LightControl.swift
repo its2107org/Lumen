@@ -156,13 +156,19 @@ enum LightControl {
 
     private static let sweepLock = NSLock()
     nonisolated(unsafe) private static var lastSweep = Date.distantPast
+    nonisolated(unsafe) private static var lastUrgentSweep = Date.distantPast
 
     /// Whether a network search is allowed now. Searching asks every address on the Wi-Fi, so it's kept
-    /// rare: at most every 3 seconds when you've just tapped something, every 30 seconds otherwise.
+    /// rare: at most every 3 seconds when a light you just tapped didn't answer, every 30 seconds for
+    /// background checks.
     private static func claimSweep(urgent: Bool) -> Bool {
         sweepLock.lock(); defer { sweepLock.unlock() }
-        let gap: TimeInterval = urgent ? 3 : 30
-        guard Date().timeIntervalSince(lastSweep) >= gap else { return false }
+        if urgent {
+            guard Date().timeIntervalSince(lastUrgentSweep) >= 3 else { return false }
+            lastUrgentSweep = Date()
+        } else {
+            guard Date().timeIntervalSince(lastSweep) >= 30 else { return false }
+        }
         lastSweep = Date()
         return true
     }
