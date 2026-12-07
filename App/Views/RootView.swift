@@ -45,8 +45,7 @@ struct WelcomeView: View {
 
     /// What was tried, in one line, to help put things right.
     private var searchDetail: String {
-        guard let own = LocalNetwork.ownAddress() else { return "This phone isn't on Wi-Fi." }
-        return "Asked \(LocalNetwork.neighbourAddresses().count) addresses around \(own). None answered."
+        WizLink.lastSearchReport.isEmpty ? "This phone isn't on Wi-Fi." : WizLink.lastSearchReport
     }
 
     var body: some View {
@@ -75,6 +74,7 @@ struct WelcomeView: View {
                     Text(searchDetail)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.tertiary)
+                        .textSelection(.enabled)
                     HStack(spacing: 20) {
                         Button("Open Settings") {
                             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }

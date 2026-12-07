@@ -40,7 +40,7 @@ enum WizLink {
     static func send(_ method: String, params: [String: Any] = [:], to address: String,
                      schedule: [TimeInterval] = commandSchedule) async -> Outcome {
         if offline { return .silent }
-        guard LocalNetwork.isAllowedTarget(address), let payload = message(method, params) else { return .silent }
+        guard let payload = message(method, params) else { return .silent }
         // Only changes take a ticket: a newer change to the same light makes older ones stop resending,
         // so a late retry can never undo what you just did.
         let ticket = method == "setPilot" ? Sequencer.next(for: address) : nil
@@ -60,7 +60,7 @@ enum WizLink {
     /// Sends a message without waiting for an answer (used while a slider is being dragged).
     static func fire(_ method: String, params: [String: Any], to address: String) {
         if offline { return }
-        guard LocalNetwork.isAllowedTarget(address), let payload = message(method, params) else { return }
+        guard let payload = message(method, params) else { return }
         _ = Sequencer.next(for: address)
         commandQueue.async { Courier.shared.send(payload, to: address) }
     }
@@ -88,7 +88,7 @@ enum WizLink {
         if offline { return [] }
         // Everything on the phone's own Wi-Fi, plus any address typed in by hand (if it's a home address).
         var targets = LocalNetwork.neighbourAddresses()
-        for extra in extraAddresses where !targets.contains(extra) && LocalNetwork.isAllowedTarget(extra) { targets.append(extra) }
+        for extra in extraAddresses where !targets.contains(extra) && LocalNetwork.parse(extra) != nil { targets.append(extra) }
         guard !targets.isEmpty, let payload = message("getPilot", [:]) else { return [] }
         return await withCheckedContinuation { continuation in
             backgroundQueue.async {
@@ -163,17 +163,21 @@ enum WizLink {
         return digits.count == 12 && digits.allSatisfy(\.isHexDigit)
     }
 
+    /// What the last search did, in one line, shown when nothing turns up.
+    nonisolated(unsafe) static var lastSearchReport = ""
+
     private static func sweep(_ payload: Data, targets: [String], rounds: Int) -> [Found] {
-        guard let socket = UDPSocket() else { return [] }
+        guard let socket = UDPSocket() else { lastSearchReport = "Couldn't open a network connection."; return [] }
         var found: [String: Found] = [:]
-        let asked = Set(targets)
+        var sent = 0, failedSends = 0, answers = 0, lastError: Int32 = 0
 
         func collect(until deadline: Date) {
             while Date() < deadline {
                 guard let (data, from) = socket.receive(timeout: max(0.01, deadline.timeIntervalSinceNow)) else { return }
-                guard asked.contains(from), let object = decode(data),
+                answers += 1
+                guard let object = decode(data),
                       let result = object["result"] as? [String: Any],
-                      let mac = result["mac"] as? String, Self.isHardwareAddress(mac) else { continue }
+                      let mac = result["mac"] as? String, !mac.isEmpty else { continue }
                 var pilot: [String: AnyHashable] = [:]
                 for (key, value) in result { if let value = value as? AnyHashable { pilot[key] = value } }
                 found[from] = Found(address: from, mac: mac.lowercased(), pilot: pilot)
@@ -182,12 +186,14 @@ enum WizLink {
 
         for _ in 0..<max(1, rounds) {
             for (index, target) in targets.enumerated() where found[target] == nil {
-                socket.send(payload, to: target, port: port)
+                if socket.send(payload, to: target, port: port) { sent += 1 } else { failedSends += 1; lastError = errno }
                 // A tiny pause every few sends so the Wi-Fi chip isn't flooded.
                 if index % 16 == 15 { collect(until: Date().addingTimeInterval(0.015)) }
             }
             collect(until: Date().addingTimeInterval(0.9))
         }
+        let wifi = LocalNetwork.wifiInterface()
+        lastSearchReport = "Network \(wifi?.name ?? "none") \(wifi.map { LocalNetwork.format($0.address) } ?? "-")/\(wifi.map { LocalNetwork.format($0.mask) } ?? "-") · asked \(targets.count) · sent \(sent) · failed \(failedSends)\(failedSends > 0 ? " (error \(lastError))" : "") · replies \(answers) · lights \(found.count)"
         return Array(found.values)
     }
 }
@@ -318,7 +324,7 @@ enum LocalNetwork {
         // Wi-Fi is "en0" on the phone, whatever kind of addresses the router hands out (some building
         // networks don't use the usual 192.168 kind). Elsewhere (the simulator on a Mac) take the first
         // private network. Never mobile data.
-        return candidates.first { $0.name == "en0" } ?? candidates.first { isPrivate($0.address) }
+        return candidates.first { $0.name == "en0" } ?? candidates.first { isPrivate($0.address) } ?? candidates.first
     }
 
     private static func isPrivate(_ address: UInt32) -> Bool {
