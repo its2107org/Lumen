@@ -22,8 +22,8 @@ enum WizLink {
     /// or more to wake, so Lumen keeps resending, quickly at first and then further apart, for about
     /// eleven seconds before saying it didn't answer.
     static let patientSchedule: [TimeInterval] = [0.1, 0.1, 0.15, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5]
-    /// Changes from widgets, Control Centre and Siri: about two and a half seconds, then an honest answer.
-    static let quickSchedule: [TimeInterval] = [0.08, 0.12, 0.2, 0.3, 0.4, 0.6, 0.8]
+    /// Changes from widgets, Control Centre and Siri: many quick resends for about three and a half seconds, then an honest answer.
+    static let quickSchedule: [TimeInterval] = [0.06, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7]
     /// For a light already known not to be answering, so it can't hold the others up.
     static let briefSchedule: [TimeInterval] = [0.1, 0.2, 0.4, 0.8]
     static let readSchedule: [TimeInterval] = [0.25, 0.35, 0.5, 0.9]
