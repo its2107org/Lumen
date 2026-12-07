@@ -173,12 +173,21 @@ enum LightControl {
     ///   it can tell which tap an answer belongs to).
     /// - `onResult`: told about each light as soon as its outcome is known.
     static func applyReporting(_ changes: [String: LightChange], in home: HomeSetup, patient: Bool = false,
-                               tickets: [String: Int] = [:],
+                               tickets: [String: Int] = [:], showFirst: Bool = false,
                                onResult: (@Sendable (String, LightResult) -> Void)? = nil) async -> (HomeSetup, Report) {
         var home = home
         var report = Report()
         let targets = home.bulbs.filter { changes[$0.id] != nil }
         guard !targets.isEmpty else { return (home, report) }
+        if showFirst {
+            // Widgets and Control Centre show the change straight away; the final save afterwards
+            // puts back any light that didn't do it.
+            var shown = home
+            for index in shown.bulbs.indices {
+                if let change = changes[shown.bulbs[index].id] { shown.bulbs[index].state = change.applied(to: shown.bulbs[index].state) }
+            }
+            HomeStore.saveInBackground(shown)
+        }
         for bulb in targets { report.names[bulb.id] = bulb.name }
         var tickets = tickets
         for bulb in targets where tickets[bulb.id] == nil { tickets[bulb.id] = Sequencer.next(for: bulb.id) }
@@ -218,7 +227,8 @@ enum LightControl {
         // Double-check: ask each light that said yes how it looks now, and send again to any that
         // didn't change, but only if no newer change to it has been made since.
         let accepted = home.bulbs.filter { report.results[$0.id] == .done }
-        if !accepted.isEmpty && !WizLink.offline {
+        // Widgets, Control Centre and Siri answer as soon as the lights have said yes; the app double-checks.
+        if patient && !accepted.isEmpty && !WizLink.offline {
             try? await Task.sleep(for: .milliseconds(350))
             let wrong = await mismatched(accepted, comparedWith: changes)
             let stillCurrent = home.bulbs.filter { wrong.contains($0.id) && Sequencer.isCurrent(frozenTickets[$0.id] ?? -1, for: $0.id) }
@@ -511,7 +521,7 @@ enum LightControl {
                     change = .brightness(min(100, max(10, target)))
                 }
             }
-            let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home)
+            let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home, showFirst: true)
             box.value = report
             return updated
         }
@@ -523,7 +533,7 @@ enum LightControl {
         let box = Box(Report())
         await changeStore { home in
             let ids = ids(forRoom: roomID, in: home)
-            let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home)
+            let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home, showFirst: true)
             box.value = report
             return updated
         }
@@ -537,7 +547,7 @@ enum LightControl {
         await changeStore { home in
             let turnOn = !isOn(roomID: roomID, in: home)
             let ids = ids(forRoom: roomID, in: home)
-            let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }), in: home)
+            let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }), in: home, showFirst: true)
             box.value = (turnOn, report)
             return updated
         }
@@ -549,7 +559,7 @@ enum LightControl {
         let box = Box(Report())
         await changeStore { home in
             guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return home }
-            let (updated, report) = await applyReporting(mood.settings.mapValues { LightChange.state($0) }, in: home)
+            let (updated, report) = await applyReporting(mood.settings.mapValues { LightChange.state($0) }, in: home, showFirst: true)
             box.value = report
             return updated
         }

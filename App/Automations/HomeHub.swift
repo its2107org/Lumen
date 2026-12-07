@@ -23,6 +23,40 @@ final class HomeHub: NSObject {
         let room: String
         let dimmable: Bool
         let warmth: Bool
+        /// A smart plug or switch (on and off only).
+        var isPlug = false
+        var isOn = false
+    }
+
+    /// Plugs and switches in Apple Home. WiZ plugs set up through Matter only answer through Apple Home,
+    /// so Lumen shows and switches them this way.
+    var plugs: [Light] { lights.filter(\.isPlug) }
+
+    /// Switches a plug on or off through Apple Home. The tile flips at once.
+    func setPower(_ id: String, on: Bool) {
+        guard let service = services[id],
+              let power = service.characteristics.first(where: { $0.characteristicType == HMCharacteristicTypePowerState }) else { return }
+        if let index = lights.firstIndex(where: { $0.id == id }) { lights[index].isOn = on }
+        power.writeValue(on) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor in
+                if let index = self?.lights.firstIndex(where: { $0.id == id }) { self?.lights[index].isOn = !on }
+            }
+        }
+    }
+
+    /// Reads plugs' current state from Apple Home.
+    func refreshPlugs() {
+        for plug in plugs {
+            guard let power = services[plug.id]?.characteristics.first(where: { $0.characteristicType == HMCharacteristicTypePowerState }) else { continue }
+            let id = plug.id
+            power.readValue { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let index = self.lights.firstIndex(where: { $0.id == id }) else { return }
+                    self.lights[index].isOn = (power.value as? Bool) ?? ((power.value as? NSNumber)?.boolValue ?? false)
+                }
+            }
+        }
     }
 
     private(set) var status: Status = .starting
@@ -96,13 +130,19 @@ final class HomeHub: NSObject {
                     name: accessory.services.filter({ Self.controllable.contains($0.serviceType) }).count > 1 && !service.name.isEmpty ? service.name : accessory.name,
                     room: accessory.room?.name ?? "",
                     dimmable: types.contains(HMCharacteristicTypeBrightness),
-                    warmth: types.contains(HMCharacteristicTypeColorTemperature)
+                    warmth: types.contains(HMCharacteristicTypeColorTemperature),
+                    isPlug: service.serviceType == HMServiceTypeOutlet || service.serviceType == HMServiceTypeSwitch,
+                    isOn: {
+                        let value = service.characteristics.first { $0.characteristicType == HMCharacteristicTypePowerState }?.value
+                        return (value as? Bool) ?? ((value as? NSNumber)?.boolValue ?? false)
+                    }()
                 ))
             }
         }
         services = map
         lights = found.sorted { ($0.room, $0.name) < ($1.room, $1.name) }
         status = .ready
+        refreshPlugs()
     }
 
     static let controllable: Set<String> = [HMServiceTypeLightbulb, HMServiceTypeOutlet, HMServiceTypeSwitch]
@@ -388,7 +428,8 @@ final class HomeHub: NSObject {
             Light(id: "2", name: "Bedside right", room: "Bedroom", dimmable: true, warmth: true),
             Light(id: "3", name: "Mirror", room: "Bathroom", dimmable: true, warmth: true),
             Light(id: "4", name: "Floor lamp", room: "Living room", dimmable: true, warmth: true),
-            Light(id: "5", name: "Sofa lamp", room: "Living room", dimmable: true, warmth: true)
+            Light(id: "5", name: "Sofa lamp", room: "Living room", dimmable: true, warmth: true),
+            Light(id: "6", name: "Desk plug", room: "", dimmable: false, warmth: false, isPlug: true, isOn: true)
         ]
         if AutomationStore.demo == nil {
             var wake = Automation(kind: .wakeUp)

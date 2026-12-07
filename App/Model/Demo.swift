@@ -125,6 +125,11 @@ enum SelfTest {
         if bulb.kind != .colour { problems.append("pretend light should be colour, got \(bulb.kind)") }
         if bulb.minKelvin != 2200 { problems.append("white range not read: \(bulb.minKelvin)") }
 
+        // Instant on and off (the lights' own fade setting).
+        let fade = await model.setFade(milliseconds: 0)
+        if fade.done != fade.total { problems.append("fade setting not applied: \(fade)") }
+        _ = await model.setFade(milliseconds: 500)
+
         // Changes.
         let room = model.addRoom(name: "Test room", symbol: "sofa.fill")
         model.move(bulb.id, to: room.id)

@@ -132,7 +132,8 @@ final class LightsModel {
             lastAutoSearch = Date()
             Task {
                 // After the first status check, so it never competes with your first tap.
-                try? await Task.sleep(for: .seconds(4))
+                // Every 2 seconds: keeps the status fresh and the lights' Wi-Fi from dozing off between taps.
+                try? await Task.sleep(for: .seconds(2))
                 await search(quietly: true)
             }
         }
@@ -188,6 +189,26 @@ final class LightsModel {
             }
         }
         HomeStore.saveInBackground(home)
+    }
+
+    /// Sets how long the lights take to fade on and off (WiZ's default is half a second).
+    /// Returns how many lights took the new setting.
+    func setFade(milliseconds: Int) async -> (done: Int, total: Int) {
+        let lights = home.bulbs
+        let done = await withTaskGroup(of: Bool.self) { group in
+            for bulb in lights {
+                group.addTask {
+                    let params: [String: Any] = ["fadeIn": milliseconds, "fadeOut": milliseconds]
+                    guard await WizLink.send("setUserConfig", params: params, to: bulb.address, schedule: WizLink.patientSchedule).succeeded else { return false }
+                    let user = await WizLink.request("getUserConfig", to: bulb.address, schedule: WizLink.patientSchedule)?["result"] as? [String: Any]
+                    return (user?["fadeOut"] as? Int) == milliseconds
+                }
+            }
+            var count = 0
+            for await ok in group where ok { count += 1 }
+            return count
+        }
+        return (done, lights.count)
     }
 
     /// After a WiZ key is added or removed: clear the permission problems so the next tap tries again.
@@ -289,7 +310,8 @@ final class LightsModel {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refreshIfQuiet()
-                try? await Task.sleep(for: .seconds(4))
+                // Every 2 seconds: keeps the status fresh and the lights' Wi-Fi from dozing off between taps.
+                try? await Task.sleep(for: .seconds(2))
             }
         }
     }

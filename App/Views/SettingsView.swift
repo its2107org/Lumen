@@ -95,6 +95,8 @@ struct SettingsView: View {
                     }
                 }
 
+                SpeedSection()
+
                 Section {
                     LabeledContent("Lights", value: "\(model.bulbs.count)")
                     LabeledContent("This phone's address", value: LocalNetwork.ownAddress() ?? "Not on Wi-Fi")
@@ -197,6 +199,41 @@ struct BulbDetailView: View {
             }
         } else {
             ContentUnavailableView("Light removed", systemImage: "lightbulb.slash")
+        }
+    }
+}
+
+
+/// Turns the lights' built-in half-second fade on or off.
+private struct SpeedSection: View {
+    @State private var model = LightsModel.shared
+    @AppStorage("instantFade") private var instant = false
+    @State private var working = false
+    @State private var result: String?
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { instant }, set: { apply($0) })) {
+                HStack {
+                    Text("Instant on and off")
+                    if working { Spacer(); ProgressView() }
+                }
+            }
+            .disabled(working || model.bulbs.isEmpty)
+        } footer: {
+            if let result { Text(result) }
+        }
+    }
+
+    private func apply(_ on: Bool) {
+        working = true
+        Task {
+            let (done, total) = await model.setFade(milliseconds: on ? 0 : 500)
+            working = false
+            if done > 0 { instant = on }
+            result = done == total ? nil
+                : done == 0 ? "Your lights didn't accept this. In the WiZ app, open a light's settings and set Fade-in and Fade-out to the lowest."
+                : "\(done) of \(total) lights changed."
         }
     }
 }

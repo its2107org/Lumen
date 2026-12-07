@@ -41,6 +41,14 @@ struct HomeView: View {
                     if !others.isEmpty {
                         roomSection(room: nil, lights: others)
                     }
+                    if !hub.plugs.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Plugs").font(.title3.weight(.semibold))
+                            LazyVGrid(columns: columns, spacing: 12) {
+                                ForEach(hub.plugs) { PlugTile(plug: $0) }
+                            }
+                        }
+                    }
                     if model.bulbs.isEmpty {
                         noLightsCard
                     } else if model.rooms.isEmpty {
@@ -456,6 +464,37 @@ struct WakeUpCard: View {
         .padding(16)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onAppear { hub.start() }
+    }
+}
+
+/// A plug or switch from Apple Home: tap to switch on or off.
+struct PlugTile: View {
+    let plug: HomeHub.Light
+    @State private var hub = HomeHub.shared
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            hub.setPower(plug.id, on: !plug.isOn)
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    Circle().fill(plug.isOn ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(Color.secondary.opacity(0.18)))
+                    Image(systemName: "powerplug.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(plug.isOn ? Color.black.opacity(0.75) : Color.secondary)
+                }
+                .frame(width: 44, height: 44)
+                Spacer(minLength: 14)
+                Text(plug.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                Text(plug.isOn ? "On" : "Off").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 118, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.regularMaterial))
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(plug.isOn ? "Turn off \(plug.name)" : "Turn on \(plug.name)")
     }
 }
 

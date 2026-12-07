@@ -30,6 +30,7 @@ def compact(obj):
 
 def sign(body):
     return base64.b64encode(hmac.new(key, compact(body).encode(), hashlib.sha256).digest()).decode()
+user = {"fadeIn": 500, "fadeOut": 500, "dftDim": 100}
 state = {"mac": mac, "rssi": -52, "state": True, "sceneId": 0, "temp": 2700, "dimming": 80}
 log = open(sys.argv[1] if len(sys.argv) > 1 else "fake_bulb.log", "a", buffering=1)
 
@@ -70,6 +71,11 @@ while True:
     elif method == "getSystemConfig":
         reply = {"method": method, "env": "pro", "result": {"mac": state["mac"], "homeId": 1, "roomId": 1,
                  "moduleName": "ESP01_SHRGB1C_31", "fwVersion": "1.31.0", "groupId": 0, "ping": 0}}
+    elif method == "getUserConfig":
+        reply = {"method": method, "env": "pro", "result": dict(user)}
+    elif method == "setUserConfig":
+        user.update({k: v for k, v in params.items() if k in ("fadeIn", "fadeOut")})
+        reply = {"method": method, "env": "pro", "result": {"success": True}}
     elif method == "getModelConfig":
         reply = {"method": method, "env": "pro", "result": {"cctRange": [2200, 2700, 6500, 6500], "renderFactor": [255] * 10}}
     else:
