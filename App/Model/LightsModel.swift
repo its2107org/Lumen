@@ -46,6 +46,23 @@ final class LightsModel {
 
     var anyOn: Bool { home.bulbs.contains { $0.state.on } }
 
+    /// Whether the lights currently look like this mood (brightness within a few per cent).
+    func isShowing(_ mood: Mood) -> Bool {
+        guard !mood.settings.isEmpty else { return false }
+        return mood.settings.allSatisfy { id, wanted in
+            guard let now = bulb(id)?.state else { return false }
+            if !wanted.on || !now.on { return wanted.on == now.on }
+            guard abs(now.brightness - wanted.brightness) <= 5 else { return false }
+            switch (now.mode, wanted.mode) {
+            case (.white(let a), .white(let b)): return abs(a - b) <= 150
+            case (.colour(let r1, let g1, let b1), .colour(let r2, let g2, let b2)):
+                return abs(r1 - r2) + abs(g1 - g2) + abs(b1 - b2) <= 30
+            case (.scene(let a, _), .scene(let b, _)): return a == b
+            default: return false
+            }
+        }
+    }
+
     // MARK: Keeping in step with the lights
 
     func appBecameActive() {

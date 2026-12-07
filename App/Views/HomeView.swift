@@ -3,6 +3,7 @@ import SwiftUI
 struct HomeView: View {
     @State private var model = LightsModel.shared
     @State private var router = Router.shared
+    @State private var hub = HomeHub.shared
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -13,6 +14,9 @@ struct HomeView: View {
                     if !model.newLightIDs.isEmpty {
                         newLightsBanner
                             .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    if let wake = hub.nextWakeUp {
+                        WakeUpCard(automation: wake)
                     }
                     moodsRow
                     if !model.home.unassigned.isEmpty && !model.rooms.isEmpty {
@@ -105,7 +109,7 @@ struct HomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
                     ForEach(model.moods) { mood in
-                        Button { model.applyMood(mood) } label: { MoodChip(mood: mood) }
+                        Button { model.applyMood(mood) } label: { MoodChip(mood: mood, isActive: model.isShowing(mood)) }
                             .buttonStyle(PressableStyle())
                             .contextMenu {
                                 Button { router.sheet = .editMood(mood.id) } label: { Label("Edit", systemImage: "pencil") }
@@ -130,34 +134,8 @@ struct HomeView: View {
     // MARK: Rooms
 
     private func roomSection(room: Room?, lights: [Bulb]) -> some View {
-        let onCount = lights.filter { $0.state.on }.count
-        let ids = lights.map(\.id)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Button {
-                    router.openRoom(room)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: room?.symbol ?? "lightbulb.2")
-                            .font(.headline)
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(room?.name ?? "Other lights")
-                                .font(.title3.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text(onCount == 0 ? "All off" : onCount == lights.count ? "All on" : "\(onCount) of \(lights.count) on")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                PowerButton(isOn: onCount > 0) { model.toggle(ids) }
-            }
+        VStack(alignment: .leading, spacing: 12) {
+            RoomHeader(room: room, lights: lights)
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(lights) { bulb in
                     LightTile(bulb: bulb)
@@ -222,6 +200,137 @@ struct HomeView: View {
 }
 
 // MARK: - Pieces
+
+/// A room's name, how many lights are on, its power button, and a sideways slide to dim the whole room.
+struct RoomHeader: View {
+    let room: Room?
+    let lights: [Bulb]
+    @State private var model = LightsModel.shared
+    @State private var router = Router.shared
+    @State private var dragStart: Int?
+    @State private var dragLevel = 0
+    @State private var width: CGFloat = 300
+
+    private var ids: [String] { lights.map(\.id) }
+    private var lit: [Bulb] { lights.filter { $0.state.on && $0.kind.hasBrightness } }
+    private var level: Int { lit.isEmpty ? 0 : lit.map(\.state.brightness).reduce(0, +) / lit.count }
+
+    var body: some View {
+        let onCount = lights.filter { $0.state.on }.count
+        HStack(spacing: 10) {
+            Button {
+                router.openRoom(room)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: room?.symbol ?? "lightbulb.2")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(room?.name ?? "Other lights")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(dragStart != nil ? "\(dragLevel)%" : onCount == 0 ? "All off" : onCount == lights.count ? (lit.isEmpty ? "All on" : "All on · \(level)%") : "\(onCount) of \(lights.count) on")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            PowerButton(isOn: onCount > 0) { model.toggle(ids) }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { drag in
+                    guard lights.contains(where: \.kind.hasBrightness) else { return }
+                    if dragStart == nil {
+                        guard abs(drag.translation.width) > abs(drag.translation.height) * 1.5 else { return }
+                        dragStart = lit.isEmpty ? 10 : level
+                    }
+                    guard let start = dragStart else { return }
+                    let next = min(100, max(10, start + Int(drag.translation.width / max(1, width) * 100)))
+                    if next != dragLevel {
+                        dragLevel = next
+                        model.preview(.brightness(next), to: ids)
+                    }
+                }
+                .onEnded { _ in
+                    guard dragStart != nil else { return }
+                    dragStart = nil
+                    model.commit(.brightness(dragLevel), to: ids)
+                }
+        )
+        .sensoryFeedback(.selection, trigger: dragStart == nil ? -1 : dragLevel / 10)
+        .contextMenu {
+            QuickLooks(ids: ids, kinds: Set(lights.map(\.kind)))
+        }
+    }
+}
+
+/// Quick brightness and white choices for a long press.
+struct QuickLooks: View {
+    let ids: [String]
+    let kinds: Set<LightKind>
+    @State private var model = LightsModel.shared
+
+    var body: some View {
+        if kinds.contains(where: \.hasBrightness) {
+            Section {
+                ForEach([100, 50, 25, 10], id: \.self) { level in
+                    Button { model.apply(.brightness(level), to: ids) } label: { Text("\(level)%") }
+                }
+            }
+        }
+        if kinds.contains(where: \.hasWhiteTuning) {
+            Section {
+                ForEach([WhitePreset.candle, .warm, .neutral, .daylight]) { preset in
+                    Button { model.apply(.mode(.white(kelvin: preset.kelvin)), to: ids) } label: { Text(preset.name) }
+                }
+            }
+        }
+    }
+}
+
+/// The next wake-up light, with a switch, on the home screen.
+struct WakeUpCard: View {
+    let automation: Automation
+    @State private var hub = HomeHub.shared
+    @State private var router = Router.shared
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Button { router.sheet = .automations } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "sunrise.fill")
+                        .font(.title2)
+                        .symbolRenderingMode(.multicolor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Wake-up · \(automation.time)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("\(automation.dayText) · \(hub.names(for: automation.lightIDs))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Toggle("Wake-up", isOn: Binding(get: { automation.enabled }, set: { on in Task { await hub.setEnabled(automation, on) } }))
+                .labelsHidden()
+        }
+        .padding(16)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+}
 
 struct LightTile: View {
     let bulb: Bulb
@@ -333,6 +442,7 @@ struct LightTile: View {
             Button { model.toggle([bulb.id]) } label: {
                 Label(bulb.state.on ? "Turn off" : "Turn on", systemImage: "power")
             }
+            QuickLooks(ids: [bulb.id], kinds: [bulb.kind])
             Button { model.identify(bulb) } label: { Label("Flash to find it", systemImage: "light.max") }
             Button { newName = bulb.name; renaming = true } label: { Label("Rename", systemImage: "pencil") }
             Menu {
@@ -354,6 +464,7 @@ struct LightTile: View {
 
 struct MoodChip: View {
     let mood: Mood
+    var isActive = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -373,6 +484,8 @@ struct MoodChip: View {
         .padding(.trailing, 16)
         .frame(height: 52)
         .background(.thinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.accentColor, lineWidth: isActive ? 2 : 0))
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 
