@@ -59,8 +59,8 @@ while True:
     elif method == "setPilot":
         params = {k: v for k, v in params.items() if k != "sigTs"}
         if "temp" in params or "r" in params or "sceneId" in params:
-            for key in ("temp", "r", "g", "b", "c", "w", "sceneId", "speed"):
-                state.pop(key, None)
+            for name in ("temp", "r", "g", "b", "c", "w", "sceneId", "speed"):
+                state.pop(name, None)
             state["sceneId"] = 0
         state.update(params)
         reply = {"method": method, "env": "pro", "result": {"success": True}}
