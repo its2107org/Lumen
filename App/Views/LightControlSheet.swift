@@ -255,9 +255,6 @@ struct BrightnessSlider: View {
                         let next = min(100, max(10, base + delta))
                         if Int(next.rounded()) != Int(shown.rounded()) {
                             onChange(Int(next.rounded()))
-                            if Int(next.rounded()) == 10 || Int(next.rounded()) == 100 {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            }
                         }
                         dragValue = next
                     }
@@ -268,6 +265,8 @@ struct BrightnessSlider: View {
             )
         }
         .frame(height: 68)
+        // A light tick every 10 per cent, like a physical dimmer.
+        .sensoryFeedback(.selection, trigger: dragValue.map { Int($0.rounded()) / 10 } ?? -1)
         .accessibilityElement()
         .accessibilityLabel("Brightness")
         .accessibilityValue("\(value) per cent")
@@ -327,6 +326,7 @@ struct KelvinSlider: View {
                 )
             }
             .frame(height: 44)
+            .sensoryFeedback(.selection, trigger: dragValue.map { Int($0) / 500 } ?? -1)
             HStack {
                 Text("Warm")
                 Spacer()

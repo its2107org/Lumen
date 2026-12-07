@@ -166,6 +166,7 @@ private struct AutomationRow: View {
             .buttonStyle(.plain)
             Toggle(automation.kind.title, isOn: Binding(get: { automation.enabled }, set: { on in Task { await hub.setEnabled(automation, on) } }))
                 .labelsHidden()
+                .disabled(hub.busy)
         }
         .padding(.vertical, 2)
     }

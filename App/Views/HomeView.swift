@@ -231,6 +231,7 @@ struct LightTile: View {
     @State private var newName = ""
     /// Sliding a finger sideways across a tile dims or brightens it, as in Control Centre.
     @State private var dragStart: Int?
+    @State private var dragLevel = 0
     @State private var tileWidth: CGFloat = 170
 
     private var isLit: Bool { bulb.state.on && bulb.reachable }
@@ -246,15 +247,15 @@ struct LightTile: View {
                 }
                 guard let start = dragStart else { return }
                 let level = min(100, max(10, start + Int((drag.translation.width / max(1, tileWidth)) * 100)))
-                if level != bulb.state.brightness || !bulb.state.on {
+                if level != dragLevel || !bulb.state.on {
+                    dragLevel = level
                     model.preview(.brightness(level), to: [bulb.id])
-                    if level == 10 || level == 100 { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
                 }
             }
             .onEnded { _ in
                 guard dragStart != nil else { return }
                 dragStart = nil
-                model.commit(.brightness(bulb.state.brightness), to: [bulb.id])
+                model.commit(.brightness(dragLevel), to: [bulb.id])
             }
     }
 
@@ -326,6 +327,7 @@ struct LightTile: View {
         }
         .buttonStyle(PressableStyle())
         .simultaneousGesture(dimDrag)
+        .sensoryFeedback(.selection, trigger: dragStart == nil ? -1 : dragLevel / 10)
         .animation(dragStart == nil ? .smooth(duration: 0.25) : nil, value: bulb.state)
         .contextMenu {
             Button { model.toggle([bulb.id]) } label: {

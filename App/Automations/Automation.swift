@@ -32,12 +32,12 @@ struct Automation: Codable, Identifiable, Hashable {
 
         var detail: String {
             switch self {
-            case .wakeUp: "A slow sunrise before your alarm."
-            case .timedOn: "On at a time, off again after a while if you like."
-            case .timedOff: "For bedtime or when you're out."
-            case .autoOff: "Never leave a light on by mistake."
-            case .arrive: "Lights on as you walk in."
-            case .leave: "Everything off once the home is empty."
+            case .wakeUp: "Brightens slowly over a set time."
+            case .timedOn: "On at a set time, with an optional switch-off."
+            case .timedOff: "Off at a set time."
+            case .autoOff: "Off a set time after being switched on."
+            case .arrive: "On when you get home."
+            case .leave: "Off when the last person leaves."
             }
         }
 
@@ -73,6 +73,27 @@ struct Automation: Codable, Identifiable, Hashable {
     var kelvin: Int? = 2700
     /// Arriving home: only when it's dark outside.
     var onlyAfterDark = true
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, enabled, lightIDs, days, hour, minute, minutes, startBrightness, endBrightness, kelvin, onlyAfterDark
+    }
+
+    /// Reads saved automations, filling in defaults for anything missing so a future change can't lose them.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        lightIDs = try c.decodeIfPresent([String].self, forKey: .lightIDs) ?? []
+        days = try c.decodeIfPresent(Set<Int>.self, forKey: .days) ?? []
+        hour = try c.decodeIfPresent(Int.self, forKey: .hour) ?? 7
+        minute = try c.decodeIfPresent(Int.self, forKey: .minute) ?? 0
+        minutes = try c.decodeIfPresent(Int.self, forKey: .minutes) ?? 30
+        startBrightness = try c.decodeIfPresent(Int.self, forKey: .startBrightness) ?? 10
+        endBrightness = try c.decodeIfPresent(Int.self, forKey: .endBrightness) ?? 60
+        kelvin = try c.decodeIfPresent(Int.self, forKey: .kelvin)
+        onlyAfterDark = try c.decodeIfPresent(Bool.self, forKey: .onlyAfterDark) ?? true
+    }
 
     init(kind: Kind) {
         self.kind = kind
@@ -139,8 +160,9 @@ enum AutomationStore {
     static func load() -> [Automation] {
         if let demo { return demo }
         guard let data = SharedVault.read(service: service, account: account) ?? backup.flatMap({ try? Data(contentsOf: $0) }),
-              let list = try? JSONDecoder().decode([Automation].self, from: data) else { return [] }
-        return list
+              let items = try? JSONDecoder().decode([Lenient].self, from: data) else { return [] }
+        // One unreadable entry doesn't take the others with it.
+        return items.compactMap(\.value)
     }
 
     static func save(_ list: [Automation]) {
@@ -152,6 +174,11 @@ enum AutomationStore {
             try? FileManager.default.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: backup, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
+    }
+
+    private struct Lenient: Decodable {
+        let value: Automation?
+        init(from decoder: Decoder) throws { value = try? Automation(from: decoder) }
     }
 
     private static var backup: URL? {
