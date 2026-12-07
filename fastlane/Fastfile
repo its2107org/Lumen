@@ -41,8 +41,13 @@ platform :ios do
     end
 
     # Apple Home, for automations (wake-up light, timers, arriving and leaving).
-    Spaceship::ConnectAPI::BundleId.find(BUNDLE_ID).update_capability("HOMEKIT", enabled: true)
-    UI.success("Apple Home switched on for #{BUNDLE_ID}")
+    bundle = Spaceship::ConnectAPI::BundleId.find(BUNDLE_ID)
+    if bundle.get_capabilities.any? { |capability| capability.capability_type == "HOMEKIT" }
+      UI.success("Apple Home already on for #{BUNDLE_ID}")
+    else
+      bundle.create_capability("HOMEKIT")
+      UI.success("Apple Home switched on for #{BUNDLE_ID}")
+    end
   end
 
   desc "Create or refresh signing certificates and profiles"
