@@ -3,13 +3,14 @@ import SwiftUI
 struct RootView: View {
     @State private var model = LightsModel.shared
     @State private var router = Router.shared
+    @AppStorage("skippedWelcome") private var skippedWelcome = false
 
     var body: some View {
         Group {
             if ProcessInfo.processInfo.arguments.contains("-LumenDemoWidgets") {
                 WidgetGallery()
-            } else if model.bulbs.isEmpty {
-                WelcomeView()
+            } else if model.bulbs.isEmpty && !skippedWelcome {
+                WelcomeView(skip: { skippedWelcome = true })
             } else {
                 HomeView()
             }
@@ -39,6 +40,7 @@ struct RootView: View {
 // MARK: - First run
 
 struct WelcomeView: View {
+    var skip: () -> Void = {}
     @State private var model = LightsModel.shared
     @State private var addingAddress = false
     @State private var address = ""
@@ -108,7 +110,10 @@ struct WelcomeView: View {
             .controlSize(.large)
             .disabled(model.isSearching)
             .padding(.horizontal, 32)
-            .padding(.bottom, 24)
+
+            Button("Continue without lights", action: skip)
+                .font(.subheadline.weight(.semibold))
+                .padding(.bottom, 24)
         }
         .animation(.smooth, value: model.isSearching)
         .animation(.smooth, value: model.lastSearchMessage)

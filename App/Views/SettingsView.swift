@@ -122,7 +122,7 @@ struct SettingsView: View {
                 Button("Add") {
                     let value = address.trimmingCharacters(in: .whitespaces)
                     address = ""
-                    if LocalNetwork.isAllowedTarget(value) {
+                    if LocalNetwork.parse(value) != nil {
                         Task { await model.findLights(extraAddress: value) }
                     } else {
                         invalidAddress = true
