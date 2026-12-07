@@ -117,6 +117,7 @@ enum SelfTest {
         // Changes.
         let room = model.addRoom(name: "Test room", symbol: "sofa.fill")
         model.move(bulb.id, to: room.id)
+        HomeStore.finishSaving()
         var home = HomeStore.load()
         home = await LightControl.apply(.mode(.colour(red: 255, green: 0, blue: 128)), to: [bulb.id], in: home)
         home = await LightControl.apply(.brightness(42), to: [bulb.id], in: home)

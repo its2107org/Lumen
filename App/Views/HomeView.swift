@@ -210,6 +210,7 @@ struct RoomHeader: View {
     @State private var dragStart: Int?
     @State private var dragLevel = 0
     @State private var width: CGFloat = 300
+    @State private var suppressTap = false
 
     private var ids: [String] { lights.map(\.id) }
     private var lit: [Bulb] { lights.filter { $0.state.on && $0.kind.hasBrightness } }
@@ -219,6 +220,7 @@ struct RoomHeader: View {
         let onCount = lights.filter { $0.state.on }.count
         HStack(spacing: 10) {
             Button {
+                guard !suppressTap else { return }
                 router.openRoom(room)
             } label: {
                 HStack(spacing: 8) {
@@ -242,7 +244,7 @@ struct RoomHeader: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            PowerButton(isOn: onCount > 0) { model.toggle(ids) }
+            PowerButton(isOn: onCount > 0) { if !suppressTap { model.toggle(ids) } }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .simultaneousGesture(
@@ -252,6 +254,7 @@ struct RoomHeader: View {
                     if dragStart == nil {
                         guard abs(drag.translation.width) > abs(drag.translation.height) * 1.5 else { return }
                         dragStart = lit.isEmpty ? 10 : level
+                        suppressTap = true
                     }
                     guard let start = dragStart else { return }
                     let next = min(100, max(10, start + Int(drag.translation.width / max(1, width) * 100)))
@@ -264,6 +267,7 @@ struct RoomHeader: View {
                     guard dragStart != nil else { return }
                     dragStart = nil
                     model.commit(.brightness(dragLevel), to: ids)
+                    Task { try? await Task.sleep(for: .milliseconds(350)); suppressTap = false }
                 }
         )
         .sensoryFeedback(.selection, trigger: dragStart == nil ? -1 : dragLevel / 10)
@@ -329,6 +333,7 @@ struct WakeUpCard: View {
         }
         .padding(16)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .onAppear { hub.start() }
     }
 }
 
@@ -342,6 +347,8 @@ struct LightTile: View {
     @State private var dragStart: Int?
     @State private var dragLevel = 0
     @State private var tileWidth: CGFloat = 170
+    /// After a slide, lifting the finger shouldn't also count as a tap.
+    @State private var suppressTap = false
 
     private var isLit: Bool { bulb.state.on && bulb.reachable }
 
@@ -353,6 +360,7 @@ struct LightTile: View {
                     // Only sideways movement; up and down still scrolls the page.
                     guard abs(drag.translation.width) > abs(drag.translation.height) * 1.5 else { return }
                     dragStart = bulb.state.on ? bulb.state.brightness : 10
+                    suppressTap = true
                 }
                 guard let start = dragStart else { return }
                 let level = min(100, max(10, start + Int((drag.translation.width / max(1, tileWidth)) * 100)))
@@ -365,16 +373,18 @@ struct LightTile: View {
                 guard dragStart != nil else { return }
                 dragStart = nil
                 model.commit(.brightness(dragLevel), to: [bulb.id])
+                Task { try? await Task.sleep(for: .milliseconds(350)); suppressTap = false }
             }
     }
 
     var body: some View {
         Button {
+            guard !suppressTap else { return }
             router.openLight(bulb)
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top) {
-                    Button { model.toggle([bulb.id]) } label: {
+                    Button { if !suppressTap { model.toggle([bulb.id]) } } label: {
                         ZStack {
                             Circle()
                                 .fill(isLit ? AnyShapeStyle(bulb.state.displayColor.gradient) : AnyShapeStyle(Color.secondary.opacity(0.18)))
