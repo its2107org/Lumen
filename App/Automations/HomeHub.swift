@@ -50,6 +50,19 @@ final class HomeHub: NSObject {
         self.manager = manager
     }
 
+    /// Connects if needed and waits (briefly) for Apple Home to answer.
+    private func ensureReady() async {
+        if Demo.isDemo { return }
+        if manager == nil { start() }
+        let deadline = Date().addingTimeInterval(5)
+        while !loaded && Date() < deadline { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    /// The next wake-up light that's switched on, for the home screen.
+    var nextWakeUp: Automation? {
+        automations.filter { $0.kind == .wakeUp }.sorted { ($0.enabled ? 0 : 1, $0.hour * 60 + $0.minute) < ($1.enabled ? 0 : 1, $1.hour * 60 + $1.minute) }.first
+    }
+
     private var home: HMHome? {
         guard let manager else { return nil }
         return manager.homes.first(where: \.isPrimary) ?? manager.homes.first
@@ -96,6 +109,7 @@ final class HomeHub: NSObject {
     func lights(in room: String) -> [Light] { lights.filter { $0.room == room } }
 
     func names(for ids: [String]) -> String {
+        if lights.isEmpty { return ids.count == 1 ? "1 light" : "\(ids.count) lights" }
         let chosen = lights.filter { ids.contains($0.id) }
         if chosen.isEmpty { return "No lights chosen" }
         let rooms = Set(chosen.map(\.room))
@@ -129,6 +143,7 @@ final class HomeHub: NSObject {
 
     /// Saves an automation and hands it to Apple Home. If Apple Home refuses, nothing is kept.
     func save(_ automation: Automation) async {
+        await ensureReady()
         await queue.run { @MainActor in
             let previous = self.automations
             var list = previous
@@ -149,6 +164,7 @@ final class HomeHub: NSObject {
         changed.enabled = enabled
         automations = automations.map { $0.id == changed.id ? changed : $0 }
         AutomationStore.save(automations)
+        await ensureReady()
         await queue.run { @MainActor in
             guard let home = self.home, !Demo.isDemo else { return }
             for trigger in home.triggers where Self.belongs(trigger, to: automation) {
@@ -160,6 +176,7 @@ final class HomeHub: NSObject {
     func delete(_ automation: Automation) async {
         automations.removeAll { $0.id == automation.id }
         AutomationStore.save(automations)
+        await ensureReady()
         await queue.run { @MainActor in await self.uninstall(automation) }
     }
 

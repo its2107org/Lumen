@@ -302,6 +302,7 @@ struct AutomationEditor: View {
         switch automation.kind {
         case .wakeUp:
             Section("Sunrise") {
+                SunrisePreview(automation: automation, endTime: endTime)
                 Stepper("Over \(automation.minutes) minutes", value: $automation.minutes, in: 5...90, step: 5)
                 LevelRow(title: "Starts at", value: $automation.startBrightness)
                 LevelRow(title: "Ends at", value: $automation.endBrightness)
@@ -421,5 +422,31 @@ private struct DayPicker: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// The fade drawn as a strip, from the first brightness to the last.
+private struct SunrisePreview: View {
+    let automation: Automation
+    let endTime: String
+
+    var body: some View {
+        let colour = Color.kelvin(automation.kelvin ?? 2700)
+        VStack(spacing: 6) {
+            LinearGradient(colors: [colour.opacity(0.15 + 0.85 * Double(automation.startBrightness) / 100),
+                                    colour.opacity(0.15 + 0.85 * Double(automation.endBrightness) / 100)],
+                           startPoint: .leading, endPoint: .trailing)
+                .frame(height: 28)
+                .clipShape(Capsule())
+            HStack {
+                Text("\(automation.time) · \(automation.startBrightness)%")
+                Spacer()
+                Text("\(endTime) · \(automation.endBrightness)%")
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+        .animation(.smooth, value: automation)
     }
 }
