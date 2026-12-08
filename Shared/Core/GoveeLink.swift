@@ -68,28 +68,47 @@ enum GoveeLink {
     // MARK: Finding
 
     /// Asks every address on the home network whether it's a Govee light (a few at a time, like the WiZ search).
-    static func scan(knownAddresses: [String] = [], duration: TimeInterval = 3) async -> [Found] {
+    /// Govee lights doze on Wi-Fi (as seen on Ian's lamp: no answer to two full sweeps, then an answer), so
+    /// this keeps going round for `duration` seconds, asking each address both "who are you" (port 4001) and
+    /// "how are you" (port 4003). An address that answers only the second is then asked who it is directly.
+    static func scan(knownAddresses: [String] = [], duration: TimeInterval = 6) async -> [Found] {
         if WizLink.offline { return [] }
         var targets = knownAddresses.filter { LocalNetwork.parse($0) != nil }
         var seen = Set(targets)
         for address in LocalNetwork.neighbourAddresses() where seen.insert(address).inserted { targets.append(address) }
-        guard !targets.isEmpty, let ask = message("scan", ["account_topic": "reserve"]) else { return [] }
+        guard !targets.isEmpty, let ask = message("scan", ["account_topic": "reserve"]),
+              let status = message("devStatus", [:]) else { return [] }
         return await withCheckedContinuation { continuation in
             sendQueue.async {
                 condition.lock(); scanned = [:]; condition.unlock()
                 let started = Date()
-                for round in 0..<2 {
-                    for (index, target) in targets.enumerated() {
+                func foundAddresses() -> Set<String> {
+                    condition.lock(); defer { condition.unlock() }
+                    return Set(scanned.values.map(\.address))
+                }
+                func statusOnly() -> [String] {
+                    condition.lock(); defer { condition.unlock() }
+                    let named = Set(scanned.values.map(\.address))
+                    return statuses.filter { $0.value.0 >= started && !named.contains($0.key) }.map(\.key)
+                }
+                repeat {
+                    let found = foundAddresses()
+                    for (index, target) in targets.enumerated() where !found.contains(target) {
                         if Date().timeIntervalSince(started) > duration { break }
                         send(ask, to: target, port: scanPort)
+                        send(status, to: target, port: commandPort)
                         // A few at a time, so the phone can look each address up on the Wi-Fi.
                         if index % 4 == 3 { Thread.sleep(forTimeInterval: 0.02) }
                     }
-                    Thread.sleep(forTimeInterval: round == 0 ? 0.6 : 0.3)
-                    if Date().timeIntervalSince(started) > duration { break }
+                    Thread.sleep(forTimeInterval: 0.4)
+                } while Date().timeIntervalSince(started) < duration && !targets.isEmpty
+                // Awake but unnamed: ask it directly a few times.
+                for address in statusOnly() {
+                    for _ in 0..<8 where !foundAddresses().contains(address) {
+                        send(ask, to: address, port: scanPort)
+                        Thread.sleep(forTimeInterval: 0.3)
+                    }
                 }
-                let remaining = started.addingTimeInterval(duration).timeIntervalSinceNow
-                if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
                 condition.lock(); let found = Array(scanned.values); condition.unlock()
                 continuation.resume(returning: found)
             }

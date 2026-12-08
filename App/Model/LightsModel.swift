@@ -107,6 +107,8 @@ final class LightsModel {
     @ObservationIgnored private var lastOwnAddress: String?
     /// Lights whose last look change was replaced before it arrived (see `apply`).
     @ObservationIgnored fileprivate var needsFullLook: Set<String> = []
+    /// Until when each light's screen look is kept as sent, whatever a status check says (see `refreshIfQuiet`).
+    @ObservationIgnored private var holdLook: [String: Date] = [:]
     /// True while nothing has been changed for a few seconds (for background jobs that mustn't get in the way).
     var isIdle: Bool { Date() > quietUntil && sending.isEmpty }
 
@@ -472,6 +474,12 @@ final class LightsModel {
             guard let index = merged.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
             // A light with a change on its way keeps showing that change.
             if sending.contains(bulb.id) { continue }
+            // Real WiZ lights can report their old look for a few seconds after saying yes to a change, so
+            // for a while after a change the screen keeps what was sent (only reachability is updated).
+            if let until = holdLook[bulb.id], Date() < until {
+                if !merged.bulbs[index].reachable && bulb.reachable { merged.bulbs[index].reachable = true; visibleChange = true }
+                continue
+            }
             // One missed answer can just be Wi-Fi; only call a light "not responding" after two in a row.
             var reachable = bulb.reachable
             if reachable {
@@ -627,6 +635,7 @@ final class LightsModel {
         switch result {
         case .done:
             if latest {
+                holdLook[id] = Date().addingTimeInterval(6)
                 confirmed[id] = nil
                 home.bulbs[index].issue = nil
                 home.bulbs[index].reachable = true
@@ -664,6 +673,7 @@ final class LightsModel {
             let next = change.applied(to: bulb.state)
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
             home.bulbs[index].state = next
+            holdLook[bulb.id] = Date().addingTimeInterval(6)
             pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next))
         }
         if flushTask == nil {

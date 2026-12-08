@@ -21,6 +21,10 @@ enum Demo {
             await SelfTest.run()
             return
         }
+        if arguments.contains("-LumenRealCheck") {
+            await RealCheck.run()
+            return
+        }
         guard isDemo else { return }
         try? await Task.sleep(for: .milliseconds(300))
         let model = LightsModel.shared
@@ -448,5 +452,48 @@ enum SelfTest {
         if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: url)
         }
+    }
+}
+
+/// For the test bench on Ian's home Wi-Fi (launched with -LumenRealCheck in the Simulator or on a Mac):
+/// finds the real lights, runs the full check, then on each light makes a quick run of small brightness
+/// changes (never more than a few per cent, always put back) and checks it ends exactly where the last one
+/// said. Writes Documents/realcheck.txt.
+@MainActor
+enum RealCheck {
+    static func run() async {
+        let model = LightsModel.shared
+        var lines: [String] = []
+        await model.findLights()
+        await model.findGovee(force: true)
+        lines.append("Found \(model.bulbs.count) lights: " + model.bulbs.map { "\($0.name) \($0.address)" }.joined(separator: ", "))
+        await LightCheck.shared.run()
+        lines.append(LightCheck.shared.reportText)
+        lines.append("")
+        lines.append("== Quick brightness runs (as a finger drag then lift, then a tap off and on)")
+        for bulb in model.bulbs where bulb.kind.hasBrightness && bulb.state.on && bulb.reachable {
+            let start = bulb.state.brightness
+            let target = max(10, start - 3)
+            for level in [start - 1, start - 2, target + 1] where level >= 10 { model.preview(.brightness(level), to: [bulb.id]) ; try? await Task.sleep(for: .milliseconds(40)) }
+            let began = Date()
+            model.commit(.brightness(target), to: [bulb.id])
+            for _ in 0..<60 where model.sending.contains(bulb.id) { try? await Task.sleep(for: .milliseconds(100)) }
+            let ack = Int(Date().timeIntervalSince(began) * 1000)
+            try? await Task.sleep(for: .seconds(6))
+            let shown = model.bulb(bulb.id)?.state.brightness ?? -1
+            var reading: LightState?
+            for _ in 0..<5 where reading == nil {
+                if let pilot = await LightLink.getPilot(id: bulb.id, address: bulb.address) { reading = LightState(pilot: pilot) }
+            }
+            let real = reading?.brightness ?? -1
+            let ok = abs(real - target) <= 1 && abs(shown - target) <= 1
+            lines.append("\(ok ? "OK  " : "FAIL") \(bulb.name): asked \(target), light \(real), screen \(shown), confirmed in \(ack) ms")
+            model.commit(.brightness(start), to: [bulb.id])
+            try? await Task.sleep(for: .seconds(1))
+        }
+        let text = lines.joined(separator: "\n")
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("realcheck.txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        print(text)
     }
 }
