@@ -105,6 +105,8 @@ final class LightsModel {
     /// Once any light answers on the current Wi-Fi, this is home until the Wi-Fi changes.
     @ObservationIgnored private var answeredOnThisNetwork = false
     @ObservationIgnored private var lastOwnAddress: String?
+    /// Lights whose last look change was replaced before it arrived (see `apply`).
+    @ObservationIgnored fileprivate var needsFullLook: Set<String> = []
     /// True while nothing has been changed for a few seconds (for background jobs that mustn't get in the way).
     var isIdle: Bool { Date() > quietUntil && sending.isEmpty }
 
@@ -564,8 +566,18 @@ final class LightsModel {
     }
 
     func apply(_ changes: [String: LightChange]) {
-        let changes = sendThroughHome(changes)
+        var changes = sendThroughHome(changes)
         guard !changes.isEmpty else { return }
+        // A light whose last brightness or colour change never reached it (a newer tap replaced it in
+        // flight) gets its whole look when switched on, not just "on", so it can't come back as it was before.
+        for (id, change) in changes where change == .power(true) && needsFullLook.contains(id) {
+            if let bulb = bulb(id) {
+                var look = bulb.state
+                look.on = true
+                changes[id] = .state(look)
+            }
+            needsFullLook.remove(id)
+        }
         quietUntil = Date().addingTimeInterval(3)
         changeCounter += 1
         var tickets: [String: Int] = [:]
@@ -588,6 +600,9 @@ final class LightsModel {
         Task {
             let (updated, _) = await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen) { id, result in
                 Task { @MainActor in
+                    if case .superseded = result, let change = changes[id], !change.isPowerOnly {
+                        LightsModel.shared.needsFullLook.insert(id)
+                    }
                     LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id])
                 }
             }

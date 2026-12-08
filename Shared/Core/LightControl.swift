@@ -72,6 +72,8 @@ enum LightChange: Hashable {
     case mode(LightMode)
     case state(LightState)
 
+    var isPowerOnly: Bool { if case .power = self { true } else { false } }
+
     func applied(to state: LightState) -> LightState {
         var next = state
         switch self {
