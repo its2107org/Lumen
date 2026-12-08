@@ -22,6 +22,8 @@ xcrun simctl boot "$UDID" || true
 xcrun simctl bootstatus "$UDID" -b
 xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
 xcrun simctl install "$UDID" "$APP"
+# Allow Apple Home up front, so its permission prompt never covers a screenshot.
+xcrun simctl privacy "$UDID" grant homekit "$BID" || true
 mkdir -p shots
 
 # 1. End-to-end check against a pretend light.
