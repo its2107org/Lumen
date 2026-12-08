@@ -88,7 +88,7 @@ struct SettingsView: View {
                         router.sheet = nil
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { router.sheet = .checkLights }
                     } label: {
-                        Label("Check my lights", systemImage: "stethoscope")
+                        Label("Full check", systemImage: "stethoscope")
                     }
                 } header: {
                     Text("Help")

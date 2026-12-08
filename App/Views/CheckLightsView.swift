@@ -15,7 +15,7 @@ struct CheckLightsView: View {
                         Task { await check.run() }
                     } label: {
                         HStack {
-                            Label(check.isRunning ? "Checking…" : (check.finishedAt == nil ? "Check my lights" : "Check again"),
+                            Label(check.isRunning ? "Checking…" : (check.finishedAt == nil ? "Run full check" : "Run again"),
                                   systemImage: "stethoscope")
                                 .font(.headline)
                             Spacer()
@@ -23,6 +23,11 @@ struct CheckLightsView: View {
                         }
                     }
                     .disabled(check.isRunning || model.bulbs.isEmpty)
+                    if check.finishedAt != nil && !check.isRunning {
+                        ShareLink(item: check.reportText) {
+                            Label("Send the report", systemImage: "square.and.arrow.up")
+                        }
+                    }
                 } footer: {
                     if check.finishedAt != nil { Text(check.summary) }
                 }
@@ -39,14 +44,6 @@ struct CheckLightsView: View {
                     }
                 }
 
-                let viaHome = HomeHub.shared.homeOnlyLights + HomeHub.shared.plugs
-                if !viaHome.isEmpty {
-                    Section("Through Apple Home") {
-                        ForEach(viaHome) { item in
-                            LabeledContent(item.name, value: item.isOn ? "On" : "Off")
-                        }
-                    }
-                }
 
                 if !check.unknownFound.isEmpty || !check.knownButMissing.isEmpty {
                     Section {
@@ -61,17 +58,11 @@ struct CheckLightsView: View {
                     }
                 }
 
-                if check.finishedAt != nil {
-                    Section {
-                        ShareLink(item: check.reportText) {
-                            Label("Share the result", systemImage: "square.and.arrow.up")
-                        }
-                    }
+                if check.needsPermission || check.keyRejected || WizKey.isSet {
+                    WizKeySection()
                 }
-
-                WizKeySection()
             }
-            .navigationTitle("Check my lights")
+            .navigationTitle("Full check")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }

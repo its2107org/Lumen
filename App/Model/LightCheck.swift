@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import WidgetKit
 
 /// "Check my lights": tests every light the way an engineer would, on its own, and says plainly what's
 /// wrong with each. It reads each light, sends a change that leaves it exactly as it is (unsigned, then
@@ -70,6 +71,9 @@ final class LightCheck {
     private(set) var unknownFound: [WizLink.Found] = []
     private(set) var knownButMissing: [WizKey.KnownDevice] = []
     private(set) var searchSummary = ""
+    /// Everything else in one place: what's on the main page and how it's controlled, Apple Home, the plug,
+    /// the Govee light, automations and widgets.
+    private(set) var snapshot: [String] = []
 
     var needsPermission: Bool { results.contains { $0.verdict == .needsPermission } }
     var keyRejected: Bool { results.contains { $0.verdict == .keyRejected } }
@@ -142,6 +146,7 @@ final class LightCheck {
             }
         }
         model.takeCheckResults(results)
+        snapshot = await Self.takeSnapshot()
         finishedAt = Date()
         UINotificationFeedbackGenerator().notificationOccurred(results.allSatisfy { $0.verdict?.isGood == true } ? .success : .warning)
     }
@@ -220,7 +225,24 @@ final class LightCheck {
             result.steps.append(Step(label: "Change, signed", outcome: describe(outcome), milliseconds: outcome.answered ? signedTime : nil))
         }
 
-        // 5. Read back.
+        // 5. How quickly a tap lands: a brightness change that keeps today's level, as the app sends it and
+        // as a widget sends it (quicker resends, no double-check).
+        if isOn, kind.hasBrightness, let dimming = pilot["dimming"] as? Int {
+            start = Date()
+            let bright = await WizLink.send("setPilot", params: ["state": true, "dimming": dimming], to: address,
+                                            schedule: WizLink.patientSchedule, key: "check-" + light.id)
+            result.steps.append(Step(label: "Brightness tap (app)", outcome: describe(bright), milliseconds: bright.answered ? elapsed(since: start) : nil))
+        }
+        var widgetTimes: [String] = []
+        for _ in 0..<3 {
+            start = Date()
+            let tap = await WizLink.send("setPilot", params: ["state": isOn], to: address, schedule: WizLink.quickSchedule, key: "check-" + light.id)
+            widgetTimes.append(tap.succeeded ? "\(elapsed(since: start))" : "missed")
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        result.steps.append(Step(label: "On/off taps, widget style (ms)", outcome: widgetTimes.joined(separator: " "), milliseconds: nil))
+
+        // 6. Read back.
         if let after = await WizLink.getPilot(address) {
             let same = (after["state"] as? Bool) == isOn
             result.steps.append(Step(label: "Read back", outcome: same ? "unchanged (as intended)" : "changed", milliseconds: nil))
@@ -243,6 +265,94 @@ final class LightCheck {
             result.verdict = .notReachable
         }
         return result
+    }
+
+    /// Describes the whole app as Ian sees it, for the report.
+    static func takeSnapshot() async -> [String] {
+        let model = LightsModel.shared
+        let hub = HomeHub.shared
+        var lines: [String] = []
+        lines.append("== Network")
+        lines.append("Wi-Fi: \(LocalNetwork.ownAddress() ?? "none") · route: \(model.isAway ? "AWAY (through Apple Home)" : model.isHome ? "home (direct to lights)" : "not sure yet") · Apple Home \(hub.status == .ready ? "ready" : "\(hub.status)") · home hub \(hub.hasHub ? "connected" : "not connected")")
+
+        lines.append("")
+        lines.append("== Main page, top to bottom")
+        lines.append("Moods: " + (model.moods.isEmpty ? "none" : model.moods.map(\.name).joined(separator: ", ")))
+        var tileNames: [String] = []
+        func describe(_ bulb: Bulb) -> String {
+            tileNames.append(bulb.name.lowercased())
+            let route = LightLink.isGovee(bulb.id) ? "Govee over Wi-Fi" : "WiZ over Wi-Fi"
+            let twin = hub.twin(for: bulb)
+            let linked = hub.links[bulb.id] != nil
+            return "  \(bulb.name) · \(bulb.kind.label) · …\(bulb.id.suffix(4)) at \(bulb.address) · \(route) · \(bulb.reachable ? bulb.state.summary + " \(bulb.state.brightness)%" : "NOT RESPONDING")"
+                + " · Apple Home: \(twin.map { "\($0.name)\(linked ? " (matched)" : " (same name)")" } ?? "no match")"
+        }
+        let roomNames = Set(model.rooms.filter { !model.bulbs(in: $0).isEmpty }.map { $0.name.lowercased() })
+        for room in model.rooms {
+            let bulbs = model.bulbs(in: room)
+            guard !bulbs.isEmpty else { lines.append("Room \(room.name): empty (not shown)"); continue }
+            lines.append("Room \(room.name):")
+            for bulb in bulbs { lines.append(describe(bulb)) }
+            for light in hub.homeOnlyLights where light.room.lowercased() == room.name.lowercased() {
+                tileNames.append(light.name.lowercased())
+                lines.append("  \(light.name) · from Apple Home · \(light.maker) · \(light.isOn ? "on \(light.brightness)%" : "off")")
+            }
+        }
+        let others = model.home.unassigned
+        if !others.isEmpty {
+            lines.append("Other lights (no room):")
+            for bulb in others { lines.append(describe(bulb)) }
+        }
+        let more = hub.homeOnlyLights.filter { !roomNames.contains($0.room.lowercased()) }
+        if !more.isEmpty {
+            lines.append("More lights (Apple Home only):")
+            for light in more {
+                tileNames.append(light.name.lowercased())
+                lines.append("  \(light.name) · \(light.maker.isEmpty ? "maker unknown" : light.maker) · room \(light.room) · \(light.isOn ? "on \(light.brightness)%" : "off")")
+            }
+        }
+        if !hub.plugs.isEmpty {
+            lines.append("Plugs (Apple Home):")
+            for plug in hub.plugs {
+                let start = Date()
+                let now = await hub.readNow(plug.id)
+                lines.append("  \(plug.name) · \(plug.maker) · \(now?.isOn == true ? "on" : "off") · read in \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+            }
+        }
+        for bulb in model.bulbs where LightLink.isGovee(bulb.id) {
+            let start = Date()
+            let status = await GoveeLink.getPilot(bulb.address, schedule: WizLink.patientSchedule)
+            lines.append("Govee \(bulb.name): \(status == nil ? "NO ANSWER" : "answered in \(Int(Date().timeIntervalSince(start) * 1000)) ms")")
+        }
+        if !model.bulbs.contains(where: { LightLink.isGovee($0.id) }) { lines.append("Govee: no Govee light found over Wi-Fi") }
+        let repeated = Dictionary(grouping: tileNames, by: { $0 }).filter { $0.value.count > 1 }.keys.sorted()
+        lines.append(repeated.isEmpty ? "Duplicates on main page: none" : "DUPLICATES on main page: " + repeated.joined(separator: ", "))
+
+        lines.append("")
+        lines.append("== Apple Home (\(hub.lights.count) lights and plugs)")
+        let linkedTo = Dictionary(hub.links.map { ($0.value, $0.key) }, uniquingKeysWith: { a, _ in a })
+        for light in hub.lights {
+            let lumen = linkedTo[light.id].flatMap { model.bulb($0)?.name } ?? model.bulbs.first { hub.twin(named: $0.name)?.id == light.id }?.name
+            let shown = hub.homeOnlyLights.contains { $0.id == light.id }
+            lines.append("  \(light.name) · \(light.room.isEmpty ? "no room" : light.room) · \(light.maker.isEmpty ? "maker unknown" : light.maker) · \(light.isPlug ? "plug" : light.colour ? "colour" : "white") · \(lumen.map { "is Lumen's \($0)" } ?? (shown ? "shown as its own tile" : light.isPlug ? "plug tile" : "hidden"))")
+        }
+        let attempts = (UserDefaults.standard.dictionary(forKey: "lumen.matchTried") as? [String: Int]) ?? [:]
+        if !attempts.isEmpty {
+            lines.append("Matching tries that failed: " + attempts.map { id, count in "\(hub.light(id)?.name ?? "?") ×\(count)" }.joined(separator: ", "))
+        }
+
+        lines.append("")
+        lines.append("== Automations (run by the home hub)")
+        if hub.automations.isEmpty { lines.append("  none") }
+        for automation in hub.automations {
+            lines.append("  \(automation.kind.title) · \(automation.time) \(automation.dayText) · \(automation.enabled ? "on" : "off") · \(hub.names(for: automation.lightIDs))")
+        }
+
+        lines.append("")
+        lines.append("== Widgets on this phone")
+        let widgets = (try? await WidgetCenter.shared.currentConfigurations()) ?? []
+        lines.append(widgets.isEmpty ? "  none" : widgets.map { "  \($0.kind) \($0.family)" }.joined(separator: "\n"))
+        return lines
     }
 
     /// Plain text to share. Never includes the WiZ key.
@@ -289,6 +399,10 @@ final class LightCheck {
         }
         if !knownButMissing.isEmpty {
             lines.append("Known to WiZ, not reached: " + knownButMissing.map { "\($0.name ?? "Unnamed") …\($0.mac.suffix(4))" }.joined(separator: ", "))
+        }
+        if !snapshot.isEmpty {
+            lines.append("")
+            lines += snapshot
         }
         return lines.joined(separator: "\n")
     }
