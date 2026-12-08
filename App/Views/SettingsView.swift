@@ -95,6 +95,8 @@ struct SettingsView: View {
                     }
                 }
 
+                AwayFromHomeSection()
+
                 AppleHomeLightsSection()
 
                 SpeedSection()
@@ -173,6 +175,7 @@ struct BulbDetailView: View {
                 Section {
                     Button { model.identify(bulb) } label: { Label("Flash to find it", systemImage: "light.max") }
                 }
+                AwayLinkSection(bulb: bulb)
                 Section("Details") {
                     LabeledContent("Type", value: bulb.kind.label)
                     if bulb.kind.hasWhiteTuning {
@@ -262,6 +265,56 @@ private struct AppleHomeLightsSection: View {
                 Text("Show from Apple Home")
             } footer: {
                 Text("For lights Lumen can't reach over Wi-Fi.")
+            }
+        }
+    }
+}
+
+/// Which Apple Home light this is, so it can be switched away from home.
+private struct AwayLinkSection: View {
+    let bulb: Bulb
+    @State private var hub = HomeHub.shared
+
+    var body: some View {
+        if hub.status == .ready {
+            Section {
+                Picker("In Apple Home", selection: Binding(
+                    get: { hub.twin(for: bulb)?.id ?? "" },
+                    set: { hub.link(bulb.id, to: $0) }
+                )) {
+                    Text("Not in Apple Home").tag("")
+                    ForEach(hub.lights.filter { !$0.isPlug }) { light in
+                        Text(light.room.isEmpty ? light.name : "\(light.name) · \(light.room)").tag(light.id)
+                    }
+                }
+            } header: {
+                Text("Away from home")
+            } footer: {
+                Text(hub.twin(for: bulb) == nil ? "Only works on your home Wi-Fi." : "Works anywhere, through your home hub.")
+            }
+        }
+    }
+}
+
+/// Which lights can be switched away from home.
+private struct AwayFromHomeSection: View {
+    @State private var model = LightsModel.shared
+    @State private var hub = HomeHub.shared
+
+    var body: some View {
+        if hub.status == .ready && !model.bulbs.isEmpty {
+            let missing = model.bulbs.filter { hub.twin(for: $0) == nil }
+            Section {
+                LabeledContent("Works away from home", value: "\(model.bulbs.count - missing.count) of \(model.bulbs.count)")
+                ForEach(missing) { bulb in
+                    NavigationLink { BulbDetailView(bulbID: bulb.id) } label: {
+                        LabeledContent(bulb.name, value: "Home Wi-Fi only")
+                    }
+                }
+            } header: {
+                Text("Away from home")
+            } footer: {
+                if !missing.isEmpty { Text("Tap a light to pick it in Apple Home.") }
             }
         }
     }

@@ -89,7 +89,7 @@ final class LightsModel {
     @ObservationIgnored private var lastCheckMissedAll = false
 
     /// The same light in Apple Home, if it's there under the same name.
-    private func twin(_ bulb: Bulb) -> HomeHub.Light? { HomeHub.shared.twin(named: bulb.name) }
+    private func twin(_ bulb: Bulb) -> HomeHub.Light? { HomeHub.shared.twin(for: bulb) }
 
     /// Sends changes through Apple Home and returns the ones it couldn't take.
     private func sendThroughHome(_ changes: [String: LightChange], showOnly: Bool = false) -> [String: LightChange] {

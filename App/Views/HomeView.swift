@@ -241,7 +241,7 @@ struct HomeView: View {
     }
 
     private func networkBanner(_ problem: LightsModel.NetworkProblem) -> some View {
-        let viaHome = problem == .offWiFi && model.bulbs.contains { hub.twin(named: $0.name) != nil }
+        let viaHome = problem == .offWiFi && model.bulbs.contains { hub.twin(for: $0) != nil }
         return HStack(spacing: 14) {
             Image(systemName: viaHome ? "house.fill" : "wifi.exclamationmark")
                 .font(.title2)

@@ -275,6 +275,9 @@ final class LightCheck {
             lines.append("")
             lines.append("Plugs through Apple Home: " + plugs.map { "\($0.name) (\($0.isOn ? "on" : "off"))" }.joined(separator: ", "))
         }
+        let everyone = LightsModel.shared.bulbs
+        let notAway = everyone.filter { HomeHub.shared.twin(for: $0) == nil }
+        lines.append("Away from home: \(everyone.count - notAway.count) of \(everyone.count)" + (notAway.isEmpty ? "" : " · Wi-Fi only: " + notAway.map(\.name).joined(separator: ", ")))
         let homeLights = HomeHub.shared.lights.filter { !$0.isPlug }
         if !homeLights.isEmpty {
             let shown = Set(HomeHub.shared.homeOnlyLights.map(\.id))

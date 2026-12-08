@@ -50,8 +50,9 @@ final class HomeHub: NSObject {
     var homeOnlyLights: [Light] {
         if Demo.isDemo { return lights.filter { $0.id == "7" } }
         let known = Set(LightsModel.shared.bulbs.map { $0.name.lowercased().trimmingCharacters(in: .whitespaces) })
+        let linked = Set(links.values)
         return lights.filter { light in
-            guard !light.isPlug else { return false }
+            guard !light.isPlug, !linked.contains(light.id) else { return false }
             if let choice = shownChoices[light.id] { return choice }
             return !known.contains(light.name.lowercased().trimmingCharacters(in: .whitespaces))
         }
@@ -67,11 +68,28 @@ final class HomeHub: NSObject {
 
     func light(_ id: String) -> Light? { lights.first { $0.id == id } }
 
-    /// The Apple Home light with this name, used to reach a WiZ light when away from home.
+    /// The Apple Home light with this name.
     func twin(named name: String) -> Light? {
         let wanted = name.lowercased().trimmingCharacters(in: .whitespaces)
         guard status == .ready, !wanted.isEmpty else { return nil }
         return lights.first { !$0.isPlug && $0.name.lowercased().trimmingCharacters(in: .whitespaces) == wanted }
+    }
+
+    /// The same light in Apple Home, used to reach a Lumen light when away from home: the one Ian picked,
+    /// or else the one with the same name.
+    func twin(for bulb: Bulb) -> Light? {
+        if let linked = links[bulb.id] {
+            return linked.isEmpty ? nil : lights.first { $0.id == linked }
+        }
+        return twin(named: bulb.name)
+    }
+
+    /// Lumen light id to Apple Home light id ("" means "not in Apple Home").
+    private(set) var links: [String: String] = (UserDefaults.standard.dictionary(forKey: "lumen.homeLinks") as? [String: String]) ?? [:]
+
+    func link(_ bulbID: String, to homeID: String?) {
+        links[bulbID] = homeID
+        UserDefaults.standard.set(links, forKey: "lumen.homeLinks")
     }
 
     private func characteristic(_ id: String, _ type: String) -> HMCharacteristic? {
