@@ -479,6 +479,10 @@ enum RealCheck {
             model.commit(.brightness(target), to: [bulb.id])
             for _ in 0..<60 where model.sending.contains(bulb.id) { try? await Task.sleep(for: .milliseconds(100)) }
             let ack = Int(Date().timeIntervalSince(began) * 1000)
+            // A quick tap off and, 0.6 seconds later, on again: it must come back at the new level.
+            model.toggle([bulb.id])
+            try? await Task.sleep(for: .milliseconds(600))
+            model.toggle([bulb.id])
             try? await Task.sleep(for: .seconds(6))
             let shown = model.bulb(bulb.id)?.state.brightness ?? -1
             var reading: LightState?
