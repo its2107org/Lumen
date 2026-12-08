@@ -704,7 +704,7 @@ enum RealCheck {
                 model.allOff()
                 try? await Task.sleep(for: .seconds(1.5))
                 await check("All off: lights and screen off", on: false)
-                // Undo is offered for 6 seconds, as on the screen.
+                // Undo is offered for 10 seconds, as on the screen.
                 if model.undoAllOff == nil {
                     failures += 1
                     lines.append("FAIL Undo was no longer offered when tapped")

@@ -731,7 +731,7 @@ final class LightsModel {
         for id in undoHomeLights { hub.setPower(id, on: false) }
         undoTask?.cancel()
         undoTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled else { return }
             self?.undoAllOff = nil
         }
