@@ -1,0 +1,126 @@
+import Foundation
+
+/// Works out which of Lumen's Wi-Fi lights is which light in Apple Home, so each light shows once, takes its
+/// Apple Home name and room, and can be switched away from home.
+///
+/// First by serial number (WiZ often uses the light's hardware address). For the rest, Lumen nudges one
+/// Apple Home light (a few per cent dimmer, or briefly on) and sees which Wi-Fi light changed, then puts it back.
+@MainActor
+enum HomeMatcher {
+    private(set) static var isRunning = false
+    private static let triedKey = "lumen.matchTried"
+
+    /// Runs if there's anything left to match. `force` also retries Apple Home lights that didn't match before.
+    @discardableResult
+    static func run(force: Bool = false) async -> Int {
+        let hub = HomeHub.shared
+        let model = LightsModel.shared
+        guard !isRunning, !Demo.isDemo, hub.status == .ready, model.networkProblem == nil, !model.isAway else { return 0 }
+        isRunning = true
+        defer { isRunning = false }
+
+        var tried = Set(UserDefaults.standard.stringArray(forKey: triedKey) ?? [])
+        if force { tried = [] }
+        var matched = 0
+
+        func unmatchedBulbs() -> [Bulb] {
+            model.bulbs.filter { !LightLink.isGovee($0.id) && $0.reachable && hub.links[$0.id] == nil && hub.twin(named: $0.name) == nil }
+        }
+        func candidates() -> [HomeHub.Light] {
+            let linked = Set(hub.links.values)
+            let named = Set(model.bulbs.compactMap { hub.twin(named: $0.name)?.id })
+            return hub.lights.filter {
+                !$0.isPlug && !linked.contains($0.id) && !named.contains($0.id)
+                    && !$0.maker.lowercased().contains("govee") && !tried.contains($0.id)
+            }
+        }
+        guard !unmatchedBulbs().isEmpty, !candidates().isEmpty else { return 0 }
+
+        // 1. Serial numbers.
+        for light in candidates() {
+            guard let serial = await hub.serialNumber(light.id) else { continue }
+            let hex = serial.lowercased().filter(\.isHexDigit)
+            guard hex.count >= 6 else { continue }
+            if let bulb = unmatchedBulbs().first(where: { hex.contains($0.id) || (hex.count >= 12 && $0.id.hasSuffix(String(hex.suffix(6)))) }) {
+                adopt(bulb, as: light)
+                matched += 1
+            }
+        }
+
+        // 2. A small nudge, one Apple Home light at a time.
+        for light in candidates() {
+            let bulbs = unmatchedBulbs()
+            if bulbs.isEmpty { break }
+            let before = await readings(bulbs)
+            let wasOn = light.isOn
+            let level = light.brightness
+            if wasOn && light.dimmable {
+                hub.setBrightness(light.id, level >= 50 ? level - 5 : level + 5)
+            } else {
+                hub.setPower(light.id, on: !wasOn)
+            }
+            var changed: [String] = []
+            for _ in 0..<4 {
+                try? await Task.sleep(for: .milliseconds(700))
+                let after = await readings(bulbs)
+                changed = bulbs.map(\.id).filter { id in
+                    guard let old = before[id], let new = after[id] else { return false }
+                    return old != new
+                }
+                if !changed.isEmpty { break }
+            }
+            // Put it back.
+            if wasOn && light.dimmable { hub.setBrightness(light.id, level) } else { hub.setPower(light.id, on: wasOn) }
+            if changed.count == 1, let bulb = model.bulb(changed[0]) {
+                adopt(bulb, as: light)
+                matched += 1
+            } else {
+                tried.insert(light.id)
+            }
+            try? await Task.sleep(for: .milliseconds(600))
+        }
+        UserDefaults.standard.set(Array(tried), forKey: triedKey)
+        return matched
+    }
+
+    /// The settings that show how a light looks, from its own report.
+    private static func readings(_ bulbs: [Bulb]) async -> [String: String] {
+        await withTaskGroup(of: (String, String?).self) { group in
+            for bulb in bulbs {
+                group.addTask {
+                    guard let pilot = await WizLink.getPilot(bulb.address) else { return (bulb.id, nil) }
+                    let keys = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId"]
+                    return (bulb.id, keys.map { "\($0)=\(pilot[$0].map { "\($0)" } ?? "-")" }.joined(separator: ","))
+                }
+            }
+            var all: [String: String] = [:]
+            for await (id, value) in group { if let value { all[id] = value } }
+            return all
+        }
+    }
+
+    /// Links the two and gives the Lumen light its Apple Home name (unless Ian named it himself) and room.
+    private static func adopt(_ bulb: Bulb, as light: HomeHub.Light) {
+        let hub = HomeHub.shared
+        let model = LightsModel.shared
+        hub.link(bulb.id, to: light.id)
+        let isDefaultName = bulb.name.range(of: #"^(Light|Lamp)( \d+)?$"#, options: .regularExpression) != nil
+        if isDefaultName { model.adoptName(bulb.id, light.name) }
+        if !light.room.isEmpty && (isDefaultName || bulb.roomID == nil) {
+            let room = model.rooms.first { $0.name.lowercased() == light.room.lowercased() }
+                ?? model.addRoom(name: light.room, symbol: symbol(for: light.room))
+            model.move(bulb.id, to: room.id)
+        }
+    }
+
+    static func symbol(for room: String) -> String {
+        let name = room.lowercased()
+        if name.contains("bed") { return "bed.double.fill" }
+        if name.contains("living") || name.contains("lounge") { return "sofa.fill" }
+        if name.contains("bath") || name.contains("shower") { return "bathtub.fill" }
+        if name.contains("kitchen") || name.contains("dining") { return "fork.knife" }
+        if name.contains("office") || name.contains("study") { return "desktopcomputer" }
+        if name.contains("hall") || name.contains("entr") { return "door.left.hand.open" }
+        return "house.fill"
+    }
+}

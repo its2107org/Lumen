@@ -232,8 +232,15 @@ final class LightsModel {
         guard let twin = HomeHub.shared.lights.first(where: { !$0.isPlug && $0.maker.lowercased().contains("govee") }),
               let index = home.bulbs.firstIndex(where: { LightLink.isGovee($0.id) && $0.name == "Lamp" }) else { return false }
         home.bulbs[index].name = twin.name
-        if home.bulbs[index].roomID == nil {
-            home.bulbs[index].roomID = home.rooms.first { $0.name.lowercased() == twin.room.lowercased() }?.id
+        HomeHub.shared.link(home.bulbs[index].id, to: twin.id)
+        if home.bulbs[index].roomID == nil && !twin.room.isEmpty {
+            if let room = home.rooms.first(where: { $0.name.lowercased() == twin.room.lowercased() }) {
+                home.bulbs[index].roomID = room.id
+            } else {
+                let room = Room(id: UUID(), name: twin.room, symbol: HomeMatcher.symbol(for: twin.room))
+                home.rooms.append(room)
+                home.bulbs[index].roomID = room.id
+            }
         }
         newLightIDs.removeAll { $0 == home.bulbs[index].id }
         return true
@@ -729,8 +736,21 @@ final class LightsModel {
     func rename(_ bulb: Bulb, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // Apple Home gets the new name too (the match is remembered first, as it may have been by name).
+        let hub = HomeHub.shared
+        if let twin = hub.twin(for: bulb) {
+            hub.link(bulb.id, to: twin.id)
+            if twin.name != trimmed { hub.rename(twin.id, to: trimmed) }
+        }
         update { home in
             if let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) { home.bulbs[index].name = trimmed }
+        }
+    }
+
+    /// Takes a name from Apple Home (without sending it back there).
+    func adoptName(_ bulbID: String, _ name: String) {
+        update { home in
+            if let index = home.bulbs.firstIndex(where: { $0.id == bulbID }) { home.bulbs[index].name = name }
         }
     }
 
@@ -738,6 +758,10 @@ final class LightsModel {
         if roomID != nil { newLightIDs.removeAll { $0 == bulbID } }
         update { home in
             if let index = home.bulbs.firstIndex(where: { $0.id == bulbID }) { home.bulbs[index].roomID = roomID }
+        }
+        if let moved = self.bulb(bulbID), let room = home.room(roomID), let twin = HomeHub.shared.twin(for: moved) {
+            HomeHub.shared.link(bulbID, to: twin.id)
+            HomeHub.shared.move(twin.id, toRoomNamed: room.name)
         }
     }
 
@@ -758,6 +782,7 @@ final class LightsModel {
     }
 
     func updateRoom(_ room: Room) {
+        if let old = home.room(room.id), old.name != room.name { HomeHub.shared.renameRoom(from: old.name, to: room.name) }
         update { home in
             if let index = home.rooms.firstIndex(where: { $0.id == room.id }) { home.rooms[index] = room }
         }

@@ -92,6 +92,45 @@ final class HomeHub: NSObject {
         UserDefaults.standard.set(links, forKey: "lumen.homeLinks")
     }
 
+    // MARK: Keeping Apple Home in step with Lumen
+
+    /// The serial number Apple Home has for a light (WiZ lights often use their hardware address).
+    func serialNumber(_ id: String) async -> String? {
+        guard let accessory = services[id]?.accessory,
+              let info = accessory.services.first(where: { $0.serviceType == HMServiceTypeAccessoryInformation }),
+              let serial = info.characteristics.first(where: { $0.characteristicType == HMCharacteristicTypeSerialNumber }) else { return nil }
+        if let value = serial.value as? String, !value.isEmpty { return value }
+        return await withCheckedContinuation { continuation in
+            serial.readValue { _ in continuation.resume(returning: serial.value as? String) }
+        }
+    }
+
+    /// Renames a light in Apple Home too.
+    func rename(_ id: String, to name: String) {
+        guard let service = services[id], let accessory = service.accessory else { return }
+        accessory.updateName(name) { [weak self] _ in Task { @MainActor in self?.refresh() } }
+    }
+
+    /// Puts a light in the Apple Home room with this name, making the room if Apple Home doesn't have it.
+    func move(_ id: String, toRoomNamed name: String) {
+        guard let home, let accessory = services[id]?.accessory, !name.isEmpty else { return }
+        guard accessory.room?.name.lowercased() != name.lowercased() else { return }
+        let assign: (HMRoom) -> Void = { room in
+            home.assignAccessory(accessory, to: room) { [weak self] _ in Task { @MainActor in self?.refresh() } }
+        }
+        if let room = home.rooms.first(where: { $0.name.lowercased() == name.lowercased() }) {
+            assign(room)
+        } else {
+            home.addRoom(withName: name) { room, _ in if let room { assign(room) } }
+        }
+    }
+
+    /// Renames a room in Apple Home too.
+    func renameRoom(from old: String, to new: String) {
+        guard let home, let room = home.rooms.first(where: { $0.name.lowercased() == old.lowercased() }), old != new else { return }
+        room.updateName(new) { [weak self] _ in Task { @MainActor in self?.refresh() } }
+    }
+
     private func characteristic(_ id: String, _ type: String) -> HMCharacteristic? {
         services[id]?.characteristics.first { $0.characteristicType == type }
     }

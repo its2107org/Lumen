@@ -300,12 +300,24 @@ private struct AwayLinkSection: View {
 private struct AwayFromHomeSection: View {
     @State private var model = LightsModel.shared
     @State private var hub = HomeHub.shared
+    @State private var matching = false
 
     var body: some View {
         if hub.status == .ready && !model.bulbs.isEmpty {
             let missing = model.bulbs.filter { hub.twin(for: $0) == nil }
             Section {
                 LabeledContent("Works away from home", value: "\(model.bulbs.count - missing.count) of \(model.bulbs.count)")
+                if !missing.isEmpty {
+                    Button {
+                        Task { matching = true; await HomeMatcher.run(force: true); matching = false }
+                    } label: {
+                        HStack {
+                            Label("Match with Apple Home", systemImage: "link")
+                            if matching { Spacer(); ProgressView() }
+                        }
+                    }
+                    .disabled(matching)
+                }
                 ForEach(missing) { bulb in
                     NavigationLink { BulbDetailView(bulbID: bulb.id) } label: {
                         LabeledContent(bulb.name, value: "Home Wi-Fi only")

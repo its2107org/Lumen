@@ -106,7 +106,13 @@ struct HomeView: View {
             }
             .animation(.snappy, value: model.undoAllOff != nil)
             .navigationTitle("Lumen")
-            .task { hub.start() }
+            .task {
+                hub.start()
+                // Once Apple Home has answered, match up any lights that show twice.
+                for _ in 0..<30 where hub.status != .ready { try? await Task.sleep(for: .milliseconds(500)) }
+                try? await Task.sleep(for: .seconds(3))
+                await HomeMatcher.run()
+            }
             .refreshable { await model.refreshNow(); hub.refreshIfStarted() }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
