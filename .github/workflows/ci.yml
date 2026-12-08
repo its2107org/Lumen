@@ -26,7 +26,7 @@ jobs:
       - name: Build, run and screenshot
         run: scripts/simulator-check.sh
       - name: Publish screenshots to the screenshots branch
-        if: always() && github.ref == 'refs/heads/main'
+        if: always()
         run: |
           set -e
           [ -d shots ] || exit 0
@@ -39,7 +39,8 @@ jobs:
           cp -R /tmp/shots/* .
           git add -A
           git commit -m "Screenshots for ${GITHUB_SHA::7}" --quiet
-          git push -f origin HEAD:screenshots
+          # Main's go to "screenshots"; work in progress goes to "screenshots-work" for review.
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then git push -f origin HEAD:screenshots; else git push -f origin HEAD:screenshots-work; fi
       - name: Upload screenshots and logs
         if: always()
         uses: actions/upload-artifact@v6
