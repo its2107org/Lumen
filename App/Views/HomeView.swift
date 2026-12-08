@@ -241,12 +241,13 @@ struct HomeView: View {
     }
 
     private func networkBanner(_ problem: LightsModel.NetworkProblem) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: "wifi.exclamationmark")
+        let viaHome = problem == .offWiFi && model.bulbs.contains { hub.twin(named: $0.name) != nil }
+        return HStack(spacing: 14) {
+            Image(systemName: viaHome ? "house.fill" : "wifi.exclamationmark")
                 .font(.title2)
-                .foregroundStyle(.orange)
+                .foregroundStyle(viaHome ? Color.accentColor : .orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text(problem == .offWiFi ? "This phone isn't on Wi-Fi" : "No access to local network")
+                Text(viaHome ? "Away · through Apple Home" : problem == .offWiFi ? "This phone isn't on Wi-Fi" : "No access to local network")
                     .font(.subheadline.weight(.semibold))
                 if problem == .localNetworkBlocked {
                     Text("Turn on Local Network in Settings")

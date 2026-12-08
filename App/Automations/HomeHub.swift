@@ -65,6 +65,13 @@ final class HomeHub: NSObject {
 
     func light(_ id: String) -> Light? { lights.first { $0.id == id } }
 
+    /// The Apple Home light with this name, used to reach a WiZ light when away from home.
+    func twin(named name: String) -> Light? {
+        let wanted = name.lowercased().trimmingCharacters(in: .whitespaces)
+        guard status == .ready, !wanted.isEmpty else { return nil }
+        return lights.first { !$0.isPlug && $0.name.lowercased().trimmingCharacters(in: .whitespaces) == wanted }
+    }
+
     private func characteristic(_ id: String, _ type: String) -> HMCharacteristic? {
         services[id]?.characteristics.first { $0.characteristicType == type }
     }

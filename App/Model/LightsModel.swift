@@ -83,6 +83,55 @@ final class LightsModel {
         if problem != networkProblem { networkProblem = problem }
     }
 
+    /// Away from home (off Wi-Fi, or not one light answered the last check), changes go through Apple Home
+    /// for lights that are also in Apple Home. At home nothing changes: Lumen talks to the lights directly.
+    var isAway: Bool { networkProblem == .offWiFi || lastCheckMissedAll }
+    @ObservationIgnored private var lastCheckMissedAll = false
+
+    /// The same light in Apple Home, if it's there under the same name.
+    private func twin(_ bulb: Bulb) -> HomeHub.Light? { HomeHub.shared.twin(named: bulb.name) }
+
+    /// Sends changes through Apple Home and returns the ones it couldn't take.
+    private func sendThroughHome(_ changes: [String: LightChange], showOnly: Bool = false) -> [String: LightChange] {
+        guard isAway, !Demo.isDemo else { return changes }
+        var rest = changes
+        let hub = HomeHub.shared
+        for index in home.bulbs.indices {
+            let bulb = home.bulbs[index]
+            guard let change = changes[bulb.id], let twin = twin(bulb) else { continue }
+            rest[bulb.id] = nil
+            home.bulbs[index].state = change.applied(to: bulb.state)
+            let state = home.bulbs[index].state
+            switch change {
+            case .power(let on): hub.setPower(twin.id, on: on)
+            case .brightness(let level): hub.setBrightness(twin.id, level)
+            case .mode, .state:
+                guard state.on else { hub.setPower(twin.id, on: false); continue }
+                if twin.dimmable { hub.setBrightness(twin.id, state.brightness) } else { hub.setPower(twin.id, on: true) }
+                switch state.mode {
+                case .white(let kelvin) where twin.warmth: hub.setWarmth(twin.id, kelvin: kelvin)
+                case .colour(let red, let green, let blue) where twin.colour:
+                    let point = Color.hueSaturation(red: red, green: green, blue: blue)
+                    hub.setColour(twin.id, hue: point.hue * 360, saturation: point.saturation * 100)
+                default: break
+                }
+            }
+        }
+        if rest.count != changes.count && !showOnly { scheduleSave() }
+        return rest
+    }
+
+    /// While away, shows what Apple Home says about lights that are in both.
+    private func takeHomeStates(into merged: inout HomeSetup) {
+        for index in merged.bulbs.indices {
+            guard let twin = twin(merged.bulbs[index]) else { continue }
+            merged.bulbs[index].state.on = twin.isOn
+            if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(10, twin.brightness); merged.bulbs[index].state.mix = nil }
+            merged.bulbs[index].reachable = true
+            merged.bulbs[index].issue = nil
+        }
+    }
+
     /// Lights whose last change was refused because of WiZ's security settings.
     var lightsNeedingPermission: [Bulb] { home.bulbs.filter { $0.issue?.isPermission == true } }
 
@@ -325,6 +374,7 @@ final class LightsModel {
         guard Date() > quietUntil, counter == changeCounter else { return }
         var merged = home
         var visibleChange = false
+        lastCheckMissedAll = !refreshed.bulbs.isEmpty && refreshed.bulbs.allSatisfy { !$0.reachable }
         updateNetworkProblem()
         for bulb in refreshed.bulbs {
             guard let index = merged.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
@@ -346,6 +396,7 @@ final class LightsModel {
             merged.bulbs[index].signal = bulb.signal
             if reachable && merged.bulbs[index].issue?.kind == .noAnswer { merged.bulbs[index].issue = nil; visibleChange = true }
         }
+        if isAway { takeHomeStates(into: &merged); visibleChange = visibleChange || merged != home }
         if merged != home { home = merged }
         // Saving also refreshes the widgets, so only when something you'd see has changed.
         if visibleChange { HomeStore.saveInBackground(home) }
@@ -422,6 +473,7 @@ final class LightsModel {
     }
 
     func apply(_ changes: [String: LightChange]) {
+        let changes = sendThroughHome(changes)
         guard !changes.isEmpty else { return }
         quietUntil = Date().addingTimeInterval(3)
         changeCounter += 1
@@ -500,6 +552,7 @@ final class LightsModel {
     func preview(_ change: LightChange, to ids: [String]) {
         quietUntil = Date().addingTimeInterval(3)
         changeCounter += 1
+        let ids = Array(sendThroughHome(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), showOnly: true).keys)
         for index in home.bulbs.indices where ids.contains(home.bulbs[index].id) {
             let bulb = home.bulbs[index]
             let next = change.applied(to: bulb.state)
