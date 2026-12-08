@@ -84,9 +84,7 @@ final class LightsModel {
         if problem != networkProblem { networkProblem = problem }
     }
 
-    /// Away from home (off Wi-Fi, or not one light answered the last check), changes go through Apple Home
-    /// for lights that are also in Apple Home. At home nothing changes: Lumen talks to the lights directly.
-    ///
+    /// Away from home, changes go through Apple Home for lights that are also in Apple Home.
     /// At home Lumen always talks to the lights directly and never falls back to Apple Home, however slow a
     /// light is. "Away" means: off Wi-Fi, or on a Wi-Fi where not one light has answered since joining it
     /// (for example the office), after several checks.

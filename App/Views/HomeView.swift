@@ -63,7 +63,7 @@ struct HomeView: View {
                     let homeLights = hub.homeOnlyLights.filter { !roomNames.contains($0.room.lowercased()) }
                     if !homeLights.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Apple Home").font(.title3.weight(.semibold))
+                            Text("More lights").font(.title3.weight(.semibold))
                             LazyVGrid(columns: columns, spacing: 18) {
                                 ForEach(homeLights) { HomeLightTile(light: $0) }
                             }
@@ -129,11 +129,7 @@ struct HomeView: View {
                     Menu {
                         Button { router.sheet = .newMood } label: { Label("Save a mood", systemImage: "sparkles") }
                         Button { router.sheet = .newRoom } label: { Label("Add a room", systemImage: "square.split.bottomrightquarter") }
-                        Button { router.sheet = .setUpLights } label: { Label("Name and arrange lights", systemImage: "lightbulb.2") }
-                        Button { router.sheet = .automations } label: { Label("Wake-up light, timers and more", systemImage: "clock.arrow.2.circlepath") }
-                        Divider()
-                        Button { router.sheet = .findLights } label: { Label("Find lights on my Wi-Fi", systemImage: "magnifyingglass") }
-                        Button { Task { await HomeHub.shared.addLight(); try? await Task.sleep(for: .seconds(3)); router.sheet = .findLights } } label: { Label("Set up a brand-new light", systemImage: "qrcode.viewfinder") }
+                        Button { router.sheet = .findLights } label: { Label("Add lights", systemImage: "plus.circle") }
                     } label: {
                         Image(systemName: "plus")
                     }
