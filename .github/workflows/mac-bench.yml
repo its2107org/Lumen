@@ -1,0 +1,60 @@
+name: Mac copy for the home test bench
+run-name: Mac bench copy (${{ github.ref_name }})
+on:
+  workflow_dispatch:
+    inputs:
+      udid:
+        description: The test Mac's Provisioning UDID (leave empty to only check it compiles)
+        required: false
+        default: ""
+
+jobs:
+  mac:
+    name: Build the Mac copy
+    runs-on: macos-26
+    steps:
+      - name: Hide the Mac's ID in logs
+        if: inputs.udid != ''
+        run: echo "::add-mask::${{ inputs.udid }}"
+      - uses: actions/checkout@v5
+      - name: Select Xcode
+        run: sudo xcode-select --switch /Applications/Xcode_26.5.app/Contents/Developer
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Compile check (unsigned)
+        if: inputs.udid == ''
+        run: |
+          set -o pipefail
+          xcodebuild -project Lumen.xcodeproj -scheme Lumen -configuration Debug \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' -derivedDataPath build/check \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee buildlog-mac.txt | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" buildlog-mac.txt || { grep -E "error:" buildlog-mac.txt | sort -u | head -60 | sed 's/^/::error::/'; exit 1; }
+      - name: Install fastlane
+        if: inputs.udid != ''
+        run: bundle install
+      - name: Build and sign for the test Mac
+        if: inputs.udid != ''
+        run: bundle exec fastlane mac_bench udid:"${{ inputs.udid }}"
+        env:
+          TEAMID: ${{ secrets.TEAMID }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
+          FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
+          FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      - name: Keep the Mac copy
+        if: inputs.udid != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: Lumen-mac
+          retention-days: 5
+          path: Lumen-mac.zip
+      - name: Keep the build log
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: mac-build-log
+          retention-days: 3
+          path: buildlog-mac.txt

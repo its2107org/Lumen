@@ -105,6 +105,48 @@ platform :ios do
     )
   end
 
+  desc "A Mac copy for the home test bench: signed only for that one Mac, never sent to TestFlight"
+  lane :mac_bench do |options|
+    setup_ci if ENV["CI"]
+    api_key
+    udid = options[:udid].to_s.strip
+    UI.user_error!("Give the Mac's Provisioning UDID") if udid.empty?
+
+    unless Spaceship::ConnectAPI::Device.all(filter: { udid: udid }).any?
+      Spaceship::ConnectAPI::Device.create(name: "Home test Mac", platform: "MAC_OS", udid: udid)
+      UI.success("Registered the test Mac")
+    end
+
+    update_project_team(path: PROJECT, teamid: TEAMID)
+    match(
+      type: "development",
+      platform: "catalyst",
+      readonly: false,
+      force_for_new_devices: true,
+      include_all_certificates: false,
+      git_basic_authorization: match_auth,
+      app_identifier: [BUNDLE_ID]
+    )
+    mapping = Actions.lane_context[SharedValues::MATCH_PROVISIONING_PROFILE_MAPPING]
+    profile = mapping[BUNDLE_ID]
+    UI.user_error!("No Mac profile came back") if profile.to_s.empty?
+
+    sh("cd #{GITHUB_WORKSPACE} && rm -rf build/mac && xcodebuild -project Lumen.xcodeproj -scheme Lumen -configuration Release " \
+       "-destination 'generic/platform=macOS,variant=Mac Catalyst' -derivedDataPath build/mac " \
+       "DEVELOPMENT_TEAM=#{TEAMID} CODE_SIGN_STYLE=Manual 'CODE_SIGN_IDENTITY=Apple Development' " \
+       "'PROVISIONING_PROFILE_SPECIFIER=#{profile}' build 2>&1 | tee buildlog-mac.txt | grep -E 'error:|BUILD (SUCCEEDED|FAILED)'")
+    app = "#{GITHUB_WORKSPACE}/build/mac/Build/Products/Release-maccatalyst/Lumen.app"
+    unless File.directory?(app)
+      errors = File.readlines("#{GITHUB_WORKSPACE}/buildlog-mac.txt").grep(/error:/).uniq.first(40)
+      errors.each { |line| puts "::error::#{line.strip}" }
+      UI.user_error!("The Mac build didn't produce an app")
+    end
+    sh("codesign --verify --deep --strict --verbose=2 '#{app}'")
+    sh("codesign -d --entitlements - '#{app}' | grep -q homekit") rescue UI.user_error!("Apple Home permission missing from the Mac build")
+    sh("cd '#{File.dirname(app)}' && ditto -c -k --keepParent Lumen.app #{GITHUB_WORKSPACE}/Lumen-mac.zip")
+    puts "::notice::Mac build ready, signed for the test Mac"
+  end
+
   desc "Send to TestFlight"
   lane :release do
     upload_to_testflight(

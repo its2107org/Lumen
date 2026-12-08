@@ -270,6 +270,9 @@ final class HomeHub: NSObject {
     /// Connects to Apple Home. iOS asks permission the first time.
     func start() {
         if Demo.isDemo { startDemo(); return }
+        // The self-test uses a pretend Apple Home; asking for the real one would put a permission
+        // prompt over every later screenshot.
+        if pretending || ProcessInfo.processInfo.arguments.contains("-LumenSelfTest") { return }
         guard manager == nil else { refresh(); return }
         let manager = HMHomeManager()
         manager.delegate = self
