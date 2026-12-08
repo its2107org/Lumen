@@ -120,6 +120,13 @@ enum SelfTest {
             } else { problems.append("old saved light state no longer loads") }
             if (try? JSONDecoder().decode(LightState.self, from: saved))?.mix != mixed.mix { problems.append("saved mix doesn't load back") }
         }
+        // Warm white made from the white channel alone reads as a warm white at the dimmer's level, and goes back as it was.
+        let whiteOnly = LightState(pilot: ["state": true, "dimming": 70, "r": 0, "g": 0, "b": 0, "c": 0, "w": 140, "sceneId": 0])
+        if whiteOnly.brightness != 70 || whiteOnly.summary != WhitePreset.name(for: 2700) { problems.append("white-channel light read wrong: \(whiteOnly)") }
+        let whiteBack = whiteOnly.pilotParams(for: .colour)
+        if whiteBack["w"] as? Int != 140 || whiteBack["c"] as? Int != 0 || whiteBack["temp"] != nil || whiteBack["dimming"] as? Int != 70 {
+            problems.append("white-channel light not put back exactly: \(whiteBack)")
+        }
         let echoed = mixed.pilotParams(for: .colour)
         if echoed["r"] as? Int != 78 || echoed["g"] as? Int != 35 || echoed["c"] as? Int != 15 || echoed["w"] as? Int != 125
             || echoed["dimming"] as? Int != 100 { problems.append("mixed light not put back exactly: \(echoed)") }

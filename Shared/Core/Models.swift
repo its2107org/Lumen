@@ -80,7 +80,13 @@ struct LightState: Codable, Hashable {
         params["dimming"] = min(100, max(10, brightness))
         switch mode {
         case .white(let kelvin):
-            if kind.hasWhiteTuning { params["temp"] = kelvin }
+            if kind.hasColour, let mix, mix.count == 5 {
+                // A white made from the light's own white channels: sent back exactly as read.
+                params["c"] = mix[3]
+                params["w"] = mix[4]
+            } else if kind.hasWhiteTuning {
+                params["temp"] = kelvin
+            }
         case .colour(let red, let green, let blue):
             if kind.hasColour, let mix, mix.count == 5 {
                 params["r"] = mix[0]
@@ -167,7 +173,12 @@ struct LightState: Codable, Hashable {
             let g = Double(full[1]) + Double(full[4]) * 0.72 + Double(full[3])
             let b = Double(full[2]) + Double(full[4]) * 0.4 + Double(full[3])
             let top = max(r, g, b, 1)
-            mode = .colour(red: Int(r / top * 255), green: Int(g / top * 255), blue: Int(b / top * 255))
+            if red + green + blue == 0 {
+                // Only the white channels: it's a white, warmer the more warm white it has.
+                mode = .white(kelvin: 2700 + Int((3800 * Double(cool) / Double(max(1, cool + warm))).rounded()))
+            } else {
+                mode = .colour(red: Int(r / top * 255), green: Int(g / top * 255), blue: Int(b / top * 255))
+            }
         } else if sceneID > 0 {
             mode = .scene(id: sceneID, speed: int("speed") ?? 100)
         } else if let kelvin = int("temp"), kelvin > 0 {
