@@ -287,7 +287,7 @@ final class LightCheck {
             let route = LightLink.isGovee(bulb.id) ? "Govee over Wi-Fi" : "WiZ over Wi-Fi"
             let twin = hub.twin(for: bulb)
             let linked = hub.links[bulb.id] != nil
-            return "  \(bulb.name) · \(bulb.kind.label) · …\(bulb.id.suffix(4)) at \(bulb.address) · \(route) · \(bulb.reachable ? bulb.state.summary + " \(bulb.state.brightness)%" : "NOT RESPONDING")"
+            return "  \(bulb.name) · \(bulb.kind.label) · …\(bulb.id.suffix(4)) at \(bulb.address) · \(route) · \(!bulb.reachable ? "NOT RESPONDING" : bulb.state.on ? bulb.state.summary + " \(bulb.state.brightness)%" : "Off")"
                 + " · Apple Home: \(twin.map { "\($0.name)\(linked ? " (matched)" : " (same name)")" } ?? "no match")"
         }
         let roomNames = Set(model.rooms.filter { !model.bulbs(in: $0).isEmpty }.map { $0.name.lowercased() })

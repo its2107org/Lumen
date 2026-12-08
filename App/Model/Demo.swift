@@ -109,6 +109,17 @@ enum SelfTest {
         // putting it back is exact, and changing brightness only changes the dimmer.
         let mixed = LightState(pilot: ["state": true, "dimming": 100, "r": 78, "g": 35, "b": 0, "c": 15, "w": 125, "sceneId": 0])
         if mixed.brightness != 100 || mixed.mix != [78, 35, 0, 15, 125] { problems.append("mixed light read wrong: \(mixed)") }
+        // A rescaled mix saved by an older version is dropped, never sent back.
+        if let saved = try? JSONEncoder().encode(mixed),
+           var json = try? JSONSerialization.jsonObject(with: saved) as? [String: Any] {
+            if json["channels"] == nil { problems.append("mix not saved under its new name") }
+            json["mix"] = json.removeValue(forKey: "channels")
+            if let old = try? JSONSerialization.data(withJSONObject: json),
+               let decoded = try? JSONDecoder().decode(LightState.self, from: old) {
+                if decoded.mix != nil { problems.append("old saved mix kept") }
+            } else { problems.append("old saved light state no longer loads") }
+            if (try? JSONDecoder().decode(LightState.self, from: saved))?.mix != mixed.mix { problems.append("saved mix doesn't load back") }
+        }
         let echoed = mixed.pilotParams(for: .colour)
         if echoed["r"] as? Int != 78 || echoed["g"] as? Int != 35 || echoed["c"] as? Int != 15 || echoed["w"] as? Int != 125
             || echoed["dimming"] as? Int != 100 { problems.append("mixed light not put back exactly: \(echoed)") }
@@ -474,9 +485,15 @@ enum RealCheck {
         await model.findGovee(force: true)
         lines.append("Found \(model.bulbs.count) lights: " + model.bulbs.map { "\($0.name) \($0.address)" }.joined(separator: ", "))
         await LightCheck.shared.run()
+        // Lights the check's longer search heard but the quick search missed are added too.
+        let missed = LightCheck.shared.unknownFound
+        for light in missed { await model.add(light) }
+        if !missed.isEmpty { lines.append("Added after the full check: " + missed.map(\.address).joined(separator: ", ")) }
         lines.append(LightCheck.shared.reportText)
         lines.append("")
         lines.append("== Quick brightness runs (as a finger drag then lift, then a tap off and on)")
+        let skipped = model.bulbs.filter { $0.kind.hasBrightness && (!$0.state.on || !$0.reachable) }
+        if !skipped.isEmpty { lines.append("Skipped (off or not answering; nothing is switched on): " + skipped.map(\.name).joined(separator: ", ")) }
         for bulb in model.bulbs where bulb.kind.hasBrightness && bulb.state.on && bulb.reachable {
             // Exactly how the light was, read fresh, so it can be put back to the letter.
             var before: [String: Any]?

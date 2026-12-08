@@ -65,6 +65,13 @@ struct LightState: Codable, Hashable {
 
     static let `default` = LightState(on: true, brightness: 100, mode: .white(kelvin: 2700))
 
+    // Saved under a new name: older versions saved a rescaled mix (with a matching, lower brightness)
+    // that must never be sent back to a light, so it's dropped and the next reading replaces it.
+    private enum CodingKeys: String, CodingKey {
+        case on, brightness, mode
+        case mix = "channels"
+    }
+
     /// The message a WiZ light understands, for this state.
     func pilotParams(for kind: LightKind) -> [String: Any] {
         guard on else { return ["state": false] }
