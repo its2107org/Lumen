@@ -127,6 +127,11 @@ enum SelfTest {
         if whiteBack["w"] as? Int != 140 || whiteBack["c"] as? Int != 0 || whiteBack["r"] as? Int != 0 || whiteBack["temp"] != nil || whiteBack["dimming"] as? Int != 70 {
             problems.append("white-channel light not put back exactly: \(whiteBack)")
         }
+        // The bench's direct put-back never mixes looks or names scene 0 (the lights refuse that).
+        let backMix = RealCheck.restoreParams(["state": true, "sceneId": 0, "dimming": 70, "r": 78, "g": 35, "b": 0, "c": 15, "w": 125])
+        if backMix["sceneId"] != nil || backMix["temp"] != nil || backMix["w"] as? Int != 125 { problems.append("direct put-back wrong: \(backMix)") }
+        let backWhite = RealCheck.restoreParams(["state": true, "sceneId": 0, "dimming": 100, "temp": 5000])
+        if backWhite["sceneId"] != nil || backWhite["r"] != nil || backWhite["temp"] as? Int != 5000 { problems.append("direct put-back wrong: \(backWhite)") }
         let echoed = mixed.pilotParams(for: .colour)
         if echoed["r"] as? Int != 78 || echoed["g"] as? Int != 35 || echoed["c"] as? Int != 15 || echoed["w"] as? Int != 125
             || echoed["dimming"] as? Int != 100 { problems.append("mixed light not put back exactly: \(echoed)") }
@@ -583,6 +588,32 @@ enum RealCheck {
         return nil
     }
 
+    private static func readAll(_ bulbs: [Bulb]) async -> [String: [String: Any]] {
+        await withTaskGroup(of: (String, [String: Any]?).self) { group in
+            for bulb in bulbs { group.addTask { (bulb.id, await read(bulb)) } }
+            var all: [String: [String: Any]] = [:]
+            for await (id, pilot) in group { if let pilot { all[id] = pilot } }
+            return all
+        }
+    }
+
+    /// A change that puts a light back as it was read: one kind of look only (a scene, a white, or
+    /// channels), as the lights refuse a message that mixes them or names scene 0.
+    static func restoreParams(_ pilot: [String: Any]) -> [String: Any] {
+        var params: [String: Any] = ["state": (pilot["state"] as? Bool) ?? true]
+        guard params["state"] as? Bool == true else { return params }
+        if let dimming = pilot["dimming"] { params["dimming"] = dimming }
+        if let scene = pilot["sceneId"] as? Int, scene > 0 {
+            params["sceneId"] = scene
+            if let speed = pilot["speed"] { params["speed"] = speed }
+        } else if let temp = pilot["temp"] as? Int, temp > 0 {
+            params["temp"] = temp
+        } else {
+            for key in ["r", "g", "b", "c", "w"] { if let value = pilot[key] { params[key] = value } }
+        }
+        return params
+    }
+
     private static func text(_ pilot: [String: Any]?, _ key: String) -> String { pilot?[key].map { "\($0)" } ?? "-" }
 
     /// Differences between two readings that matter to how a light looks (an off light's colour doesn't).
@@ -609,8 +640,10 @@ enum RealCheck {
         /// Checks every lit light against what it should be, on the light itself and on screen.
         func check(_ label: String, on: Bool, brightness: Int? = nil, exact: Bool = false) async {
             var bad: [String] = []
+            // All lights read at once, so a check takes about as long as the slowest light, not all of them in turn.
+            let readings = await readAll(lit)
             for bulb in lit {
-                let pilot = await read(bulb)
+                let pilot = readings[bulb.id]
                 let light = pilot.map { LightState(pilot: $0, fallback: bulb.state) }
                 let screen = model.bulb(bulb.id)?.state
                 if exact, let want = start[bulb.id] {
@@ -669,8 +702,13 @@ enum RealCheck {
             let others = model.bulbs.filter { !ids.contains($0.id) && $0.state.on }
             if others.isEmpty {
                 model.allOff()
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(1.5))
                 await check("All off: lights and screen off", on: false)
+                // Undo is offered for 6 seconds, as on the screen.
+                if model.undoAllOff == nil {
+                    failures += 1
+                    lines.append("FAIL Undo was no longer offered when tapped")
+                }
                 model.undoLastAllOff()
                 try? await Task.sleep(for: .seconds(6))
                 await check("Undo puts each light back exactly", on: true, exact: true)
@@ -679,16 +717,19 @@ enum RealCheck {
             }
         }
 
-        // Safety net: anything not exactly as it started is set straight, directly.
+        // Safety net: anything not exactly as it started is set straight, directly, and checked.
         for bulb in lit {
             guard let want = start[bulb.id] else { continue }
-            let now = await read(bulb)
-            if !differences(want, now).isEmpty {
-                var params: [String: Any] = [:]
-                for key in compared where key != "speed" || want["sceneId"] as? Int != 0 { if let value = want[key] { params[key] = value } }
+            if differences(want, await read(bulb)).isEmpty { continue }
+            let params = restoreParams(want)
+            var fixed = false
+            for _ in 0..<3 where !fixed {
                 _ = await WizLink.send("setPilot", params: params, to: bulb.address, schedule: WizLink.patientSchedule)
-                lines.append("Put back directly: \(bulb.name)")
+                try? await Task.sleep(for: .seconds(1.5))
+                fixed = differences(want, await read(bulb)).isEmpty
             }
+            lines.append(fixed ? "Put back directly: \(bulb.name)" : "FAIL could not put back \(bulb.name): \(differences(want, await read(bulb)).joined(separator: ", "))")
+            if !fixed { failures += 1 }
         }
         lines.append(failures == 0 ? "Pressure test: all passed" : "Pressure test: \(failures) FAILED")
         return lines
