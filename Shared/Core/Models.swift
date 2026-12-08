@@ -82,6 +82,9 @@ struct LightState: Codable, Hashable {
         case .white(let kelvin):
             if kind.hasColour, let mix, mix.count == 5 {
                 // A white made from the light's own white channels: sent back exactly as read.
+                params["r"] = mix[0]
+                params["g"] = mix[1]
+                params["b"] = mix[2]
                 params["c"] = mix[3]
                 params["w"] = mix[4]
             } else if kind.hasWhiteTuning {

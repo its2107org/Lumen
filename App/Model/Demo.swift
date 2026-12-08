@@ -124,7 +124,7 @@ enum SelfTest {
         let whiteOnly = LightState(pilot: ["state": true, "dimming": 70, "r": 0, "g": 0, "b": 0, "c": 0, "w": 140, "sceneId": 0])
         if whiteOnly.brightness != 70 || whiteOnly.summary != WhitePreset.name(for: 2700) { problems.append("white-channel light read wrong: \(whiteOnly)") }
         let whiteBack = whiteOnly.pilotParams(for: .colour)
-        if whiteBack["w"] as? Int != 140 || whiteBack["c"] as? Int != 0 || whiteBack["temp"] != nil || whiteBack["dimming"] as? Int != 70 {
+        if whiteBack["w"] as? Int != 140 || whiteBack["c"] as? Int != 0 || whiteBack["r"] as? Int != 0 || whiteBack["temp"] != nil || whiteBack["dimming"] as? Int != 70 {
             problems.append("white-channel light not put back exactly: \(whiteBack)")
         }
         let echoed = mixed.pilotParams(for: .colour)
@@ -237,6 +237,18 @@ enum SelfTest {
         await newFirmwareChecks(&report, &problems, flakyHome: flakyHome)
         await goveeChecks(&report, &problems)
         await iansSetupChecks(&report, &problems, realBulbID: bulb.id)
+
+        // The bench's pressure test, against the pretend lights (one set to a colour-and-white mix, as Ian's are).
+        _ = await WizLink.send("setPilot", params: ["state": true, "dimming": 70, "r": 78, "g": 35, "b": 0, "c": 15, "w": 125],
+                               to: bulb.address, schedule: WizLink.patientSchedule)
+        await model.refreshNow()
+        try? await Task.sleep(for: .seconds(2.5))
+        await model.refreshNow()
+        let pressure = await RealCheck.pressureTest()
+        report["pressureTest"] = pressure
+        if !pressure.contains("Pressure test: all passed") {
+            problems += pressure.filter { $0.hasPrefix("FAIL") || $0.hasPrefix("Skipped: no lit") }
+        }
 
         // A light that changed address is found again.
         guard searchWorked else {
@@ -551,9 +563,129 @@ enum RealCheck {
             let differs = keys.filter { value(before, $0) != value(after, $0) }
             lines.append(differs.isEmpty ? "     put back exactly" : "FAIL put back differs: " + differs.map { "\($0) \(value(before, $0))→\(value(after, $0))" }.joined(separator: ", "))
         }
+        lines.append("")
+        lines += await pressureTest()
         let text = lines.joined(separator: "\n")
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("realcheck.txt")
         try? text.write(to: url, atomically: true, encoding: .utf8)
         print(text)
+    }
+
+    private static let compared = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId", "speed"]
+
+    private static func read(_ bulb: Bulb) async -> [String: Any]? {
+        for _ in 0..<5 { if let pilot = await LightLink.getPilot(id: bulb.id, address: bulb.address) { return pilot } }
+        return nil
+    }
+
+    private static func text(_ pilot: [String: Any]?, _ key: String) -> String { pilot?[key].map { "\($0)" } ?? "-" }
+
+    /// Differences between two readings that matter to how a light looks (an off light's colour doesn't).
+    private static func differences(_ want: [String: Any], _ got: [String: Any]?) -> [String] {
+        let wantOn = (want["state"] as? Bool) == true
+        let keys = wantOn ? compared : ["state"]
+        return keys.filter { text(want, $0) != text(got, $0) }.map { "\($0) \(text(want, $0))→\(text(got, $0))" }
+    }
+
+    /// Hard use, as fast as a finger and faster, on every lit light at once. Everything is put back exactly.
+    static func pressureTest() async -> [String] {
+        let model = LightsModel.shared
+        var lines = ["== Pressure test (lit lights only; nothing that was off is switched on)"]
+        let lit = model.bulbs.filter { !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.state.on && $0.reachable }
+        guard !lit.isEmpty else { lines.append("Skipped: no lit lights"); return lines }
+        let ids = lit.map(\.id)
+        var start: [String: [String: Any]] = [:]
+        for bulb in lit { if let pilot = await read(bulb) { start[bulb.id] = pilot } }
+        let startStates = Dictionary(uniqueKeysWithValues: lit.compactMap { bulb in
+            start[bulb.id].map { (bulb.id, LightState(pilot: $0, fallback: bulb.state)) }
+        })
+        var failures = 0
+
+        /// Checks every lit light against what it should be, on the light itself and on screen.
+        func check(_ label: String, on: Bool, brightness: Int? = nil, exact: Bool = false) async {
+            var bad: [String] = []
+            for bulb in lit {
+                let pilot = await read(bulb)
+                let light = pilot.map { LightState(pilot: $0, fallback: bulb.state) }
+                let screen = model.bulb(bulb.id)?.state
+                if exact, let want = start[bulb.id] {
+                    let diff = differences(want, pilot)
+                    if !diff.isEmpty { bad.append("\(bulb.name) light differs: " + diff.joined(separator: ", ")) }
+                }
+                if light?.on != on { bad.append("\(bulb.name) light is \(light.map { $0.on ? "on" : "off" } ?? "not answering")") }
+                if screen?.on != on { bad.append("\(bulb.name) screen shows \(screen?.on == true ? "on" : "off")") }
+                if on, let brightness {
+                    if let level = light?.brightness, abs(level - brightness) > 1 { bad.append("\(bulb.name) light \(level)% not \(brightness)%") }
+                    if let level = screen?.brightness, abs(level - brightness) > 1 { bad.append("\(bulb.name) screen \(level)% not \(brightness)%") }
+                }
+                if on, let light, let screen, screen.brightness != light.brightness || screen.summary != light.summary {
+                    bad.append("\(bulb.name) screen \(screen.summary) \(screen.brightness)% but light \(light.summary) \(light.brightness)%")
+                }
+            }
+            failures += bad.isEmpty ? 0 : 1
+            lines.append(bad.isEmpty ? "OK   \(label)" : "FAIL \(label): " + bad.joined(separator: "; "))
+        }
+
+        // 1. Ten fast taps on each light (0.15 s apart): an even number, so each must end on, as it was.
+        for _ in 0..<10 {
+            for id in ids { model.toggle([id]) }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        try? await Task.sleep(for: .seconds(6))
+        await check("10 fast taps on each light end on, exactly as before", on: true, exact: true)
+
+        // 2. A wild drag across all lit lights together (25 steps, 30 ms apart), lifted at 50%.
+        for step in 0..<25 {
+            model.preview(.brightness(40 + (step * 7) % 21), to: ids)
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        model.commit(.brightness(50), to: ids)
+        try? await Task.sleep(for: .seconds(6))
+        await check("Fast drag on all lit lights ends at 50%", on: true, brightness: 50)
+
+        // 3. Off and straight back on as a group, twice, 0.3 s apart: comes back at 50%.
+        for _ in 0..<2 {
+            model.toggle(ids); try? await Task.sleep(for: .milliseconds(300))
+            model.toggle(ids); try? await Task.sleep(for: .milliseconds(300))
+        }
+        try? await Task.sleep(for: .seconds(6))
+        await check("Group off/on twice comes back at 50%", on: true, brightness: 50)
+
+        // 4. A mood of how they started puts every channel back exactly.
+        model.applyMood(Mood(id: UUID(), name: "Test", symbol: "sparkles", settings: startStates))
+        try? await Task.sleep(for: .seconds(6))
+        await check("Mood puts each light back exactly", on: true, exact: true)
+
+        // 5. All off, then Undo (only when there's nothing from Apple Home that All off would also touch).
+        let hub = HomeHub.shared
+        if hub.homeOnlyLights.contains(where: \.isOn) || hub.plugs.contains(where: \.isOn) {
+            lines.append("Skipped All off/Undo: it would also switch Apple Home lights or plugs")
+        } else {
+            let others = model.bulbs.filter { !ids.contains($0.id) && $0.state.on }
+            if others.isEmpty {
+                model.allOff()
+                try? await Task.sleep(for: .seconds(2))
+                await check("All off: lights and screen off", on: false)
+                model.undoLastAllOff()
+                try? await Task.sleep(for: .seconds(6))
+                await check("Undo puts each light back exactly", on: true, exact: true)
+            } else {
+                lines.append("Skipped All off/Undo: other lights are on (" + others.map(\.name).joined(separator: ", ") + ")")
+            }
+        }
+
+        // Safety net: anything not exactly as it started is set straight, directly.
+        for bulb in lit {
+            guard let want = start[bulb.id] else { continue }
+            let now = await read(bulb)
+            if !differences(want, now).isEmpty {
+                var params: [String: Any] = [:]
+                for key in compared where key != "speed" || want["sceneId"] as? Int != 0 { if let value = want[key] { params[key] = value } }
+                _ = await WizLink.send("setPilot", params: params, to: bulb.address, schedule: WizLink.patientSchedule)
+                lines.append("Put back directly: \(bulb.name)")
+            }
+        }
+        lines.append(failures == 0 ? "Pressure test: all passed" : "Pressure test: \(failures) FAILED")
+        return lines
     }
 }
