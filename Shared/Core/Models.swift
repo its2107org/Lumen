@@ -57,9 +57,10 @@ struct LightState: Codable, Hashable {
     /// 10 to 100 per cent (WiZ lights don't go lower than 10).
     var brightness: Int
     var mode: LightMode
-    /// For a light mixing colour and white (as the WiZ app and Apple Home set them): the exact red,
-    /// green, blue, cool-white and warm-white levels, scaled so the strongest is 255. Brightness then
-    /// carries how strong the mix really is, so the screen shows what the light actually gives out.
+    /// For a light mixing colour and white (as the WiZ app and Apple Home set them): the red, green,
+    /// blue, cool-white and warm-white levels exactly as the light reported them. They're sent back
+    /// untouched, so putting a light back (or changing only its brightness) never alters its look.
+    /// Brightness is the light's own dimmer setting, the same number the WiZ app and Apple Home show.
     var mix: [Int]? = nil
 
     static let `default` = LightState(on: true, brightness: 100, mode: .white(kelvin: 2700))
@@ -150,12 +151,10 @@ struct LightState: Codable, Hashable {
         let cool = int("c") ?? 0, warm = int("w") ?? 0
         let strongest = max(red, green, blue, cool, warm)
         if sceneID == 0, strongest > 0, (strongest < 250 || cool > 0 || warm > 0), pilot["temp"] == nil {
-            // Channels below full strength make the light dimmer than its dimmer setting says
-            // (e.g. 100% with red 78, warm white 125 is really about half).
+            // Keep the channels exactly as read; only the on-screen colour is worked out from them.
+            mix = [red, green, blue, cool, warm].map { min(255, max(0, $0)) }
             let scale = 255 / Double(strongest)
             let full = [red, green, blue, cool, warm].map { min(255, Int((Double($0) * scale).rounded())) }
-            brightness = min(100, max(10, Int((Double(int("dimming") ?? 100) * Double(strongest) / 255).rounded())))
-            mix = full
             // What it looks like: the colour plus the whites mixed in.
             let r = Double(full[0]) + Double(full[4]) * 1.0 + Double(full[3])
             let g = Double(full[1]) + Double(full[4]) * 0.72 + Double(full[3])

@@ -105,16 +105,19 @@ enum SelfTest {
         if LightKind(moduleName: "ESP06_SHDW9_01") != .dimmable { problems.append("dimmable model not recognised") }
         let warm = LightState(on: true, brightness: 5, mode: .white(kelvin: 2700)).pilotParams(for: .colour)
         if warm["dimming"] as? Int != 10 || warm["temp"] as? Int != 2700 { problems.append("white message wrong: \(warm)") }
-        // A colour-and-white mix at low strength (as a real light reported it) shows its real brightness,
-        // and changing brightness keeps the same mix.
+        // A colour-and-white mix (as a real light reported it) keeps its exact channels and dimmer, so
+        // putting it back is exact, and changing brightness only changes the dimmer.
         let mixed = LightState(pilot: ["state": true, "dimming": 100, "r": 78, "g": 35, "b": 0, "c": 15, "w": 125, "sceneId": 0])
-        if abs(mixed.brightness - 49) > 1 || mixed.mix?.count != 5 { problems.append("mixed light read wrong: \(mixed)") }
+        if mixed.brightness != 100 || mixed.mix != [78, 35, 0, 15, 125] { problems.append("mixed light read wrong: \(mixed)") }
+        let echoed = mixed.pilotParams(for: .colour)
+        if echoed["r"] as? Int != 78 || echoed["g"] as? Int != 35 || echoed["c"] as? Int != 15 || echoed["w"] as? Int != 125
+            || echoed["dimming"] as? Int != 100 { problems.append("mixed light not put back exactly: \(echoed)") }
         let dimmer = LightChange.brightness(80).applied(to: mixed)
         let mixBulb = Bulb(id: "x", name: "x", address: "127.0.0.1", kind: .colour, model: "", minKelvin: 2200, maxKelvin: 6500,
                            roomID: nil, state: mixed, reachable: true, signal: nil)
         let mixParams = LightChange.brightness(80).params(for: mixBulb, newState: dimmer)
-        if mixParams["w"] as? Int != 255 || mixParams["dimming"] as? Int != 80 { problems.append("mixed brightness message wrong: \(mixParams)") }
-        if LightState(pilot: mixParams).brightness != 80 { problems.append("mixed brightness doesn't read back") }
+        if mixParams["w"] != nil || mixParams["dimming"] as? Int != 80 { problems.append("mixed brightness message wrong: \(mixParams)") }
+        if dimmer.brightness != 80 || dimmer.mix != mixed.mix { problems.append("mixed brightness changed the mix") }
 
         // Discovery. If the build machine blocks the network search, fall back to asking it directly.
         await model.findLights()
@@ -464,6 +467,9 @@ enum RealCheck {
     static func run() async {
         let model = LightsModel.shared
         var lines: [String] = []
+        // The app's own quiet search may be running; wait for it, then search properly and add
+        // every light found (a fresh test copy of the app has none added yet).
+        while model.isSearching { try? await Task.sleep(for: .milliseconds(200)) }
         await model.findLights()
         await model.findGovee(force: true)
         lines.append("Found \(model.bulbs.count) lights: " + model.bulbs.map { "\($0.name) \($0.address)" }.joined(separator: ", "))
@@ -472,7 +478,11 @@ enum RealCheck {
         lines.append("")
         lines.append("== Quick brightness runs (as a finger drag then lift, then a tap off and on)")
         for bulb in model.bulbs where bulb.kind.hasBrightness && bulb.state.on && bulb.reachable {
-            let start = bulb.state.brightness
+            // Exactly how the light was, read fresh, so it can be put back to the letter.
+            var before: [String: Any]?
+            for _ in 0..<5 where before == nil { before = await LightLink.getPilot(id: bulb.id, address: bulb.address) }
+            let original = before.map { LightState(pilot: $0, fallback: bulb.state) } ?? bulb.state
+            let start = original.brightness
             let target = max(10, start - 3)
             for level in [start - 1, start - 2, target + 1] where level >= 10 { model.preview(.brightness(level), to: [bulb.id]) ; try? await Task.sleep(for: .milliseconds(40)) }
             let began = Date()
@@ -482,18 +492,29 @@ enum RealCheck {
             // A quick tap off and, 0.6 seconds later, on again: it must come back at the new level.
             model.toggle([bulb.id])
             try? await Task.sleep(for: .milliseconds(600))
+            let offShown = model.bulb(bulb.id)?.state.on == false
             model.toggle([bulb.id])
             try? await Task.sleep(for: .seconds(6))
+            let backOn = model.bulb(bulb.id)?.state.on == true
             let shown = model.bulb(bulb.id)?.state.brightness ?? -1
             var reading: LightState?
             for _ in 0..<5 where reading == nil {
                 if let pilot = await LightLink.getPilot(id: bulb.id, address: bulb.address) { reading = LightState(pilot: pilot) }
             }
             let real = reading?.brightness ?? -1
-            let ok = abs(real - target) <= 1 && abs(shown - target) <= 1
-            lines.append("\(ok ? "OK  " : "FAIL") \(bulb.name): asked \(target), light \(real), screen \(shown), confirmed in \(ack) ms")
-            model.commit(.brightness(start), to: [bulb.id])
-            try? await Task.sleep(for: .seconds(1))
+            let lit = reading?.on == true
+            let ok = abs(real - target) <= 1 && abs(shown - target) <= 1 && offShown && backOn && lit
+            lines.append("\(ok ? "OK  " : "FAIL") \(bulb.name): asked \(target), light \(real), screen \(shown), confirmed in \(ack) ms; off/on tap: off shown \(offShown ? "yes" : "NO"), back on \(backOn && lit ? "yes" : "NO")")
+
+            // Put it back exactly as it was, and check every channel.
+            model.commit(.state(original), to: [bulb.id])
+            try? await Task.sleep(for: .seconds(2))
+            var after: [String: Any]?
+            for _ in 0..<5 where after == nil { after = await LightLink.getPilot(id: bulb.id, address: bulb.address) }
+            let keys = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId"]
+            func value(_ pilot: [String: Any]?, _ key: String) -> String { pilot?[key].map { "\($0)" } ?? "-" }
+            let differs = keys.filter { value(before, $0) != value(after, $0) }
+            lines.append(differs.isEmpty ? "     put back exactly" : "FAIL put back differs: " + differs.map { "\($0) \(value(before, $0))→\(value(after, $0))" }.joined(separator: ", "))
         }
         let text = lines.joined(separator: "\n")
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("realcheck.txt")

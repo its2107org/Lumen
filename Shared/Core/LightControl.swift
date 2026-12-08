@@ -92,8 +92,7 @@ enum LightChange: Hashable {
             return ["state": on]
         case .brightness(let value):
             if bulb.kind == .plug { return ["state": true] }
-            // A colour-and-white mix is sent in full, so the light ends up exactly this bright.
-            if newState.mix != nil { return newState.pilotParams(for: bulb.kind) }
+            // Only the dimmer changes: the light keeps its exact colour-and-white mix.
             return ["state": true, "dimming": min(100, max(10, value))]
         case .mode, .state:
             return newState.pilotParams(for: bulb.kind)
@@ -411,9 +410,14 @@ enum LightControl {
 
     /// Looks for lights on the network and adds any new ones. Returns the updated home and the new lights' ids.
     static func findLights(in home: HomeSetup, extraAddresses: [String] = [], rounds: Int = 2) async -> (HomeSetup, [String]) {
-        var home = home
         let found = await WizLink.discover(extraAddresses: extraAddresses, rounds: rounds)
         sweepLock.lock(); lastSweep = Date(); sweepLock.unlock()
+        return await take(found, into: home)
+    }
+
+    /// Adds lights a search found (new ones get a fresh name) and updates known ones.
+    static func take(_ found: [WizLink.Found], into home: HomeSetup) async -> (HomeSetup, [String]) {
+        var home = home
         var added: [String] = []
         for light in found.sorted(by: { $0.address.localizedStandardCompare($1.address) == .orderedAscending }) {
             var pilot: [String: Any] = [:]
