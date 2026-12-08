@@ -2,21 +2,27 @@ name: Mac copy for the home test bench
 run-name: Mac bench copy (${{ github.ref_name }})
 on:
   workflow_dispatch:
-    inputs:
-      udid:
-        description: The test Mac's Provisioning UDID (leave empty to only check it compiles)
-        required: false
-        default: ""
+  push:
+    branches: [claude/project-thread-bfecul]
+    paths: ["App/**", "Shared/**", "project.yml", "fastlane/**", ".github/bench/**", ".github/workflows/mac-bench.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-bench
+  cancel-in-progress: true
 
 jobs:
   mac:
     name: Build the Mac copy
     runs-on: macos-26
     steps:
-      - name: Hide the Mac's ID in logs
-        if: inputs.udid != ''
-        run: echo "::add-mask::${{ inputs.udid }}"
       - uses: actions/checkout@v5
+      - name: Signed copy, or only a compile check?
+        id: mode
+        run: |
+          if [ -f .github/bench/mac.pub ]; then echo "signed=yes" >> "$GITHUB_OUTPUT"; else echo "signed=no" >> "$GITHUB_OUTPUT"; fi
       - name: Select Xcode
         run: sudo xcode-select --switch /Applications/Xcode_26.5.app/Contents/Developer
       - name: Generate the Xcode project
@@ -24,7 +30,7 @@ jobs:
           brew install xcodegen
           xcodegen generate
       - name: Compile check (unsigned)
-        if: inputs.udid == ''
+        if: steps.mode.outputs.signed == 'no'
         run: |
           set -o pipefail
           xcodebuild -project Lumen.xcodeproj -scheme Lumen -configuration Debug \
@@ -32,11 +38,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO build 2>&1 | tee buildlog-mac.txt | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
           grep -q "BUILD SUCCEEDED" buildlog-mac.txt || { grep -E "error:" buildlog-mac.txt | sort -u | head -60 | sed 's/^/::error::/'; exit 1; }
       - name: Install fastlane
-        if: inputs.udid != ''
+        if: steps.mode.outputs.signed == 'yes'
         run: bundle install
       - name: Build and sign for the test Mac
-        if: inputs.udid != ''
-        run: bundle exec fastlane mac_bench udid:"${{ inputs.udid }}"
+        if: steps.mode.outputs.signed == 'yes'
+        run: bundle exec fastlane mac_bench udid:"$(cat .github/bench/udid)"
         env:
           TEAMID: ${{ secrets.TEAMID }}
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -44,13 +50,23 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
-      - name: Keep the Mac copy
-        if: inputs.udid != ''
-        uses: actions/upload-artifact@v6
-        with:
-          name: Lumen-mac
-          retention-days: 5
-          path: Lumen-mac.zip
+      - name: Lock it to the test Mac and post it to the bench-mac branch
+        if: steps.mode.outputs.signed == 'yes'
+        run: |
+          set -e
+          openssl rand -out pass.bin 32
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in Lumen-mac.zip -out out.enc -pass file:pass.bin
+          openssl pkeyutl -encrypt -pubin -inkey .github/bench/mac.pub -pkeyopt rsa_padding_mode:oaep -in pass.bin -out out.key
+          rm -f pass.bin
+          mkdir -p dist && mv out.enc dist/Lumen-mac.zip.enc && mv out.key dist/Lumen-mac.key.enc
+          echo "${GITHUB_SHA}" > dist/commit.txt
+          cd dist
+          git init -q -b bench-mac
+          git config user.name "Lumen build"
+          git config user.email "actions@github.com"
+          git add -A && git commit -qm "Mac copy for ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" bench-mac
+          echo "::notice::Mac copy posted to bench-mac for ${GITHUB_SHA::7}"
       - name: Keep the build log
         if: failure()
         uses: actions/upload-artifact@v6
