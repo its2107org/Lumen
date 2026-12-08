@@ -500,11 +500,16 @@ enum RealCheck {
         // The app's own quiet search may be running; wait for it, then search properly and add
         // every light found (a fresh test copy of the app has none added yet).
         let opened = Date()
+        let freshInstall = model.bulbs.isEmpty
         while model.isSearching { try? await Task.sleep(for: .milliseconds(200)) }
         // The screen must catch up with the lights by itself (the every-2-seconds status check).
-        for _ in 0..<100 where !model.isHome { try? await Task.sleep(for: .milliseconds(100)) }
-        lines.append(model.isHome ? "Status check running: first answer \(Int(Date().timeIntervalSince(opened) * 1000)) ms after opening"
-                                  : "FAIL status check: no answer from any light 10 s after opening")
+        for _ in 0..<100 where !model.isHome && !freshInstall { try? await Task.sleep(for: .milliseconds(100)) }
+        if freshInstall {
+            lines.append("Fresh install: no lights saved yet, so the status check starts once the first search adds them")
+        } else {
+            lines.append(model.isHome ? "Status check running: first answer \(Int(Date().timeIntervalSince(opened) * 1000)) ms after opening"
+                                      : "FAIL status check: no answer from any light 10 s after opening")
+        }
         let stale = model.bulbs.filter { bulb in !LightLink.isGovee(bulb.id) && bulb.reachable && bulb.state.on }.map { "\($0.name) \($0.state.summary) \($0.state.brightness)%" }
         lines.append("On screen before any test: " + (stale.isEmpty ? "no lit lights" : stale.joined(separator: ", ")))
         await model.findLights()
