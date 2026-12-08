@@ -136,9 +136,8 @@ enum GoveeLink {
         if WizLink.offline { return }
         _ = Sequencer.next(for: key)
         let commands = self.commands(for: params)
-        sendQueue.async {
-            for command in commands { send(command, to: address, port: commandPort) }
-        }
+        // Straight away, so a drag's messages can't overtake the final value.
+        for command in commands { send(command, to: address, port: commandPort) }
     }
 
     /// WiZ-style settings to Govee messages.

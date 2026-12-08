@@ -89,7 +89,10 @@ enum WizLink {
         let payload = WizKey.current.flatMap { WizKey.signedMessage(method: "setPilot", params: params, key: $0) } ?? message("setPilot", params)
         guard let payload else { return }
         _ = Sequencer.next(for: key)
-        commandQueue.async { Courier.shared.send(payload, to: address) }
+        // Sent straight away, on the caller's thread (it takes microseconds), so a slider's messages can
+        // never overtake the final value sent when the finger lifts. Sending from a background queue let the
+        // last drag message land after the final one, leaving the light where the drag passed, not where it stopped.
+        Courier.shared.send(payload, to: address)
     }
 
     static func getPilot(_ address: String) async -> [String: Any]? {
