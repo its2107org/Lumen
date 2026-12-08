@@ -37,6 +37,8 @@ final class HomeHub: NSObject {
         var maker = ""
 
         var kelvin: Int { 1_000_000 / max(1, mireds ?? 370) }
+        var isWiZ: Bool { let name = maker.lowercased(); return name.contains("wiz") || name.contains("signify") }
+        var isGovee: Bool { maker.lowercased().contains("govee") }
         /// True when the light is showing a colour rather than white.
         var showsColour: Bool { colour && saturation > 20 }
     }
@@ -51,9 +53,12 @@ final class HomeHub: NSObject {
         if Demo.isDemo { return lights.filter { $0.id == "7" } }
         let known = Set(LightsModel.shared.bulbs.map { $0.name.lowercased().trimmingCharacters(in: .whitespaces) })
         let linked = Set(links.values)
+        let hasGovee = LightsModel.shared.bulbs.contains { LightLink.isGovee($0.id) }
         return lights.filter { light in
             guard !light.isPlug, !linked.contains(light.id) else { return false }
             if let choice = shownChoices[light.id] { return choice }
+            // WiZ lights are already on Lumen's screen over Wi-Fi (so is a Govee light once found).
+            if light.isWiZ || (hasGovee && light.isGovee) { return false }
             return !known.contains(light.name.lowercased().trimmingCharacters(in: .whitespaces))
         }
     }
@@ -191,6 +196,18 @@ final class HomeHub: NSObject {
                 if let next = self.waiting.removeValue(forKey: key) { self.write(id, type, next) }
             }
         }
+    }
+
+    /// Reads one light's power and brightness from Apple Home now (not a remembered value).
+    func readNow(_ id: String) async -> Light? {
+        guard let service = services[id] else { return light(id) }
+        for characteristic in service.characteristics where Self.watched.contains(characteristic.characteristicType) {
+            let ok: Bool = await withCheckedContinuation { continuation in
+                characteristic.readValue { error in continuation.resume(returning: error == nil) }
+            }
+            if ok { apply(characteristic, to: id) }
+        }
+        return light(id)
     }
 
     /// Reads plugs' and lights' current state from Apple Home.

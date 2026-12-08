@@ -57,6 +57,7 @@ final class LightsModel {
                 let model = LightsModel.shared
                 let changed = model.onHomeNetwork != local
                 model.onHomeNetwork = local
+                if changed || path.status != .satisfied { model.answeredOnThisNetwork = false; model.allMissedInARow = 0 }
                 model.updateNetworkProblem()
                 if changed && local && model.pollTask != nil {
                     // Give the phone a moment to get its address, then look again.
@@ -85,8 +86,23 @@ final class LightsModel {
 
     /// Away from home (off Wi-Fi, or not one light answered the last check), changes go through Apple Home
     /// for lights that are also in Apple Home. At home nothing changes: Lumen talks to the lights directly.
-    var isAway: Bool { networkProblem == .offWiFi || lastCheckMissedAll }
-    @ObservationIgnored private var lastCheckMissedAll = false
+    ///
+    /// At home Lumen always talks to the lights directly and never falls back to Apple Home, however slow a
+    /// light is. "Away" means: off Wi-Fi, or on a Wi-Fi where not one light has answered since joining it
+    /// (for example the office), after several checks.
+    var isAway: Bool {
+        if networkProblem == .offWiFi { return true }
+        return !answeredOnThisNetwork && allMissedInARow >= 3
+    }
+    /// Definitely at home: a light has answered over this Wi-Fi.
+    var isHome: Bool { networkProblem == nil && answeredOnThisNetwork }
+    /// Status checks in a row (2 seconds apart) where not one light answered.
+    @ObservationIgnored private var allMissedInARow = 0
+    /// Once any light answers on the current Wi-Fi, this is home until the Wi-Fi changes.
+    @ObservationIgnored private var answeredOnThisNetwork = false
+    @ObservationIgnored private var lastOwnAddress: String?
+    /// True while nothing has been changed for a few seconds (for background jobs that mustn't get in the way).
+    var isIdle: Bool { Date() > quietUntil && sending.isEmpty }
 
     /// The same light in Apple Home, if it's there under the same name.
     private func twin(_ bulb: Bulb) -> HomeHub.Light? { HomeHub.shared.twin(for: bulb) }
@@ -173,7 +189,13 @@ final class LightsModel {
         let saved = HomeStore.load()
         if saved != home { home = saved }
         startPolling()
-        Task { try? await Task.sleep(for: .seconds(1)); await findGovee() }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            await findGovee()
+            // Match any lights still showing twice (it waits until nothing is being changed).
+            try? await Task.sleep(for: .seconds(4))
+            await HomeMatcher.run()
+        }
         if home.bulbs.isEmpty, !hasSearchedOnce {
             hasSearchedOnce = true
             if Router.shared.sheet == nil { Router.shared.sheet = .findLights }
@@ -433,7 +455,12 @@ final class LightsModel {
         guard Date() > quietUntil, counter == changeCounter else { return }
         var merged = home
         var visibleChange = false
-        lastCheckMissedAll = !refreshed.bulbs.isEmpty && refreshed.bulbs.allSatisfy { !$0.reachable }
+        let missedAll = !refreshed.bulbs.isEmpty && refreshed.bulbs.allSatisfy { !$0.reachable }
+        // A different Wi-Fi (the phone's own address changed) starts afresh.
+        let address = LocalNetwork.ownAddress()
+        if address != lastOwnAddress { lastOwnAddress = address; answeredOnThisNetwork = false; allMissedInARow = 0 }
+        allMissedInARow = missedAll ? allMissedInARow + 1 : 0
+        if !missedAll { answeredOnThisNetwork = true }
         updateNetworkProblem()
         for bulb in refreshed.bulbs {
             guard let index = merged.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }

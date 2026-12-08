@@ -15,12 +15,16 @@ enum HomeMatcher {
     static func run(force: Bool = false) async -> Int {
         let hub = HomeHub.shared
         let model = LightsModel.shared
-        guard !isRunning, !Demo.isDemo, hub.status == .ready, model.networkProblem == nil, !model.isAway else { return 0 }
+        guard !isRunning, !Demo.isDemo, hub.status == .ready else { return 0 }
         isRunning = true
         defer { isRunning = false }
+        // Only at home: it compares what the lights say over Wi-Fi.
+        for _ in 0..<20 where !model.isHome { try? await Task.sleep(for: .milliseconds(500)) }
+        guard model.isHome else { return 0 }
 
-        var tried = Set(UserDefaults.standard.stringArray(forKey: triedKey) ?? [])
-        if force { tried = [] }
+        // Apple Home lights that didn't match, with how many times they've been tried (given up after 3).
+        var attempts = (UserDefaults.standard.dictionary(forKey: triedKey) as? [String: Int]) ?? [:]
+        if force { attempts = [:] }
         var matched = 0
 
         func unmatchedBulbs() -> [Bulb] {
@@ -29,9 +33,10 @@ enum HomeMatcher {
         func candidates() -> [HomeHub.Light] {
             let linked = Set(hub.links.values)
             let named = Set(model.bulbs.compactMap { hub.twin(named: $0.name)?.id })
+            // Only WiZ lights in Apple Home can be one of Lumen's WiZ lights (unknown makers are tried too).
             return hub.lights.filter {
                 !$0.isPlug && !linked.contains($0.id) && !named.contains($0.id)
-                    && !$0.maker.lowercased().contains("govee") && !tried.contains($0.id)
+                    && ($0.isWiZ || $0.maker.isEmpty) && attempts[$0.id, default: 0] < 3
             }
         }
         guard !unmatchedBulbs().isEmpty, !candidates().isEmpty else { return 0 }
@@ -47,39 +52,45 @@ enum HomeMatcher {
             }
         }
 
-        // 2. A small nudge, one Apple Home light at a time.
-        for light in candidates() {
+        // 2. A small nudge, one Apple Home light at a time, only while Ian isn't changing anything.
+        for candidate in candidates() {
             let bulbs = unmatchedBulbs()
             if bulbs.isEmpty { break }
+            for _ in 0..<20 where !model.isIdle { try? await Task.sleep(for: .milliseconds(500)) }
+            guard model.isIdle, model.isHome else { break }
+            // Apple Home's remembered values can be stale, so read the light now before touching it.
+            guard let light = await hub.readNow(candidate.id) else { continue }
+            // Two readings half a second apart: a light that changes by itself can't be judged.
+            let first = await readings(bulbs)
+            try? await Task.sleep(for: .milliseconds(500))
             let before = await readings(bulbs)
+            let steady = bulbs.map(\.id).filter { first[$0] != nil && first[$0] == before[$0] }
             let wasOn = light.isOn
             let level = light.brightness
             if wasOn && light.dimmable {
-                hub.setBrightness(light.id, level >= 50 ? level - 5 : level + 5)
+                hub.setBrightness(light.id, level >= 50 ? level - 6 : level + 6)
             } else {
                 hub.setPower(light.id, on: !wasOn)
             }
             var changed: [String] = []
-            for _ in 0..<4 {
-                try? await Task.sleep(for: .milliseconds(700))
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .milliseconds(500))
                 let after = await readings(bulbs)
-                changed = bulbs.map(\.id).filter { id in
-                    guard let old = before[id], let new = after[id] else { return false }
-                    return old != new
-                }
+                changed = steady.filter { id in after[id] != nil && after[id] != before[id] }
                 if !changed.isEmpty { break }
             }
-            // Put it back.
+            // Put it back exactly as it was.
             if wasOn && light.dimmable { hub.setBrightness(light.id, level) } else { hub.setPower(light.id, on: wasOn) }
             if changed.count == 1, let bulb = model.bulb(changed[0]) {
                 adopt(bulb, as: light)
+                attempts[light.id] = nil
                 matched += 1
             } else {
-                tried.insert(light.id)
+                attempts[light.id, default: 0] += 1
             }
-            try? await Task.sleep(for: .milliseconds(600))
+            try? await Task.sleep(for: .milliseconds(800))
         }
-        UserDefaults.standard.set(Array(tried), forKey: triedKey)
+        UserDefaults.standard.set(attempts, forKey: triedKey)
         return matched
     }
 

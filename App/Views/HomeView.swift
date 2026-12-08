@@ -24,12 +24,12 @@ struct HomeView: View {
     @State private var router = Router.shared
     @State private var hub = HomeHub.shared
 
-    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+    private let columns = [GridItem(.flexible(), spacing: 18), GridItem(.flexible(), spacing: 18)]
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 34) {
                     if model.hasUnseenFinds && !model.waiting.isEmpty {
                         foundBanner
                             .transition(.move(edge: .top).combined(with: .opacity))
@@ -64,7 +64,7 @@ struct HomeView: View {
                     if !homeLights.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Apple Home").font(.title3.weight(.semibold))
-                            LazyVGrid(columns: columns, spacing: 12) {
+                            LazyVGrid(columns: columns, spacing: 18) {
                                 ForEach(homeLights) { HomeLightTile(light: $0) }
                             }
                         }
@@ -72,7 +72,7 @@ struct HomeView: View {
                     if !hub.plugs.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Plugs").font(.title3.weight(.semibold))
-                            LazyVGrid(columns: columns, spacing: 12) {
+                            LazyVGrid(columns: columns, spacing: 18) {
                                 ForEach(hub.plugs) { PlugTile(plug: $0) }
                             }
                         }
@@ -83,7 +83,7 @@ struct HomeView: View {
                         setUpBanner
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 22)
                 .padding(.bottom, 40)
                 .animation(.smooth, value: model.newLightIDs)
             }
@@ -192,7 +192,7 @@ struct HomeView: View {
     private func roomSection(room: Room?, lights: [Bulb]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             RoomHeader(room: room, lights: lights)
-            LazyVGrid(columns: columns, spacing: 12) {
+            LazyVGrid(columns: columns, spacing: 18) {
                 ForEach(lights) { bulb in
                     LightTile(bulb: bulb)
                 }
@@ -373,16 +373,12 @@ struct HomeView: View {
 
 // MARK: - Pieces
 
-/// A room's name, how many lights are on, its power button, and a sideways slide to dim the whole room.
+/// A room's name, how many lights are on, and its power button. Tap the name for the room's controls.
 struct RoomHeader: View {
     let room: Room?
     let lights: [Bulb]
     @State private var model = LightsModel.shared
     @State private var router = Router.shared
-    @State private var dragStart: Int?
-    @State private var dragLevel = 0
-    @State private var width: CGFloat = 300
-    @State private var suppressTap = false
 
     private var ids: [String] { lights.map(\.id) }
     private var lit: [Bulb] { lights.filter { $0.state.on && $0.kind.hasBrightness } }
@@ -392,7 +388,7 @@ struct RoomHeader: View {
         let onCount = lights.filter { $0.state.on }.count
         HStack(spacing: 10) {
             Button {
-                guard !suppressTap, ScrollGuard.allowsTap else { return }
+                guard ScrollGuard.allowsTap else { return }
                 router.openRoom(room)
             } label: {
                 HStack(spacing: 8) {
@@ -403,7 +399,7 @@ struct RoomHeader: View {
                         Text(room?.name ?? "Other lights")
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(.primary)
-                        Text(dragStart != nil ? "\(dragLevel)%" : onCount == 0 ? "All off" : onCount == lights.count ? (lit.isEmpty ? "All on" : "All on · \(level)%") : "\(onCount) of \(lights.count) on")
+                        Text(onCount == 0 ? "All off" : onCount == lights.count ? (lit.isEmpty ? "All on" : "All on · \(level)%") : "\(onCount) of \(lights.count) on")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .contentTransition(.numericText())
@@ -416,34 +412,8 @@ struct RoomHeader: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            PowerButton(isOn: onCount > 0) { if !suppressTap && ScrollGuard.allowsTap { model.toggle(ids) } }
+            PowerButton(isOn: onCount > 0) { if ScrollGuard.allowsTap { model.toggle(ids) } }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 12)
-                .onChanged { drag in
-                    ScrollGuard.moved()
-                    guard lights.contains(where: \.kind.hasBrightness) else { return }
-                    if dragStart == nil {
-                        guard abs(drag.translation.width) > abs(drag.translation.height) * 1.5 else { return }
-                        dragStart = lit.isEmpty ? 10 : level
-                        suppressTap = true
-                    }
-                    guard let start = dragStart else { return }
-                    let next = min(100, max(10, start + Int(drag.translation.width / max(1, width) * 100)))
-                    if next != dragLevel {
-                        dragLevel = next
-                        model.preview(.brightness(next), to: ids)
-                    }
-                }
-                .onEnded { _ in
-                    guard dragStart != nil else { return }
-                    dragStart = nil
-                    model.commit(.brightness(dragLevel), to: ids)
-                    Task { try? await Task.sleep(for: .milliseconds(350)); suppressTap = false }
-                }
-        )
-        .sensoryFeedback(.selection, trigger: dragStart == nil ? -1 : dragLevel / 10)
         .contextMenu {
             QuickLooks(ids: ids, kinds: Set(lights.map(\.kind)))
         }
@@ -548,52 +518,20 @@ struct LightTile: View {
     @State private var router = Router.shared
     @State private var renaming = false
     @State private var newName = ""
-    /// Sliding a finger sideways across a tile dims or brightens it, as in Control Centre.
-    @State private var dragStart: Int?
-    @State private var dragLevel = 0
-    @State private var tileWidth: CGFloat = 170
-    /// After a slide, lifting the finger shouldn't also count as a tap.
-    @State private var suppressTap = false
 
     private var isLit: Bool { bulb.state.on && bulb.reachable }
     /// Shown only if a light takes a while to confirm, so quick taps don't flicker.
     @State private var slowToConfirm = false
     private var isSending: Bool { model.sending.contains(bulb.id) }
 
-    private var dimDrag: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { drag in
-                ScrollGuard.moved()
-                guard bulb.kind.hasBrightness else { return }
-                if dragStart == nil {
-                    // Only sideways movement; up and down still scrolls the page.
-                    guard abs(drag.translation.width) > abs(drag.translation.height) * 1.5 else { return }
-                    dragStart = bulb.state.on ? bulb.state.brightness : 10
-                    suppressTap = true
-                }
-                guard let start = dragStart else { return }
-                let level = min(100, max(10, start + Int((drag.translation.width / max(1, tileWidth)) * 100)))
-                if level != dragLevel || !bulb.state.on {
-                    dragLevel = level
-                    model.preview(.brightness(level), to: [bulb.id])
-                }
-            }
-            .onEnded { _ in
-                guard dragStart != nil else { return }
-                dragStart = nil
-                model.commit(.brightness(dragLevel), to: [bulb.id])
-                Task { try? await Task.sleep(for: .milliseconds(350)); suppressTap = false }
-            }
-    }
-
     var body: some View {
         Button {
-            guard !suppressTap, ScrollGuard.allowsTap else { return }
+            guard ScrollGuard.allowsTap else { return }
             router.openLight(bulb)
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top) {
-                    Button { if !suppressTap && ScrollGuard.allowsTap { model.toggle([bulb.id]) } } label: {
+                    Button { if ScrollGuard.allowsTap { model.toggle([bulb.id]) } } label: {
                         ZStack {
                             Circle()
                                 .fill(isLit ? AnyShapeStyle(bulb.state.displayColor.gradient) : AnyShapeStyle(Color.secondary.opacity(0.18)))
@@ -644,7 +582,6 @@ struct LightTile: View {
                     .padding(.bottom, 7)
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tileWidth = $0 }
             .background {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(.regularMaterial)
@@ -659,14 +596,12 @@ struct LightTile: View {
             .opacity(bulb.reachable ? 1 : 0.6)
         }
         .buttonStyle(PressableStyle())
-        .simultaneousGesture(dimDrag)
         .task(id: isSending) {
             guard isSending else { slowToConfirm = false; return }
             try? await Task.sleep(for: .milliseconds(700))
             if !Task.isCancelled && isSending { slowToConfirm = true }
         }
-        .sensoryFeedback(.selection, trigger: dragStart == nil ? -1 : dragLevel / 10)
-        .animation(dragStart == nil ? .smooth(duration: 0.25) : nil, value: bulb.state)
+        .animation(.smooth(duration: 0.25), value: bulb.state)
         .contextMenu {
             Button { model.toggle([bulb.id]) } label: {
                 Label(bulb.state.on ? "Turn off" : "Turn on", systemImage: "power")

@@ -247,7 +247,8 @@ private struct SpeedSection: View {
 private struct AppleHomeLightsSection: View {
     @State private var hub = HomeHub.shared
 
-    private var lights: [HomeHub.Light] { hub.lights.filter { !$0.isPlug } }
+    /// WiZ lights are shown over Wi-Fi already, so they're not offered here.
+    private var lights: [HomeHub.Light] { hub.lights.filter { !$0.isPlug && !$0.isWiZ } }
 
     var body: some View {
         if !lights.isEmpty {
