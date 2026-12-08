@@ -15,6 +15,7 @@ struct LumenApp: App {
         WindowGroup {
             RootView()
                 .onOpenURL { Router.shared.handle($0) }
+                .task { LightsModel.shared.ensurePolling() }
                 .task { await Demo.runIfRequested() }
         }
         .onChange(of: scenePhase) { _, phase in

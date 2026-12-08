@@ -275,6 +275,8 @@ final class LightCheck {
     /// Describes the whole app as Ian sees it, for the report.
     static func takeSnapshot() async -> [String] {
         let model = LightsModel.shared
+        // The check talks to the lights directly, so bring the screen up to date first.
+        await model.refreshNow()
         let hub = HomeHub.shared
         var lines: [String] = []
         lines.append("== Network")

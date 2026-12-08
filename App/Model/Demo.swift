@@ -480,7 +480,14 @@ enum RealCheck {
         var lines: [String] = []
         // The app's own quiet search may be running; wait for it, then search properly and add
         // every light found (a fresh test copy of the app has none added yet).
+        let opened = Date()
         while model.isSearching { try? await Task.sleep(for: .milliseconds(200)) }
+        // The screen must catch up with the lights by itself (the every-2-seconds status check).
+        for _ in 0..<100 where !model.isHome { try? await Task.sleep(for: .milliseconds(100)) }
+        lines.append(model.isHome ? "Status check running: first answer \(Int(Date().timeIntervalSince(opened) * 1000)) ms after opening"
+                                  : "FAIL status check: no answer from any light 10 s after opening")
+        let stale = model.bulbs.filter { bulb in !LightLink.isGovee(bulb.id) && bulb.reachable && bulb.state.on }.map { "\($0.name) \($0.state.summary) \($0.state.brightness)%" }
+        lines.append("On screen before any test: " + (stale.isEmpty ? "no lit lights" : stale.joined(separator: ", ")))
         await model.findLights()
         await model.findGovee(force: true)
         lines.append("Found \(model.bulbs.count) lights: " + model.bulbs.map { "\($0.name) \($0.address)" }.joined(separator: ", "))
@@ -499,6 +506,10 @@ enum RealCheck {
             var before: [String: Any]?
             for _ in 0..<5 where before == nil { before = await LightLink.getPilot(id: bulb.id, address: bulb.address) }
             let original = before.map { LightState(pilot: $0, fallback: bulb.state) } ?? bulb.state
+            if let screen = model.bulb(bulb.id)?.state {
+                let same = screen.brightness == original.brightness && screen.summary == original.summary
+                lines.append("\(same ? "OK  " : "FAIL") \(bulb.name) on screen: \(screen.summary) \(screen.brightness)% · light: \(original.summary) \(original.brightness)%")
+            }
             let start = original.brightness
             let target = max(10, start - 3)
             for level in [start - 1, start - 2, target + 1] where level >= 10 { model.preview(.brightness(level), to: [bulb.id]) ; try? await Task.sleep(for: .milliseconds(40)) }

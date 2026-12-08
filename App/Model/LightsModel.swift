@@ -443,6 +443,13 @@ final class LightsModel {
         HomeStore.save(home)
     }
 
+    /// Makes sure the every-2-seconds status check is running (the app can open already active, in which
+    /// case "became active" never fires).
+    func ensurePolling() {
+        guard !Demo.isDemo, pollTask == nil else { return }
+        startPolling()
+    }
+
     private func startPolling() {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
