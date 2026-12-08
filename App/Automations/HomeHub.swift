@@ -380,6 +380,9 @@ final class HomeHub: NSObject {
     func addLight() async {
         if manager == nil && !Demo.isDemo { start() }
         lastError = nil
+        #if targetEnvironment(macCatalyst)
+        lastError = "Add new lights from your iPhone."
+        #else
         do {
             let request = HMAccessorySetupRequest()
             request.homeUniqueIdentifier = home?.uniqueIdentifier
@@ -392,6 +395,7 @@ final class HomeHub: NSObject {
                 lastError = "The light wasn't added. \(error.localizedDescription)"
             }
         }
+        #endif
     }
 
     // MARK: Saving automations
