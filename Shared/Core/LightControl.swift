@@ -245,7 +245,7 @@ enum LightControl {
                 // The state was already recorded as the new one when the light said yes.
                 let wanted = bulb.state
                 group.addTask {
-                    guard let pilot = await WizLink.getPilot(bulb.address) else { return nil }
+                    guard let pilot = await LightLink.getPilot(id: bulb.id, address: bulb.address) else { return nil }
                     // A different light at this address: don't judge (the next check will find ours).
                     if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id { return nil }
                     let now = LightState(pilot: pilot, fallback: wanted)
@@ -302,7 +302,7 @@ enum LightControl {
                     if position > 0 { try? await Task.sleep(for: .milliseconds(20 * min(position, 12))) }
                     // A light already known not to be answering gets a short try, so it can't hold others up.
                     let schedule = !bulb.reachable ? WizLink.briefSchedule : (patient ? WizLink.patientSchedule : WizLink.quickSchedule)
-                    switch await WizLink.send("setPilot", params: params, to: bulb.address, schedule: schedule, key: bulb.id, ticket: ticket) {
+                    switch await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket) {
                     case .succeeded: return (bulb.id, newState, .done)
                     case .rejected(let code, let message):
                         return (bulb.id, newState, .refused(.rejected(code: code, message: message, signed: signed)))
@@ -373,6 +373,7 @@ enum LightControl {
         let results = await withTaskGroup(of: (String, [String: Any]?).self) { group in
             for bulb in home.bulbs {
                 group.addTask {
+                    if LightLink.isGovee(bulb.id) { return (bulb.id, await GoveeLink.getPilot(bulb.address)) }
                     let reply = await WizLink.request("getPilot", to: bulb.address)
                     guard let pilot = reply?["result"] as? [String: Any] else { return (bulb.id, nil) }
                     // The light is identified by its hardware address. If a different light now has

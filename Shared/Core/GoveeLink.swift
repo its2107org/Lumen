@@ -1,0 +1,223 @@
+import Darwin
+import Foundation
+
+/// Talks to Govee lights directly over the home Wi-Fi, once "LAN Control" is switched on for the light
+/// in the Govee Home app. Govee lights listen on port 4003 for changes, answer status questions on the
+/// phone's port 4002, and say who they are when asked on port 4001.
+///
+/// Govee lights don't answer changes, so Lumen asks for the light's status afterwards to know it worked.
+enum GoveeLink {
+    static let scanPort: UInt16 = 4001
+    static let replyPort: UInt16 = 4002
+    static let commandPort: UInt16 = 4003
+    static let idPrefix = "govee-"
+
+    /// One socket on the port Govee lights answer to. A reader thread files every answer as it arrives,
+    /// so a slow status check never holds up a change.
+    private static let condition = NSCondition()
+    nonisolated(unsafe) private static var socket: UDPSocket?
+    /// Latest status per light address, with when it arrived.
+    nonisolated(unsafe) private static var statuses: [String: (Date, [String: Any])] = [:]
+    nonisolated(unsafe) private static var scanned: [String: Found] = [:]
+    private static let sendQueue = DispatchQueue(label: "lumen.govee.send", qos: .userInteractive)
+
+    /// Opens the socket and starts the reader the first time. Must be called with `condition` locked.
+    private static func openSocket() -> UDPSocket? {
+        if let socket { return socket }
+        guard let opened = UDPSocket(bindingTo: replyPort) else { return nil }
+        socket = opened
+        let reader = Thread {
+            while true {
+                guard let (data, from) = opened.receive(timeout: 5) else { continue }
+                guard let reply = decode(data) else { continue }
+                condition.lock()
+                switch reply.cmd {
+                case "devStatus": statuses[from] = (Date(), pilot(fromStatus: reply.data))
+                case "scan":
+                    if let device = reply.data["device"] as? String {
+                        let address = (reply.data["ip"] as? String) ?? from
+                        scanned[device] = Found(address: address, device: device, sku: reply.data["sku"] as? String ?? "")
+                    }
+                default: break
+                }
+                condition.broadcast()
+                condition.unlock()
+                LinkHealth.heard()
+            }
+        }
+        reader.qualityOfService = .userInteractive
+        reader.start()
+        return opened
+    }
+
+    private static func send(_ data: Data, to address: String, port: UInt16) {
+        condition.lock()
+        let socket = openSocket()
+        condition.unlock()
+        socket?.send(data, to: address, port: port)
+    }
+
+    struct Found: Hashable {
+        let address: String
+        /// Govee's own device id, e.g. "1F:80:C5:32:32:36:72:4E".
+        let device: String
+        let sku: String
+        var id: String { GoveeLink.idPrefix + device.replacingOccurrences(of: ":", with: "").lowercased() }
+    }
+
+    // MARK: Finding
+
+    /// Asks every address on the home network whether it's a Govee light (a few at a time, like the WiZ search).
+    static func scan(knownAddresses: [String] = [], duration: TimeInterval = 3) async -> [Found] {
+        if WizLink.offline { return [] }
+        var targets = knownAddresses.filter { LocalNetwork.parse($0) != nil }
+        var seen = Set(targets)
+        for address in LocalNetwork.neighbourAddresses() where seen.insert(address).inserted { targets.append(address) }
+        guard !targets.isEmpty, let ask = message("scan", ["account_topic": "reserve"]) else { return [] }
+        return await withCheckedContinuation { continuation in
+            sendQueue.async {
+                condition.lock(); scanned = [:]; condition.unlock()
+                let started = Date()
+                for round in 0..<2 {
+                    for (index, target) in targets.enumerated() {
+                        if Date().timeIntervalSince(started) > duration { break }
+                        send(ask, to: target, port: scanPort)
+                        // A few at a time, so the phone can look each address up on the Wi-Fi.
+                        if index % 4 == 3 { Thread.sleep(forTimeInterval: 0.02) }
+                    }
+                    Thread.sleep(forTimeInterval: round == 0 ? 0.6 : 0.3)
+                    if Date().timeIntervalSince(started) > duration { break }
+                }
+                let remaining = started.addingTimeInterval(duration).timeIntervalSinceNow
+                if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
+                condition.lock(); let found = Array(scanned.values); condition.unlock()
+                continuation.resume(returning: found)
+            }
+        }
+    }
+
+    // MARK: Status and changes
+
+    /// The light's state, in the same shape a WiZ light reports, so the rest of Lumen reads it the same way.
+    static func getPilot(_ address: String, schedule: [TimeInterval] = WizLink.readSchedule) async -> [String: Any]? {
+        if WizLink.offline { return nil }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async { continuation.resume(returning: status(address, schedule: schedule)) }
+        }
+    }
+
+    /// Makes a change described the WiZ way (state, dimming, temp, r/g/b), then checks the light took it.
+    static func setPilot(_ params: [String: Any], on address: String, key: String,
+                         schedule: [TimeInterval], ticket: Int? = nil) async -> WizLink.Outcome {
+        if WizLink.offline { return .timedOut }
+        let ticket = ticket ?? Sequencer.next(for: key)
+        let commands = self.commands(for: params)
+        let wantOn = params["state"] as? Bool
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInteractive).async {
+                for wait in schedule {
+                    guard Sequencer.isCurrent(ticket, for: key) else { continuation.resume(returning: .superseded); return }
+                    for command in commands { send(command, to: address, port: commandPort) }
+                    Thread.sleep(forTimeInterval: 0.06)
+                    if let pilot = status(address, schedule: [max(0.15, wait)]) {
+                        if wantOn == nil || pilot["state"] as? Bool == wantOn {
+                            continuation.resume(returning: .succeeded(["result": pilot]))
+                            return
+                        }
+                    }
+                }
+                continuation.resume(returning: .timedOut)
+            }
+        }
+    }
+
+    /// Sends a change without waiting (while a slider is dragged).
+    static func fire(_ params: [String: Any], to address: String, key: String) {
+        if WizLink.offline { return }
+        _ = Sequencer.next(for: key)
+        let commands = self.commands(for: params)
+        sendQueue.async {
+            for command in commands { send(command, to: address, port: commandPort) }
+        }
+    }
+
+    /// WiZ-style settings to Govee messages.
+    static func commands(for params: [String: Any]) -> [Data] {
+        var list: [Data?] = []
+        if params["state"] as? Bool == false { return [message("turn", ["value": 0])].compactMap { $0 } }
+        if params["state"] as? Bool == true { list.append(message("turn", ["value": 1])) }
+        if let level = params["dimming"] as? Int { list.append(message("brightness", ["value": min(100, max(1, level))])) }
+        if let kelvin = params["temp"] as? Int {
+            list.append(message("colorwc", ["color": ["r": 0, "g": 0, "b": 0], "colorTemInKelvin": min(9000, max(2000, kelvin))]))
+        } else if let red = params["r"] as? Int, let green = params["g"] as? Int, let blue = params["b"] as? Int {
+            let top = Double(max(red, green, blue, 1))
+            let scale = { (value: Int) in Int((Double(value) * 255 / top).rounded()) }
+            list.append(message("colorwc", ["color": ["r": scale(red), "g": scale(green), "b": scale(blue)], "colorTemInKelvin": 0]))
+        }
+        return list.compactMap { $0 }
+    }
+
+    /// Turns a Govee status into WiZ-style settings.
+    static func pilot(fromStatus data: [String: Any]) -> [String: Any] {
+        func int(_ value: Any?) -> Int? { (value as? Int) ?? (value as? Double).map { Int($0) } }
+        var pilot: [String: Any] = ["state": int(data["onOff"]) == 1]
+        pilot["dimming"] = min(100, max(10, int(data["brightness"]) ?? 100))
+        if let kelvin = int(data["colorTemInKelvin"]), kelvin > 0 {
+            pilot["temp"] = kelvin
+        } else if let color = data["color"] as? [String: Any] {
+            let red = int(color["r"]) ?? 0, green = int(color["g"]) ?? 0, blue = int(color["b"]) ?? 0
+            let top = Double(max(red, green, blue, 1))
+            // Full-strength channels: Govee's brightness alone says how bright it is.
+            pilot["r"] = Int((Double(red) * 255 / top).rounded())
+            pilot["g"] = Int((Double(green) * 255 / top).rounded())
+            pilot["b"] = Int((Double(blue) * 255 / top).rounded())
+        }
+        return pilot
+    }
+
+    /// Asks for the light's status, resending on the schedule, and waits for a fresh answer.
+    private static func status(_ address: String, schedule: [TimeInterval]) -> [String: Any]? {
+        guard let ask = message("devStatus", [:]) else { return nil }
+        let asked = Date()
+        for wait in schedule {
+            send(ask, to: address, port: commandPort)
+            let deadline = Date().addingTimeInterval(wait)
+            condition.lock()
+            while true {
+                if let (time, pilot) = statuses[address], time >= asked { condition.unlock(); return pilot }
+                if !condition.wait(until: deadline) { break }
+            }
+            condition.unlock()
+        }
+        return nil
+    }
+
+    static func message(_ cmd: String, _ data: [String: Any]) -> Data? {
+        try? JSONSerialization.data(withJSONObject: ["msg": ["cmd": cmd, "data": data]])
+    }
+
+    static func decode(_ data: Data) -> (cmd: String, data: [String: Any])? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let msg = object["msg"] as? [String: Any], let cmd = msg["cmd"] as? String else { return nil }
+        return (cmd, msg["data"] as? [String: Any] ?? [:])
+    }
+}
+
+/// Routes each light to the right kind of link, WiZ or Govee.
+enum LightLink {
+    static func isGovee(_ id: String) -> Bool { id.hasPrefix(GoveeLink.idPrefix) }
+
+    static func getPilot(id: String, address: String) async -> [String: Any]? {
+        isGovee(id) ? await GoveeLink.getPilot(address) : await WizLink.getPilot(address)
+    }
+
+    static func setPilot(_ params: [String: Any], id: String, address: String, schedule: [TimeInterval],
+                         ticket: Int? = nil) async -> WizLink.Outcome {
+        if isGovee(id) { return await GoveeLink.setPilot(params, on: address, key: id, schedule: schedule, ticket: ticket) }
+        return await WizLink.send("setPilot", params: params, to: address, schedule: schedule, key: id, ticket: ticket)
+    }
+
+    static func fire(_ params: [String: Any], id: String, address: String) {
+        if isGovee(id) { GoveeLink.fire(params, to: address, key: id) } else { WizLink.fire(params, to: address, key: id) }
+    }
+}

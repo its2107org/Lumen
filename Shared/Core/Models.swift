@@ -11,6 +11,8 @@ enum LightKind: String, Codable, Hashable {
     case dimmable
     /// A smart plug: on and off only.
     case plug
+    /// Colour and white without WiZ's scenes (a Govee light).
+    case lamp
 
     /// WiZ module names look like `ESP01_SHRGB1C_31`. The middle part says what the light can do.
     init(moduleName: String) {
@@ -27,14 +29,14 @@ enum LightKind: String, Codable, Hashable {
         }
     }
 
-    var hasColour: Bool { self == .colour }
-    var hasWhiteTuning: Bool { self == .colour || self == .tunableWhite }
+    var hasColour: Bool { self == .colour || self == .lamp }
+    var hasWhiteTuning: Bool { self == .colour || self == .tunableWhite || self == .lamp }
     var hasBrightness: Bool { self != .plug }
-    var hasScenes: Bool { self != .plug }
+    var hasScenes: Bool { self != .plug && self != .lamp }
 
     var label: String {
         switch self {
-        case .colour: "Colour and white"
+        case .colour, .lamp: "Colour and white"
         case .tunableWhite: "Warm to cool white"
         case .dimmable: "Dimmable white"
         case .plug: "Smart plug"
@@ -248,6 +250,7 @@ struct Bulb: Codable, Identifiable, Hashable {
         switch kind {
         case .plug: "powerplug.fill"
         case .dimmable: "lightbulb.led.fill"
+        case .lamp: "lamp.table.fill"
         default: "lightbulb.fill"
         }
     }

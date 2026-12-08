@@ -209,6 +209,7 @@ enum SelfTest {
         if misses > 0 { problems.append("\(misses) of 32 switches didn't reach an unreliable light") }
 
         await newFirmwareChecks(&report, &problems, flakyHome: flakyHome)
+        await goveeChecks(&report, &problems)
 
         // A light that changed address is found again.
         guard searchWorked else {
@@ -225,6 +226,30 @@ enum SelfTest {
 
     /// Signing, honest results, the newest tap winning, lost answers and wrong-light protection.
     @MainActor
+    /// A pretend Govee light: found, switched, dimmed, coloured and read back like a WiZ light.
+    private static func goveeChecks(_ report: inout [String: Any], _ problems: inout [String]) async {
+        let found = await GoveeLink.scan(knownAddresses: ["127.0.0.8"], duration: 2).filter { $0.address == "127.0.0.8" }
+        report["goveeFound"] = found.count
+        guard let lamp = found.first else { problems.append("Govee light not found"); return }
+        var home = HomeSetup()
+        home.bulbs = [Bulb(id: lamp.id, name: "Lamp", address: lamp.address, kind: .lamp, model: lamp.sku, minKelvin: 2200,
+                           maxKelvin: 6500, roomID: nil, state: .default, reachable: true, signal: nil)]
+        home = await LightControl.apply(.power(true), to: [lamp.id], in: home)
+        if await GoveeLink.getPilot(lamp.address)?["state"] as? Bool != true { problems.append("Govee light didn't switch on") }
+        home = await LightControl.apply(.brightness(40), to: [lamp.id], in: home)
+        if await GoveeLink.getPilot(lamp.address)?["dimming"] as? Int != 40 { problems.append("Govee brightness wrong") }
+        home = await LightControl.apply(.mode(.colour(red: 255, green: 0, blue: 0)), to: [lamp.id], in: home)
+        let red = await GoveeLink.getPilot(lamp.address)
+        if red?["r"] as? Int != 255 || red?["g"] as? Int != 0 { problems.append("Govee colour wrong") }
+        home = await LightControl.apply(.mode(.white(kelvin: 4000)), to: [lamp.id], in: home)
+        if await GoveeLink.getPilot(lamp.address)?["temp"] as? Int != 4000 { problems.append("Govee white wrong") }
+        home = await LightControl.refresh(home, allowSearch: false)
+        if home.bulbs.first?.reachable != true { problems.append("Govee light not read back") }
+        home = await LightControl.apply(.power(false), to: [lamp.id], in: home)
+        if await GoveeLink.getPilot(lamp.address)?["state"] as? Bool != false { problems.append("Govee light didn't switch off") }
+        report["goveeChecks"] = problems.contains { $0.hasPrefix("Govee") } ? "failed" : "passed"
+    }
+
     private static func newFirmwareChecks(_ report: inout [String: Any], _ problems: inout [String], flakyHome: HomeSetup) async {
         let keyHex = "00112233445566778899aabbccddeeff"
         let key = WizKey.decodeHex(keyHex)!

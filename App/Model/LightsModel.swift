@@ -173,6 +173,7 @@ final class LightsModel {
         let saved = HomeStore.load()
         if saved != home { home = saved }
         startPolling()
+        Task { try? await Task.sleep(for: .seconds(1)); await findGovee() }
         if home.bulbs.isEmpty, !hasSearchedOnce {
             hasSearchedOnce = true
             if Router.shared.sheet == nil { Router.shared.sheet = .findLights }
@@ -186,6 +187,56 @@ final class LightsModel {
                 await search(quietly: true)
             }
         }
+    }
+
+    // MARK: Govee lights
+
+    @ObservationIgnored private var lastGoveeScan = Date.distantPast
+
+    /// Looks for Govee lights (with LAN Control on) and adds any new one, named and placed as in Apple Home.
+    /// Skipped when every Govee light is already answering, and at most once a minute unless forced.
+    func findGovee(force: Bool = false) async {
+        guard !Demo.isDemo, onHomeNetwork else { return }
+        let known = home.bulbs.filter { LightLink.isGovee($0.id) }
+        if !force {
+            guard Date().timeIntervalSince(lastGoveeScan) > 60 else { return }
+            if !known.isEmpty && known.allSatisfy(\.reachable) { nameGoveeFromHome(); return }
+        }
+        lastGoveeScan = Date()
+        let found = await GoveeLink.scan(knownAddresses: known.map(\.address))
+        var changed = false
+        for lamp in found {
+            if let index = home.bulbs.firstIndex(where: { $0.id == lamp.id }) {
+                if home.bulbs[index].address != lamp.address || !home.bulbs[index].reachable {
+                    home.bulbs[index].address = lamp.address
+                    home.bulbs[index].reachable = true
+                    changed = true
+                }
+                continue
+            }
+            let pilot = await GoveeLink.getPilot(lamp.address, schedule: WizLink.patientSchedule)
+            home.bulbs.append(Bulb(id: lamp.id, name: "Lamp", address: lamp.address, kind: .lamp, model: lamp.sku,
+                                   minKelvin: 2200, maxKelvin: 6500, roomID: nil,
+                                   state: pilot.map { LightState(pilot: $0) } ?? .default, reachable: pilot != nil, signal: nil))
+            newLightIDs.append(lamp.id)
+            changed = true
+        }
+        if nameGoveeFromHome() { changed = true }
+        if changed { HomeStore.saveInBackground(home) }
+    }
+
+    /// A Govee light still called "Lamp" takes its name and room from Apple Home, so it shows once and
+    /// works away from home through Apple Home.
+    @discardableResult
+    private func nameGoveeFromHome() -> Bool {
+        guard let twin = HomeHub.shared.lights.first(where: { !$0.isPlug && $0.maker.lowercased().contains("govee") }),
+              let index = home.bulbs.firstIndex(where: { LightLink.isGovee($0.id) && $0.name == "Lamp" }) else { return false }
+        home.bulbs[index].name = twin.name
+        if home.bulbs[index].roomID == nil {
+            home.bulbs[index].roomID = home.rooms.first { $0.name.lowercased() == twin.room.lowercased() }?.id
+        }
+        newLightIDs.removeAll { $0 == home.bulbs[index].id }
+        return true
     }
 
     /// Takes on how lights look after a widget, Control Centre button or shortcut changed them.
@@ -243,7 +294,7 @@ final class LightsModel {
     /// Sets how long the lights take to fade on and off (WiZ's default is half a second).
     /// Returns how many lights took the new setting.
     func setFade(milliseconds: Int) async -> (done: Int, total: Int) {
-        let lights = home.bulbs
+        let lights = home.bulbs.filter { !LightLink.isGovee($0.id) }
         let done = await withTaskGroup(of: Bool.self) { group in
             for bulb in lights {
                 group.addTask {
@@ -287,6 +338,7 @@ final class LightsModel {
         lastSearchMessage = nil
         if !quietly { found = [] }
         defer { isSearching = false; hasSearchedOnce = true }
+        Task { await findGovee(force: !quietly) }
         let known = home.bulbs.map(\.address) + (extraAddress.map { [$0] } ?? [])
         for await light in WizLink.search(extraAddresses: known, minimumDuration: quietly ? 6 : 24) {
             if let index = home.bulbs.firstIndex(where: { $0.id == light.mac }) {
@@ -419,6 +471,7 @@ final class LightsModel {
         isSearching = true
         if !quietly { lastSearchMessage = nil }
         defer { isSearching = false; hasSearchedOnce = true }
+        Task { await findGovee(force: !quietly) }
 
         var added: [String] = []
         var attempts = 0
@@ -574,7 +627,7 @@ final class LightsModel {
     }
 
     private func flushNow() {
-        for (id, (address, params)) in pending { WizLink.fire(params, to: address, key: id) }
+        for (id, (address, params)) in pending { LightLink.fire(params, id: id, address: address) }
         pending.removeAll()
     }
 
@@ -643,15 +696,16 @@ final class LightsModel {
         changeCounter += 1
         Task {
             let bright: [String: Any] = kind.hasWhiteTuning ? ["state": true, "dimming": 100, "temp": 6500] : ["state": true, "dimming": 100]
+            let govee = LightLink.isGovee(id)
             for _ in 0..<2 {
-                await WizLink.setPilot(bright, on: address, key: "flash-" + id)
-                try? await Task.sleep(for: .milliseconds(350))
-                await WizLink.setPilot(["state": false], on: address, key: "flash-" + id)
-                try? await Task.sleep(for: .milliseconds(350))
+                if govee { GoveeLink.fire(bright, to: address, key: "flash-" + id) } else { await WizLink.setPilot(bright, on: address, key: "flash-" + id) }
+                try? await Task.sleep(for: .milliseconds(govee ? 700 : 350))
+                if govee { GoveeLink.fire(["state": false], to: address, key: "flash-" + id) } else { await WizLink.setPilot(["state": false], on: address, key: "flash-" + id) }
+                try? await Task.sleep(for: .milliseconds(govee ? 700 : 350))
             }
             // Put it back as it was (or as you've set it since).
             let restore = self.bulb(id)?.state ?? original
-            await WizLink.setPilot(restore.pilotParams(for: kind), on: address, key: id, schedule: WizLink.patientSchedule)
+            _ = await LightLink.setPilot(restore.pilotParams(for: kind), id: id, address: address, schedule: WizLink.patientSchedule)
             self.flashing.remove(id)
         }
     }

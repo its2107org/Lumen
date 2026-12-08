@@ -38,6 +38,8 @@ done
 # A light on new firmware (only obeys signed changes) and one that loses half its answers.
 sudo ifconfig lo0 alias 127.0.0.6 up
 sudo ifconfig lo0 alias 127.0.0.7 up
+sudo ifconfig lo0 alias 127.0.0.8 up
+python3 scripts/fake_govee.py shots/fake_govee.log 127.0.0.8 &
 python3 scripts/fake_bulb.py shots/new_firmware.log 127.0.0.6 a8bb50eeee06 0 00112233445566778899aabbccddeeff 0 &
 EXTRA="$EXTRA $!"
 python3 scripts/fake_bulb.py shots/new_firmware.log 127.0.0.7 a8bb50eeee07 0.2 00112233445566778899aabbccddeeff 0.5 &

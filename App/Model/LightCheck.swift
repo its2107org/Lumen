@@ -99,7 +99,8 @@ final class LightCheck {
         let model = LightsModel.shared
         unknownFound = []
         knownButMissing = []
-        results = model.bulbs.map { LightResult(id: $0.id, name: $0.name, address: $0.address, signal: $0.signal) }
+        await model.findGovee(force: true)
+        results = model.bulbs.filter { !LightLink.isGovee($0.id) }.map { LightResult(id: $0.id, name: $0.name, address: $0.address, signal: $0.signal) }
 
         // First, a search, so lights that moved address are tested where they are now.
         var found: [WizLink.Found] = []
@@ -121,7 +122,7 @@ final class LightCheck {
         }
 
         // Then each light, a few at a time so the Wi-Fi isn't swamped.
-        let jobs: [(LightResult, LightKind)] = model.bulbs.compactMap { bulb in
+        let jobs: [(LightResult, LightKind)] = model.bulbs.filter { !LightLink.isGovee($0.id) }.compactMap { bulb in
             results.first(where: { $0.id == bulb.id }).map { ($0, bulb.kind) }
         }
         await withTaskGroup(of: LightResult.self) { group in
@@ -266,6 +267,9 @@ final class LightCheck {
                 lines.append("   \(step.label): \(step.outcome)\(step.milliseconds.map { " in \($0) ms" } ?? "")")
             }
         }
+        let govee = LightsModel.shared.bulbs.filter { LightLink.isGovee($0.id) }
+        lines.append("")
+        lines.append(govee.isEmpty ? "Govee lights over Wi-Fi: none found" : "Govee lights over Wi-Fi: " + govee.map { "\($0.name) \($0.model) at \($0.address) (\($0.reachable ? $0.state.summary : "not answering"))" }.joined(separator: ", "))
         let plugs = HomeHub.shared.plugs
         if !plugs.isEmpty {
             lines.append("")

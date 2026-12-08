@@ -21,7 +21,7 @@ struct WizScene: Identifiable, Hashable {
         case .colour: true
         case .tunableWhite: Self.tunableWhiteIDs.contains(id)
         case .dimmable: Self.dimmableIDs.contains(id)
-        case .plug: false
+        case .plug, .lamp: false
         }
     }
 

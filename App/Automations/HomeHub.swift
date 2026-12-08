@@ -33,6 +33,8 @@ final class HomeHub: NSObject {
         /// Warmth in Apple's "mireds" (one million divided by the kelvin), when the light has it.
         var mireds: Int?
         var miredRange = 153...454
+        /// Who made it, as Apple Home reports.
+        var maker = ""
 
         var kelvin: Int { 1_000_000 / max(1, mireds ?? 370) }
         /// True when the light is showing a colour rather than white.
@@ -259,7 +261,8 @@ final class HomeHub: NSObject {
                         let metadata = service.characteristics.first { $0.characteristicType == HMCharacteristicTypeColorTemperature }?.metadata
                         let low = metadata?.minimumValue?.intValue ?? 153, high = metadata?.maximumValue?.intValue ?? 454
                         return low < high ? low...high : 153...454
-                    }()
+                    }(),
+                    maker: accessory.manufacturer ?? ""
                 ))
                 // Hear about changes made elsewhere (Home app, Siri, a wall switch) straight away.
                 accessory.delegate = self
