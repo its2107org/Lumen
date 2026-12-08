@@ -74,6 +74,8 @@ final class LightCheck {
     /// Everything else in one place: what's on the main page and how it's controlled, Apple Home, the plug,
     /// the Govee light, automations and widgets.
     private(set) var snapshot: [String] = []
+    /// Lights found at a new address during the check.
+    private(set) var moved: [String] = []
 
     var needsPermission: Bool { results.contains { $0.verdict == .needsPermission } }
     var keyRejected: Bool { results.contains { $0.verdict == .keyRejected } }
@@ -118,7 +120,10 @@ final class LightCheck {
                 results[index].signsReplies = light.signsReplies
             }
         }
+        let oldAddresses = Dictionary(model.bulbs.map { ($0.id, $0.address) }, uniquingKeysWith: { a, _ in a })
         model.takeAddresses(from: found)
+        moved = model.bulbs.filter { oldAddresses[$0.id] != nil && oldAddresses[$0.id] != $0.address }
+            .map { "\($0.name) \(oldAddresses[$0.id] ?? "") → \($0.address)" }
         unknownFound = found.filter { light in !model.bulbs.contains { $0.id == light.mac } }
         let inventory = WizKey.inventory
         knownButMissing = inventory.filter { device in
@@ -278,9 +283,7 @@ final class LightCheck {
         lines.append("")
         lines.append("== Main page, top to bottom")
         lines.append("Moods: " + (model.moods.isEmpty ? "none" : model.moods.map(\.name).joined(separator: ", ")))
-        var tileNames: [String] = []
         func describe(_ bulb: Bulb) -> String {
-            tileNames.append(bulb.name.lowercased())
             let route = LightLink.isGovee(bulb.id) ? "Govee over Wi-Fi" : "WiZ over Wi-Fi"
             let twin = hub.twin(for: bulb)
             let linked = hub.links[bulb.id] != nil
@@ -294,7 +297,6 @@ final class LightCheck {
             lines.append("Room \(room.name):")
             for bulb in bulbs { lines.append(describe(bulb)) }
             for light in hub.homeOnlyLights where light.room.lowercased() == room.name.lowercased() {
-                tileNames.append(light.name.lowercased())
                 lines.append("  \(light.name) · from Apple Home · \(light.maker) · \(light.isOn ? "on \(light.brightness)%" : "off")")
             }
         }
@@ -307,7 +309,6 @@ final class LightCheck {
         if !more.isEmpty {
             lines.append("More lights (Apple Home only):")
             for light in more {
-                tileNames.append(light.name.lowercased())
                 lines.append("  \(light.name) · \(light.maker.isEmpty ? "maker unknown" : light.maker) · room \(light.room) · \(light.isOn ? "on \(light.brightness)%" : "off")")
             }
         }
@@ -325,8 +326,9 @@ final class LightCheck {
             lines.append("Govee \(bulb.name): \(status == nil ? "NO ANSWER" : "answered in \(Int(Date().timeIntervalSince(start) * 1000)) ms")")
         }
         if !model.bulbs.contains(where: { LightLink.isGovee($0.id) }) { lines.append("Govee: no Govee light found over Wi-Fi") }
-        let repeated = Dictionary(grouping: tileNames, by: { $0 }).filter { $0.value.count > 1 }.keys.sorted()
-        lines.append(repeated.isEmpty ? "Duplicates on main page: none" : "DUPLICATES on main page: " + repeated.joined(separator: ", "))
+        let repeated = MainPage.duplicates()
+        lines.append("Tiles on main page: \(MainPage.tiles().count)")
+        lines.append(repeated.isEmpty ? "Shown twice: none" : "SHOWN TWICE: " + repeated.joined(separator: "; "))
 
         lines.append("")
         lines.append("== Apple Home (\(hub.lights.count) lights and plugs)")
@@ -345,8 +347,32 @@ final class LightCheck {
         lines.append("== Automations (run by the home hub)")
         if hub.automations.isEmpty { lines.append("  none") }
         for automation in hub.automations {
-            lines.append("  \(automation.kind.title) · \(automation.time) \(automation.dayText) · \(automation.enabled ? "on" : "off") · \(hub.names(for: automation.lightIDs))")
+            let onHub = hub.registered(automation)
+            let problem = automation.enabled && onHub.enabled == 0 ? " · NOT ON THE HOME HUB" : ""
+            lines.append("  \(automation.kind.title) · \(automation.time) \(automation.dayText) · \(automation.enabled ? "on" : "off") · \(hub.names(for: automation.lightIDs)) · hub has \(onHub.enabled)/\(onHub.total)\(problem)")
         }
+
+        lines.append("")
+        lines.append("== Health")
+        lines.append("Local network permission: \(LinkHealth.looksBlocked ? "BLOCKED" : "ok") · Apple Home permission: \(hub.status == .notAllowed ? "NOT ALLOWED" : "ok")")
+        let saved = HomeStore.load()
+        let widgetsMatch = saved.bulbs.map(\.id) == model.bulbs.map(\.id) && saved.bulbs.map(\.name) == model.bulbs.map(\.name) && saved.rooms == model.rooms
+        lines.append("Widgets' saved copy: \(widgetsMatch ? "in step with the app" : "OUT OF STEP (\(saved.bulbs.count) lights saved, \(model.bulbs.count) in app)")")
+        let unreachable = model.bulbs.filter { !$0.reachable }
+        lines.append("Not responding: \(unreachable.isEmpty ? "none" : unreachable.map(\.name).joined(separator: ", "))")
+        let names = Dictionary(grouping: model.bulbs, by: { $0.name.lowercased() }).filter { $0.value.count > 1 }.keys
+        if !names.isEmpty { lines.append("Same name used twice: " + names.sorted().joined(separator: ", ")) }
+        let addresses = Dictionary(grouping: model.bulbs, by: \.address).filter { $0.value.count > 1 }.keys
+        if !addresses.isEmpty { lines.append("TWO LIGHTS AT ONE ADDRESS: " + addresses.sorted().joined(separator: ", ")) }
+        let known = Set(model.bulbs.map(\.id))
+        let staleMoods = model.moods.filter { $0.settings.keys.contains { !known.contains($0) } }.map(\.name)
+        if !staleMoods.isEmpty { lines.append("Moods with forgotten lights: " + staleMoods.joined(separator: ", ")) }
+        let emptyRooms = model.rooms.filter { model.bulbs(in: $0).isEmpty }.map(\.name)
+        if !emptyRooms.isEmpty { lines.append("Empty rooms (hidden): " + emptyRooms.joined(separator: ", ")) }
+        let staleLinks = hub.links.filter { !$0.value.isEmpty && hub.light($0.value) == nil }.count
+        if staleLinks > 0 { lines.append("Matches pointing at lights no longer in Apple Home: \(staleLinks)") }
+        lines.append("Low Power Mode: \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "ON" : "off") · Background refresh: \(UIApplication.shared.backgroundRefreshStatus == .available ? "allowed" : "OFF")")
+        if let error = hub.lastError { lines.append("Last Apple Home error: \(error)") }
 
         lines.append("")
         lines.append("== Widgets on this phone")
@@ -400,6 +426,7 @@ final class LightCheck {
         if !knownButMissing.isEmpty {
             lines.append("Known to WiZ, not reached: " + knownButMissing.map { "\($0.name ?? "Unnamed") …\($0.mac.suffix(4))" }.joined(separator: ", "))
         }
+        if !moved.isEmpty { lines.append("Moved to a new address: " + moved.joined(separator: ", ")) }
         if !snapshot.isEmpty {
             lines.append("")
             lines += snapshot

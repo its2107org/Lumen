@@ -15,7 +15,8 @@ enum HomeMatcher {
     static func run(force: Bool = false) async -> Int {
         let hub = HomeHub.shared
         let model = LightsModel.shared
-        guard !isRunning, !Demo.isDemo, hub.status == .ready else { return 0 }
+        guard !isRunning, !Demo.isDemo, !ProcessInfo.processInfo.arguments.contains("-LumenSelfTest"),
+              hub.status == .ready else { return 0 }
         isRunning = true
         defer { isRunning = false }
         // Only at home: it compares what the lights say over Wi-Fi.

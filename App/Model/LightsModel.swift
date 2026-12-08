@@ -89,8 +89,14 @@ final class LightsModel {
     /// light is. "Away" means: off Wi-Fi, or on a Wi-Fi where not one light has answered since joining it
     /// (for example the office), after several checks.
     var isAway: Bool {
-        if networkProblem == .offWiFi { return true }
-        return !answeredOnThisNetwork && allMissedInARow >= 3
+        Self.routesThroughHome(offWiFi: networkProblem == .offWiFi, answeredHere: answeredOnThisNetwork, missedInARow: allMissedInARow)
+    }
+
+    /// The rule, on its own so the self-test can check it: never through Apple Home once a light has
+    /// answered on this Wi-Fi, however many checks are missed afterwards.
+    nonisolated static func routesThroughHome(offWiFi: Bool, answeredHere: Bool, missedInARow: Int) -> Bool {
+        if offWiFi { return true }
+        return !answeredHere && missedInARow >= 3
     }
     /// Definitely at home: a light has answered over this Wi-Fi.
     var isHome: Bool { networkProblem == nil && answeredOnThisNetwork }

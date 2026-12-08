@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// Pretend homes for screenshots, and an automatic check against a pretend light (used by the build checks).
 enum Demo {
@@ -210,6 +211,7 @@ enum SelfTest {
 
         await newFirmwareChecks(&report, &problems, flakyHome: flakyHome)
         await goveeChecks(&report, &problems)
+        await iansSetupChecks(&report, &problems, realBulbID: bulb.id)
 
         // A light that changed address is found again.
         guard searchWorked else {
@@ -226,6 +228,80 @@ enum SelfTest {
 
     /// Signing, honest results, the newest tap winning, lost answers and wrong-light protection.
     @MainActor
+    /// Ian's real setup: eight WiZ bulbs that Lumen hasn't named yet, the same eight in Apple Home under other
+    /// names, the Govee lamp and the Kasa plug. Each light must show once; home control must never use Apple
+    /// Home; a brightness drag must end where the finger stopped; a tap that ends a scroll must not count.
+    private static func iansSetupChecks(_ report: inout [String: Any], _ problems: inout [String], realBulbID: String) async {
+        let model = LightsModel.shared
+        let hub = HomeHub.shared
+        let saved = model.home
+        var problemsHere: [String] = []
+
+        // 1. One tile per light.
+        var ians = HomeSetup()
+        ians.bulbs = (1...8).map { number in
+            Bulb(id: String(format: "d8a011%06d", number), name: "Light \(number)", address: "192.168.1.\(60 + number)", kind: .colour,
+                 model: "ESP25_SHRGB_01", minKelvin: 2200, maxKelvin: 6500, roomID: nil, state: .default, reachable: true, signal: -50)
+        }
+        ians.bulbs.append(Bulb(id: GoveeLink.idPrefix + "1f80c5323236724e", name: "Lamp", address: "192.168.1.80", kind: .lamp, model: "H1741",
+                               minKelvin: 2200, maxKelvin: 6500, roomID: nil, state: .default, reachable: true, signal: nil))
+        model.replaceHome(ians)
+        hub.pretend(HomeHub.iansSetup)
+        let tiles = MainPage.tiles()
+        let duplicates = MainPage.duplicates()
+        report["iansTiles"] = tiles.map { "\($0.section): \($0.name) [\($0.source)]" }
+        if tiles.count != 10 { problemsHere.append("Ian's setup: \(tiles.count) tiles on the main page, expected 10 (8 bulbs, lamp, plug)") }
+        if !duplicates.isEmpty { problemsHere.append("Ian's setup: shown twice: \(duplicates.joined(separator: "; "))") }
+
+        // 2. The route rule: once a light has answered on this Wi-Fi, never Apple Home.
+        if LightsModel.routesThroughHome(offWiFi: false, answeredHere: true, missedInARow: 50) { problemsHere.append("routes through Apple Home at home after missed checks") }
+        if LightsModel.routesThroughHome(offWiFi: false, answeredHere: false, missedInARow: 1) { problemsHere.append("routes through Apple Home after one missed check") }
+        if !LightsModel.routesThroughHome(offWiFi: true, answeredHere: true, missedInARow: 0) { problemsHere.append("doesn't use Apple Home when off Wi-Fi") }
+        if !LightsModel.routesThroughHome(offWiFi: false, answeredHere: false, missedInARow: 3) { problemsHere.append("doesn't use Apple Home on another Wi-Fi") }
+
+        // 3. Scrolling: no taps while the page moves or just after.
+        ScrollGuard.phase(.interacting)
+        if ScrollGuard.allowsTap { problemsHere.append("tap allowed while scrolling") }
+        ScrollGuard.phase(.idle)
+        if ScrollGuard.allowsTap { problemsHere.append("tap allowed straight after a scroll") }
+        try? await Task.sleep(for: .milliseconds(450))
+        if !ScrollGuard.allowsTap { problemsHere.append("tap still blocked well after a scroll") }
+
+        // 4. At home, with the same light also in Apple Home: a brightness drag goes direct only, and ends
+        // where the finger stopped (nothing fights it afterwards).
+        model.replaceHome(saved)
+        if let real = model.bulb(realBulbID) {
+            hub.pretend([HomeHub.Light(id: "twin", name: real.name, room: "", dimmable: true, warmth: true, isOn: true, maker: "Acme")])
+            model.apply(.power(true), to: [real.id])
+            try? await Task.sleep(for: .seconds(1.5))
+            let writesBefore = hub.writesSent
+            for level in stride(from: 80, through: 40, by: -5) {
+                model.preview(.brightness(level), to: [real.id])
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            model.commit(.brightness(37), to: [real.id])
+            model.toggle([real.id])
+            try? await Task.sleep(for: .milliseconds(600))
+            model.toggle([real.id])
+            // Long enough for the double-check, a few status checks and anything else that might pull it back.
+            try? await Task.sleep(for: .seconds(6))
+            if hub.writesSent != writesBefore { problemsHere.append("home control sent \(hub.writesSent - writesBefore) changes through Apple Home") }
+            let pilot = await WizLink.getPilot(real.address)
+            let shown = model.bulb(real.id)?.state
+            if pilot?["state"] as? Bool != true || abs((pilot?["dimming"] as? Int ?? 0) - 37) > 1 {
+                problemsHere.append("brightness drag ended wrong on the light: \(pilot?["state"] ?? "-") \(pilot?["dimming"] ?? "-")")
+            }
+            if shown?.on != true || abs((shown?.brightness ?? 0) - 37) > 1 {
+                problemsHere.append("brightness drag shows wrong: \(shown?.on ?? false) \(shown?.brightness ?? 0)")
+            }
+            report["dragEnded"] = "light \(pilot?["dimming"] ?? "-") · screen \(shown?.brightness ?? 0)"
+        } else {
+            problemsHere.append("pretend light missing for the brightness check")
+        }
+        report["iansSetupChecks"] = problemsHere.isEmpty ? "passed" : "failed"
+        problems += problemsHere
+    }
+
     /// A pretend Govee light: found, switched, dimmed, coloured and read back like a WiZ light.
     private static func goveeChecks(_ report: inout [String: Any], _ problems: inout [String]) async {
         let found = await GoveeLink.scan(knownAddresses: ["127.0.0.8"], duration: 2).filter { $0.address == "127.0.0.8" }

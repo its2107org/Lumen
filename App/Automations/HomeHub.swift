@@ -50,7 +50,6 @@ final class HomeHub: NSObject {
     /// Lights in Apple Home that Lumen doesn't already control over Wi-Fi (for example a Matter-only light).
     /// A light with the same name as one of Lumen's is taken to be the same light, unless Ian chose otherwise.
     var homeOnlyLights: [Light] {
-        if Demo.isDemo { return lights.filter { $0.id == "7" } }
         let known = Set(LightsModel.shared.bulbs.map { $0.name.lowercased().trimmingCharacters(in: .whitespaces) })
         let linked = Set(links.values)
         let hasGovee = LightsModel.shared.bulbs.contains { LightLink.isGovee($0.id) }
@@ -142,6 +141,7 @@ final class HomeHub: NSObject {
 
     /// Switches a plug or light on or off through Apple Home. The tile flips at once.
     func setPower(_ id: String, on: Bool) {
+        writesSent += 1
         guard characteristic(id, HMCharacteristicTypePowerState) != nil else { return }
         update(id) { $0.isOn = on }
         write(id, HMCharacteristicTypePowerState, on as NSNumber) { [weak self] failed in
@@ -150,6 +150,7 @@ final class HomeHub: NSObject {
     }
 
     func setBrightness(_ id: String, _ level: Int) {
+        writesSent += 1
         let level = min(100, max(1, level))
         let wasOff = light(id)?.isOn == false
         update(id) { $0.brightness = level; $0.isOn = true }
@@ -158,6 +159,7 @@ final class HomeHub: NSObject {
     }
 
     func setColour(_ id: String, hue: Double, saturation: Double) {
+        writesSent += 1
         update(id) { $0.hue = hue; $0.saturation = saturation; $0.isOn = true }
         write(id, HMCharacteristicTypeHue, hue as NSNumber)
         write(id, HMCharacteristicTypeSaturation, saturation as NSNumber)
@@ -165,6 +167,7 @@ final class HomeHub: NSObject {
     }
 
     func setWarmth(_ id: String, kelvin: Int) {
+        writesSent += 1
         guard let current = light(id) else { return }
         let mireds = min(current.miredRange.upperBound, max(current.miredRange.lowerBound, 1_000_000 / max(1000, kelvin)))
         update(id) { $0.mireds = mireds; $0.saturation = 0; $0.isOn = true }
@@ -297,7 +300,7 @@ final class HomeHub: NSObject {
     }
 
     fileprivate func refresh() {
-        guard let manager else { return }
+        guard let manager, !pretending else { return }
         // Before Apple Home has answered once, the permission state isn't settled yet.
         guard loaded else { return }
         if manager.authorizationStatus.contains(.determined) && !manager.authorizationStatus.contains(.authorized) {
@@ -439,6 +442,13 @@ final class HomeHub: NSObject {
 
     private static func tag(_ automation: Automation) -> String {
         "Lumen \(automation.id.uuidString.prefix(8))"
+    }
+
+    /// How many of this automation's triggers the home hub has, and how many are switched on (for the full check).
+    func registered(_ automation: Automation) -> (total: Int, enabled: Int) {
+        guard let home else { return (0, 0) }
+        let mine = home.triggers.filter { Self.belongs($0, to: automation) }
+        return (mine.count, mine.filter(\.isEnabled).count)
     }
 
     private static func belongs(_ trigger: HMTrigger, to automation: Automation) -> Bool {
@@ -624,20 +634,38 @@ final class HomeHub: NSObject {
         return min(high, max(low, value))
     }
 
-    // MARK: Pretend home for screenshots
+    // MARK: Pretend home for screenshots and tests
+
+    /// Apple Home as Ian has it: his eight WiZ bulbs (under their Apple Home names, which differ from
+    /// Lumen's), the Govee lamp and the Kasa plug.
+    static let iansSetup: [Light] = {
+        let wiz = ["Desk Lamp", "Ian", "Shabeeba", "Tall Lamp", "Lantern", "Floor Lamp", "Ceiling", "Hall"]
+        let rooms = ["Bedroom", "Bedroom", "Bedroom", "Bedroom", "Living Room", "Living Room", "Living Room", "Hall"]
+        var all = wiz.indices.map { index in
+            Light(id: "\(index + 1)", name: wiz[index], room: rooms[index], dimmable: true, warmth: true, isOn: true,
+                  colour: true, brightness: 100, maker: "WiZ")
+        }
+        all.append(Light(id: "9", name: "Barhroom", room: "Bathroom", dimmable: true, warmth: true, isOn: true, colour: true,
+                         brightness: 70, hue: 280, saturation: 80, maker: "Govee"))
+        all.append(Light(id: "10", name: "Desk plug", room: "Bedroom", dimmable: false, warmth: false, isPlug: true, isOn: true, maker: "TP-Link"))
+        return all
+    }()
+
+    /// Counts every change sent to Apple Home, so the self-test can prove home control never uses it.
+    private(set) var writesSent = 0
+
+    /// For the self-test: pretend Apple Home has these lights.
+    func pretend(_ lights: [Light]) {
+        pretending = true
+        self.lights = lights
+        status = .ready
+    }
+    @ObservationIgnored private var pretending = false
 
     private func startDemo() {
         status = .ready
         homeName = "Home"
-        lights = [
-            Light(id: "1", name: "Bedside left", room: "Bedroom", dimmable: true, warmth: true),
-            Light(id: "2", name: "Bedside right", room: "Bedroom", dimmable: true, warmth: true),
-            Light(id: "3", name: "Mirror", room: "Bathroom", dimmable: true, warmth: true),
-            Light(id: "4", name: "Floor lamp", room: "Living room", dimmable: true, warmth: true),
-            Light(id: "5", name: "Sofa lamp", room: "Living room", dimmable: true, warmth: true),
-            Light(id: "6", name: "Desk plug", room: "", dimmable: false, warmth: false, isPlug: true, isOn: true),
-            Light(id: "7", name: "Bath light", room: "Bathroom", dimmable: true, warmth: true, isOn: true, colour: true, brightness: 70, hue: 280, saturation: 80)
-        ]
+        lights = Self.iansSetup
         if AutomationStore.demo == nil {
             var wake = Automation(kind: .wakeUp)
             wake.lightIDs = ["1", "2"]
