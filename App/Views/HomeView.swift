@@ -1,6 +1,24 @@
 import SwiftUI
 import UIKit
 
+/// Remembers when the page last moved, so a finger that was scrolling (or stopping a scroll) doesn't also
+/// switch a light.
+@MainActor
+enum ScrollGuard {
+    static var moving = false
+    static var lastMoved = Date.distantPast
+
+    static func moved() { lastMoved = Date() }
+
+    static func phase(_ phase: ScrollPhase) {
+        moving = phase != .idle
+        lastMoved = Date()
+    }
+
+    /// True when a tap is a real tap, not the end of a scroll.
+    static var allowsTap: Bool { !moving && Date().timeIntervalSince(lastMoved) > 0.35 }
+}
+
 struct HomeView: View {
     @State private var model = LightsModel.shared
     @State private var router = Router.shared
@@ -41,6 +59,16 @@ struct HomeView: View {
                     if !others.isEmpty {
                         roomSection(room: nil, lights: others)
                     }
+                    let roomNames = Set(model.rooms.filter { !model.bulbs(in: $0).isEmpty }.map { $0.name.lowercased() })
+                    let homeLights = hub.homeOnlyLights.filter { !roomNames.contains($0.room.lowercased()) }
+                    if !homeLights.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Apple Home").font(.title3.weight(.semibold))
+                            LazyVGrid(columns: columns, spacing: 12) {
+                                ForEach(homeLights) { HomeLightTile(light: $0) }
+                            }
+                        }
+                    }
                     if !hub.plugs.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Plugs").font(.title3.weight(.semibold))
@@ -59,6 +87,7 @@ struct HomeView: View {
                 .padding(.bottom, 40)
                 .animation(.smooth, value: model.newLightIDs)
             }
+            .onScrollPhaseChange { _, phase in ScrollGuard.phase(phase) }
             .background(AmbientBackground(colors: litColors))
             .overlay(alignment: .bottom) {
                 if model.undoAllOff != nil {
@@ -77,7 +106,8 @@ struct HomeView: View {
             }
             .animation(.snappy, value: model.undoAllOff != nil)
             .navigationTitle("Lumen")
-            .refreshable { await model.refreshNow() }
+            .task { hub.start() }
+            .refreshable { await model.refreshNow(); hub.refreshIfStarted() }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
                     Button { router.sheet = .settings } label: {
@@ -128,7 +158,7 @@ struct HomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
                     ForEach(model.moods) { mood in
-                        Button { model.applyMood(mood) } label: { MoodChip(mood: mood, isActive: model.isShowing(mood)) }
+                        Button { if ScrollGuard.allowsTap { model.applyMood(mood) } } label: { MoodChip(mood: mood, isActive: model.isShowing(mood)) }
                             .buttonStyle(PressableStyle())
                             .contextMenu {
                                 Button { router.sheet = .editMood(mood.id) } label: { Label("Edit", systemImage: "pencil") }
@@ -147,6 +177,7 @@ struct HomeView: View {
                 .padding(.vertical, 2)
             }
             .scrollClipDisabled()
+            .onScrollPhaseChange { _, phase in ScrollGuard.phase(phase) }
         }
     }
 
@@ -158,6 +189,10 @@ struct HomeView: View {
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(lights) { bulb in
                     LightTile(bulb: bulb)
+                }
+                // Lights reached through Apple Home join the room of the same name.
+                if let room {
+                    ForEach(hub.homeOnlyLights.filter { $0.room.lowercased() == room.name.lowercased() }) { HomeLightTile(light: $0) }
                 }
             }
         }
@@ -350,7 +385,7 @@ struct RoomHeader: View {
         let onCount = lights.filter { $0.state.on }.count
         HStack(spacing: 10) {
             Button {
-                guard !suppressTap else { return }
+                guard !suppressTap, ScrollGuard.allowsTap else { return }
                 router.openRoom(room)
             } label: {
                 HStack(spacing: 8) {
@@ -374,12 +409,13 @@ struct RoomHeader: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            PowerButton(isOn: onCount > 0) { if !suppressTap { model.toggle(ids) } }
+            PowerButton(isOn: onCount > 0) { if !suppressTap && ScrollGuard.allowsTap { model.toggle(ids) } }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .simultaneousGesture(
             DragGesture(minimumDistance: 12)
                 .onChanged { drag in
+                    ScrollGuard.moved()
                     guard lights.contains(where: \.kind.hasBrightness) else { return }
                     if dragStart == nil {
                         guard abs(drag.translation.width) > abs(drag.translation.height) * 1.5 else { return }
@@ -474,6 +510,7 @@ struct PlugTile: View {
 
     var body: some View {
         Button {
+            guard ScrollGuard.allowsTap else { return }
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             hub.setPower(plug.id, on: !plug.isOn)
         } label: {
@@ -519,6 +556,7 @@ struct LightTile: View {
     private var dimDrag: some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { drag in
+                ScrollGuard.moved()
                 guard bulb.kind.hasBrightness else { return }
                 if dragStart == nil {
                     // Only sideways movement; up and down still scrolls the page.
@@ -543,12 +581,12 @@ struct LightTile: View {
 
     var body: some View {
         Button {
-            guard !suppressTap else { return }
+            guard !suppressTap, ScrollGuard.allowsTap else { return }
             router.openLight(bulb)
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top) {
-                    Button { if !suppressTap { model.toggle([bulb.id]) } } label: {
+                    Button { if !suppressTap && ScrollGuard.allowsTap { model.toggle([bulb.id]) } } label: {
                         ZStack {
                             Circle()
                                 .fill(isLit ? AnyShapeStyle(bulb.state.displayColor.gradient) : AnyShapeStyle(Color.secondary.opacity(0.18)))

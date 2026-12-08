@@ -35,6 +35,8 @@ struct RootView: View {
                 FindLightsView()
             case .checkLights:
                 CheckLightsView()
+            case .homeLight(let id):
+                HomeLightSheet(id: id)
             }
         }
         .tint(.accentColor)

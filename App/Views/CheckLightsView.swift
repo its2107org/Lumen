@@ -39,10 +39,11 @@ struct CheckLightsView: View {
                     }
                 }
 
-                if !HomeHub.shared.plugs.isEmpty {
-                    Section("Plugs, through Apple Home") {
-                        ForEach(HomeHub.shared.plugs) { plug in
-                            LabeledContent(plug.name, value: plug.isOn ? "On" : "Off")
+                let viaHome = HomeHub.shared.homeOnlyLights + HomeHub.shared.plugs
+                if !viaHome.isEmpty {
+                    Section("Through Apple Home") {
+                        ForEach(viaHome) { item in
+                            LabeledContent(item.name, value: item.isOn ? "On" : "Off")
                         }
                     }
                 }

@@ -19,7 +19,9 @@ struct LumenApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .active: LightsModel.shared.appBecameActive()
+            case .active:
+                LightsModel.shared.appBecameActive()
+                HomeHub.shared.refreshIfStarted()
             case .background: LightsModel.shared.appWentToBackground()
             default: break
             }
@@ -45,6 +47,7 @@ final class Router {
         case automations
         case findLights
         case checkLights
+        case homeLight(String)
 
         var id: String {
             switch self {
@@ -57,6 +60,7 @@ final class Router {
             case .automations: "automations"
             case .findLights: "find-lights"
             case .checkLights: "check-lights"
+            case .homeLight(let id): "home-light-\(id)"
             }
         }
     }

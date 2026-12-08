@@ -271,6 +271,11 @@ final class LightCheck {
             lines.append("")
             lines.append("Plugs through Apple Home: " + plugs.map { "\($0.name) (\($0.isOn ? "on" : "off"))" }.joined(separator: ", "))
         }
+        let homeLights = HomeHub.shared.lights.filter { !$0.isPlug }
+        if !homeLights.isEmpty {
+            let shown = Set(HomeHub.shared.homeOnlyLights.map(\.id))
+            lines.append("Lights in Apple Home: " + homeLights.map { "\($0.name)\($0.room.isEmpty ? "" : " in \($0.room)")\($0.colour ? ", colour" : "")\(shown.contains($0.id) ? ", shown" : "")" }.joined(separator: ", "))
+        }
         if !unknownFound.isEmpty {
             lines.append("")
             lines.append("Found but not added: " + unknownFound.map { "\($0.address) …\($0.mac.suffix(4))" }.joined(separator: ", "))

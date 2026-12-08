@@ -98,7 +98,7 @@ final class LightsModel {
 
     func bulbs(_ ids: [String]) -> [Bulb] { ids.compactMap(bulb) }
 
-    var anyOn: Bool { home.bulbs.contains { $0.state.on } }
+    var anyOn: Bool { home.bulbs.contains { $0.state.on } || HomeHub.shared.homeOnlyLights.contains(where: \.isOn) }
 
     /// Whether the lights currently look like this mood (brightness within a few per cent).
     func isShowing(_ mood: Mood) -> Bool {
@@ -549,6 +549,10 @@ final class LightsModel {
         let lit = home.bulbs.filter(\.state.on)
         undoAllOff = Dictionary(lit.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
         apply(.power(false), to: home.bulbs.map(\.id))
+        // Lights shown from Apple Home go off too, and come back with Undo.
+        let hub = HomeHub.shared
+        undoHomeLights = hub.homeOnlyLights.filter(\.isOn).map(\.id)
+        for id in undoHomeLights { hub.setPower(id, on: false) }
         undoTask?.cancel()
         undoTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(6))
@@ -563,7 +567,11 @@ final class LightsModel {
         undoTask?.cancel()
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         apply(saved.mapValues { LightChange.state($0) })
+        for id in undoHomeLights { HomeHub.shared.setPower(id, on: true) }
+        undoHomeLights = []
     }
+
+    @ObservationIgnored private var undoHomeLights: [String] = []
 
     func applyMood(_ mood: Mood) {
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()

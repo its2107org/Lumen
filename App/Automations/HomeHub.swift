@@ -26,37 +26,143 @@ final class HomeHub: NSObject {
         /// A smart plug or switch (on and off only).
         var isPlug = false
         var isOn = false
+        var colour = false
+        var brightness = 100
+        var hue: Double = 30
+        var saturation: Double = 0
+        /// Warmth in Apple's "mireds" (one million divided by the kelvin), when the light has it.
+        var mireds: Int?
+        var miredRange = 153...454
+
+        var kelvin: Int { 1_000_000 / max(1, mireds ?? 370) }
+        /// True when the light is showing a colour rather than white.
+        var showsColour: Bool { colour && saturation > 20 }
     }
 
     /// Plugs and switches in Apple Home. WiZ plugs set up through Matter only answer through Apple Home,
     /// so Lumen shows and switches them this way.
     var plugs: [Light] { lights.filter(\.isPlug) }
 
-    /// Switches a plug on or off through Apple Home. The tile flips at once.
+    /// Lights in Apple Home that Lumen doesn't already control over Wi-Fi (for example a Matter-only light).
+    /// A light with the same name as one of Lumen's is taken to be the same light, unless Ian chose otherwise.
+    var homeOnlyLights: [Light] {
+        if Demo.isDemo { return lights.filter { $0.id == "7" } }
+        let known = Set(LightsModel.shared.bulbs.map { $0.name.lowercased().trimmingCharacters(in: .whitespaces) })
+        return lights.filter { light in
+            guard !light.isPlug else { return false }
+            if let choice = shownChoices[light.id] { return choice }
+            return !known.contains(light.name.lowercased().trimmingCharacters(in: .whitespaces))
+        }
+    }
+
+    /// Ian's own choice per Apple Home light: show it on Lumen's home screen or not.
+    private(set) var shownChoices: [String: Bool] = (UserDefaults.standard.dictionary(forKey: "lumen.homeLightsShown") as? [String: Bool]) ?? [:]
+
+    func setShown(_ id: String, _ shown: Bool) {
+        shownChoices[id] = shown
+        UserDefaults.standard.set(shownChoices, forKey: "lumen.homeLightsShown")
+    }
+
+    func light(_ id: String) -> Light? { lights.first { $0.id == id } }
+
+    private func characteristic(_ id: String, _ type: String) -> HMCharacteristic? {
+        services[id]?.characteristics.first { $0.characteristicType == type }
+    }
+
+    /// Switches a plug or light on or off through Apple Home. The tile flips at once.
     func setPower(_ id: String, on: Bool) {
-        guard let service = services[id],
-              let power = service.characteristics.first(where: { $0.characteristicType == HMCharacteristicTypePowerState }) else { return }
-        if let index = lights.firstIndex(where: { $0.id == id }) { lights[index].isOn = on }
-        power.writeValue(on) { [weak self] error in
-            guard error != nil else { return }
+        guard characteristic(id, HMCharacteristicTypePowerState) != nil else { return }
+        update(id) { $0.isOn = on }
+        write(id, HMCharacteristicTypePowerState, on as NSNumber) { [weak self] failed in
+            if failed { self?.update(id) { $0.isOn = !on } }
+        }
+    }
+
+    func setBrightness(_ id: String, _ level: Int) {
+        let level = min(100, max(1, level))
+        let wasOff = light(id)?.isOn == false
+        update(id) { $0.brightness = level; $0.isOn = true }
+        write(id, HMCharacteristicTypeBrightness, level as NSNumber)
+        if wasOff { write(id, HMCharacteristicTypePowerState, true as NSNumber) }
+    }
+
+    func setColour(_ id: String, hue: Double, saturation: Double) {
+        update(id) { $0.hue = hue; $0.saturation = saturation; $0.isOn = true }
+        write(id, HMCharacteristicTypeHue, hue as NSNumber)
+        write(id, HMCharacteristicTypeSaturation, saturation as NSNumber)
+        write(id, HMCharacteristicTypePowerState, true as NSNumber)
+    }
+
+    func setWarmth(_ id: String, kelvin: Int) {
+        guard let current = light(id) else { return }
+        let mireds = min(current.miredRange.upperBound, max(current.miredRange.lowerBound, 1_000_000 / max(1000, kelvin)))
+        update(id) { $0.mireds = mireds; $0.saturation = 0; $0.isOn = true }
+        write(id, HMCharacteristicTypeColorTemperature, mireds as NSNumber)
+        write(id, HMCharacteristicTypePowerState, true as NSNumber)
+    }
+
+    private func update(_ id: String, _ change: (inout Light) -> Void) {
+        guard let index = lights.firstIndex(where: { $0.id == id }) else { return }
+        change(&lights[index])
+    }
+
+    /// Writes go one at a time per setting; while one is on its way, only the newest value waits, so a
+    /// slider never builds up a queue.
+    @ObservationIgnored private var writing: Set<String> = []
+    @ObservationIgnored private var waiting: [String: NSNumber] = [:]
+
+    private func write(_ id: String, _ type: String, _ value: NSNumber, failed: ((Bool) -> Void)? = nil) {
+        if Demo.isDemo { return }
+        guard let target = characteristic(id, type) else { return }
+        let key = id + type
+        if writing.contains(key) { waiting[key] = value; return }
+        writing.insert(key)
+        target.writeValue(value) { [weak self] error in
             Task { @MainActor in
-                if let index = self?.lights.firstIndex(where: { $0.id == id }) { self?.lights[index].isOn = !on }
+                guard let self else { return }
+                self.writing.remove(key)
+                failed?(error != nil)
+                if let next = self.waiting.removeValue(forKey: key) { self.write(id, type, next) }
             }
         }
     }
 
-    /// Reads plugs' current state from Apple Home.
+    /// Reads plugs' and lights' current state from Apple Home.
     func refreshPlugs() {
-        for plug in plugs {
-            guard let power = services[plug.id]?.characteristics.first(where: { $0.characteristicType == HMCharacteristicTypePowerState }) else { continue }
-            let id = plug.id
-            power.readValue { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, let index = self.lights.firstIndex(where: { $0.id == id }) else { return }
-                    self.lights[index].isOn = (power.value as? Bool) ?? ((power.value as? NSNumber)?.boolValue ?? false)
+        for light in lights {
+            guard let service = services[light.id] else { continue }
+            for characteristic in service.characteristics where Self.watched.contains(characteristic.characteristicType) {
+                characteristic.readValue { [weak self] _ in
+                    Task { @MainActor in self?.apply(characteristic, to: light.id) }
                 }
             }
         }
+    }
+
+    private static let watched: Set<String> = [HMCharacteristicTypePowerState, HMCharacteristicTypeBrightness,
+                                               HMCharacteristicTypeHue, HMCharacteristicTypeSaturation,
+                                               HMCharacteristicTypeColorTemperature]
+
+    fileprivate func apply(_ characteristic: HMCharacteristic, to id: String) {
+        // While a change of ours is on its way, the newest tap wins over an older reading.
+        guard !writing.contains(id + characteristic.characteristicType) else { return }
+        let number = characteristic.value as? NSNumber
+        update(id) { light in
+            switch characteristic.characteristicType {
+            case HMCharacteristicTypePowerState: light.isOn = number?.boolValue ?? light.isOn
+            case HMCharacteristicTypeBrightness: light.brightness = number?.intValue ?? light.brightness
+            case HMCharacteristicTypeHue: light.hue = number?.doubleValue ?? light.hue
+            case HMCharacteristicTypeSaturation: light.saturation = number?.doubleValue ?? light.saturation
+            case HMCharacteristicTypeColorTemperature: light.mireds = number?.intValue ?? light.mireds
+            default: break
+            }
+        }
+    }
+
+    fileprivate func serviceID(for characteristic: HMCharacteristic) -> String? {
+        guard let service = characteristic.service else { return nil }
+        let id = service.uniqueIdentifier.uuidString
+        return services[id] == nil ? nil : id
     }
 
     private(set) var status: Status = .starting
@@ -82,6 +188,11 @@ final class HomeHub: NSObject {
         let manager = HMHomeManager()
         manager.delegate = self
         self.manager = manager
+    }
+
+    /// Catches up with changes made while Lumen was in the background.
+    func refreshIfStarted() {
+        if manager != nil { refresh() }
     }
 
     /// Connects if needed and waits (briefly) for Apple Home to answer.
@@ -135,8 +246,19 @@ final class HomeHub: NSObject {
                     isOn: {
                         let value = service.characteristics.first { $0.characteristicType == HMCharacteristicTypePowerState }?.value
                         return (value as? Bool) ?? ((value as? NSNumber)?.boolValue ?? false)
+                    }(),
+                    colour: types.contains(HMCharacteristicTypeHue) && types.contains(HMCharacteristicTypeSaturation),
+                    miredRange: {
+                        let metadata = service.characteristics.first { $0.characteristicType == HMCharacteristicTypeColorTemperature }?.metadata
+                        let low = metadata?.minimumValue?.intValue ?? 153, high = metadata?.maximumValue?.intValue ?? 454
+                        return low < high ? low...high : 153...454
                     }()
                 ))
+                // Hear about changes made elsewhere (Home app, Siri, a wall switch) straight away.
+                accessory.delegate = self
+                for characteristic in service.characteristics where Self.watched.contains(characteristic.characteristicType) {
+                    characteristic.enableNotification(true) { _ in }
+                }
             }
         }
         services = map
@@ -429,7 +551,8 @@ final class HomeHub: NSObject {
             Light(id: "3", name: "Mirror", room: "Bathroom", dimmable: true, warmth: true),
             Light(id: "4", name: "Floor lamp", room: "Living room", dimmable: true, warmth: true),
             Light(id: "5", name: "Sofa lamp", room: "Living room", dimmable: true, warmth: true),
-            Light(id: "6", name: "Desk plug", room: "", dimmable: false, warmth: false, isPlug: true, isOn: true)
+            Light(id: "6", name: "Desk plug", room: "", dimmable: false, warmth: false, isPlug: true, isOn: true),
+            Light(id: "7", name: "Bath light", room: "Bathroom", dimmable: true, warmth: true, isOn: true, colour: true, brightness: 70, hue: 280, saturation: 80)
         ]
         if AutomationStore.demo == nil {
             var wake = Automation(kind: .wakeUp)
@@ -461,6 +584,15 @@ extension HomeHub: HMHomeManagerDelegate {
         Task { @MainActor in
             if status.contains(.determined) { self.loaded = true }
             self.refresh()
+        }
+    }
+}
+
+extension HomeHub: HMAccessoryDelegate {
+    nonisolated func accessory(_ accessory: HMAccessory, service: HMService, didUpdateValueFor characteristic: HMCharacteristic) {
+        Task { @MainActor in
+            guard let id = self.serviceID(for: characteristic) else { return }
+            self.apply(characteristic, to: id)
         }
     }
 }

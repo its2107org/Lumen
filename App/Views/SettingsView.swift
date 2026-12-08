@@ -95,6 +95,8 @@ struct SettingsView: View {
                     }
                 }
 
+                AppleHomeLightsSection()
+
                 SpeedSection()
 
                 Section {
@@ -234,6 +236,33 @@ private struct SpeedSection: View {
             result = done == total ? nil
                 : done == 0 ? "Your lights only take this from the WiZ app: tap a light, tap the gear icon, and set Fade-in and Fade-out to the lowest."
                 : "\(done) of \(total) lights changed."
+        }
+    }
+}
+
+/// Which Apple Home lights also show on Lumen's home screen.
+private struct AppleHomeLightsSection: View {
+    @State private var hub = HomeHub.shared
+
+    private var lights: [HomeHub.Light] { hub.lights.filter { !$0.isPlug } }
+
+    var body: some View {
+        if !lights.isEmpty {
+            Section {
+                let shown = Set(hub.homeOnlyLights.map(\.id))
+                ForEach(lights) { light in
+                    Toggle(isOn: Binding(get: { shown.contains(light.id) }, set: { hub.setShown(light.id, $0) })) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(light.name)
+                            if !light.room.isEmpty { Text(light.room).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            } header: {
+                Text("Show from Apple Home")
+            } footer: {
+                Text("For lights Lumen can't reach over Wi-Fi.")
+            }
         }
     }
 }
