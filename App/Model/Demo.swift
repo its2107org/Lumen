@@ -717,14 +717,17 @@ enum RealCheck {
         try? await Task.sleep(for: .seconds(6))
         await check("10 fast taps on each light end on, exactly as before", on: true, exact: true)
 
-        // 2. A wild drag across all lit lights together (25 steps, 30 ms apart), lifted at 50%.
+        // 2. A wild drag across all lit lights together (25 steps, 30 ms apart), never brighter than the
+        // dimmest of them, lifted a little below it.
+        let dimmest = startStates.values.map(\.brightness).min() ?? 50
+        let target = max(10, dimmest - 3)
         for step in 0..<25 {
-            model.preview(.brightness(40 + (step * 7) % 21), to: ids)
+            model.preview(.brightness(target + (step * 7) % (dimmest - target + 1)), to: ids)
             try? await Task.sleep(for: .milliseconds(30))
         }
-        model.commit(.brightness(50), to: ids)
+        model.commit(.brightness(target), to: ids)
         try? await Task.sleep(for: .seconds(6))
-        await check("Fast drag on all lit lights ends at 50%", on: true, brightness: 50)
+        await check("Fast drag on all lit lights ends at \(target)%", on: true, brightness: target)
 
         // 3. Off and straight back on as a group, twice, 0.3 s apart: comes back at 50%.
         for _ in 0..<2 {
@@ -732,7 +735,7 @@ enum RealCheck {
             model.toggle(ids); try? await Task.sleep(for: .milliseconds(300))
         }
         try? await Task.sleep(for: .seconds(6))
-        await check("Group off/on twice comes back at 50%", on: true, brightness: 50)
+        await check("Group off/on twice comes back at \(target)%", on: true, brightness: target)
 
         // 4. A mood of how they started puts every channel back exactly.
         model.applyMood(Mood(id: UUID(), name: "Test", symbol: "sparkles", settings: startStates))
