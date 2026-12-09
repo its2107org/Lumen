@@ -739,6 +739,34 @@ enum RealCheck {
         try? await Task.sleep(for: .seconds(6))
         await check("Mood puts each light back exactly", on: true, exact: true)
 
+        // 4b. Two bulbs combined into one light: tapping the light switches both, and they come back exactly.
+        if ids.count >= 2 {
+            let lead = ids[0], second = ids[1]
+            model.combine(second, into: lead)
+            try? await Task.sleep(for: .seconds(4))
+            let hidden = !MainPage.tiles().contains { $0.id == second }
+            model.toggle([lead])
+            try? await Task.sleep(for: .seconds(4))
+            let offOK = await [lead, second].asyncAllSatisfy { id in
+                guard let bulb = model.bulb(id) else { return false }
+                return (await read(bulb))?["state"] as? Bool == false
+            }
+            model.toggle([lead])
+            try? await Task.sleep(for: .seconds(4))
+            let onOK = await [lead, second].asyncAllSatisfy { id in
+                guard let bulb = model.bulb(id) else { return false }
+                return (await read(bulb))?["state"] as? Bool == true
+            }
+            model.separate(second)
+            // Combining gave the second bulb the first one's look; put it back.
+            if let state = startStates[second] { model.apply([second: .state(state)]) }
+            try? await Task.sleep(for: .seconds(5))
+            let ok = hidden && offOK && onOK
+            if !ok { failures += 1 }
+            lines.append("\(ok ? "OK  " : "FAIL") Combined two bulbs: one tile \(hidden ? "yes" : "NO"), both off \(offOK ? "yes" : "NO"), both back on \(onOK ? "yes" : "NO")")
+            await check("After separating, each light exactly as before", on: true, exact: true)
+        }
+
         // 5. All off, then Undo (only when there's nothing from Apple Home that All off would also touch).
         let hub = HomeHub.shared
         if hub.homeOnlyLights.contains(where: \.isOn) || hub.plugs.contains(where: \.isOn) {
@@ -778,5 +806,12 @@ enum RealCheck {
         }
         lines.append(failures == 0 ? "Pressure test: all passed" : "Pressure test: \(failures) FAILED")
         return lines
+    }
+}
+
+extension Array {
+    func asyncAllSatisfy(_ test: (Element) async -> Bool) async -> Bool {
+        for element in self where !(await test(element)) { return false }
+        return true
     }
 }
