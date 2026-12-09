@@ -694,7 +694,14 @@ enum RealCheck {
         func check(_ label: String, on: Bool, brightness: Int? = nil, exact: Bool = false) async {
             var bad: [String] = []
             // All lights read at once, so a check takes about as long as the slowest light, not all of them in turn.
-            let readings = await readAll(lit)
+            var readings = await readAll(lit)
+            // A slow light may just have missed this round: ask the ones that didn't answer again.
+            for _ in 0..<3 {
+                let missing = lit.filter { readings[$0.id] == nil }
+                if missing.isEmpty { break }
+                try? await Task.sleep(for: .seconds(1))
+                readings.merge(await readAll(missing)) { _, new in new }
+            }
             for bulb in lit {
                 let pilot = readings[bulb.id]
                 let light = pilot.map { LightState(pilot: $0, fallback: bulb.state) }
