@@ -467,7 +467,10 @@ enum SelfTest {
         (updated, result) = await LightControl.applyReporting([signedBulb.id: .power(!before), lossy.id: .power(!before)], in: home)
         if result.results[signedBulb.id] != .done { problems.append("signed change failed: \(String(describing: result.results[signedBulb.id]))") }
         if await WizLink.getPilot(signedBulb.address)?["state"] as? Bool != !before { problems.append("signed change not applied") }
-        if !result.sentence("Test", done: "on").hasPrefix("Test on") { problems.append("Siri wording wrong when all worked") }
+        // (Only judged when both did it: the second light loses half its answers on purpose.)
+        if result.results.values.allSatisfy({ $0 == .done }), !result.sentence("Test", done: "on").hasPrefix("Test on") {
+            problems.append("Siri wording wrong when all worked")
+        }
         checked = await LightCheck.check(LightCheck.LightResult(id: signedBulb.id, name: "Signed", address: signedBulb.address), kind: .colour)
         if checked.verdict != .worksWithKey { problems.append("check with key said \(String(describing: checked.verdict))") }
         home = updated
