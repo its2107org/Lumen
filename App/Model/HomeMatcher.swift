@@ -4,7 +4,8 @@ import Foundation
 /// Apple Home name and room, and can be switched away from home.
 ///
 /// First by serial number (WiZ often uses the light's hardware address). For the rest, Lumen nudges one
-/// Apple Home light (a few per cent dimmer, or briefly on) and sees which Wi-Fi light changed, then puts it back.
+/// lit Apple Home light a few per cent dimmer and sees which Wi-Fi light changed, then puts it back. It never
+/// switches a light on or off to do this.
 @MainActor
 enum HomeMatcher {
     private(set) static var isRunning = false
@@ -62,18 +63,16 @@ enum HomeMatcher {
             guard model.isIdle, model.isHome else { break }
             // Apple Home's remembered values can be stale, so read the light now before touching it.
             guard let light = await hub.readNow(candidate.id) else { continue }
+            // Never switch a light on to tell which it is (that's a visible flash): only a small dimmer
+            // nudge on a light that's already on. Off lights wait for a time they're on.
+            guard light.isOn, light.dimmable else { continue }
             // Two readings half a second apart: a light that changes by itself can't be judged.
             let first = await readings(bulbs)
             try? await Task.sleep(for: .milliseconds(500))
             let before = await readings(bulbs)
             let steady = bulbs.map(\.id).filter { first[$0] != nil && first[$0] == before[$0] }
-            let wasOn = light.isOn
             let level = light.brightness
-            if wasOn && light.dimmable {
-                hub.setBrightness(light.id, level >= 50 ? level - 6 : level + 6)
-            } else {
-                hub.setPower(light.id, on: !wasOn)
-            }
+            hub.setBrightness(light.id, level >= 50 ? level - 6 : level + 6)
             var changed: [String] = []
             for _ in 0..<8 {
                 try? await Task.sleep(for: .milliseconds(500))
@@ -82,7 +81,7 @@ enum HomeMatcher {
                 if !changed.isEmpty { break }
             }
             // Put it back exactly as it was.
-            if wasOn && light.dimmable { hub.setBrightness(light.id, level) } else { hub.setPower(light.id, on: wasOn) }
+            hub.setBrightness(light.id, level)
             if changed.count == 1, let bulb = model.bulb(changed[0]) {
                 adopt(bulb, as: light)
                 attempts[light.id] = nil
