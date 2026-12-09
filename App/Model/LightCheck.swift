@@ -389,7 +389,7 @@ final class LightCheck {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         lines.append("Lumen light check \(finishedAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "")")
-        lines.append("App \(version) (\(build)) · WiZ key \(WizKey.isSet ? "set up" : "not set up") · iOS \(UIDevice.current.systemVersion)")
+        lines.append("App \(version) (\(build)) · WiZ key \(WizKey.isSet ? "set up" : "not set up") · \(ProcessInfo.processInfo.isMacCatalystApp ? "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)" : "iOS \(UIDevice.current.systemVersion)")")
         lines.append(summary)
         lines.append("Search: \(searchSummary)")
         lines.append("")

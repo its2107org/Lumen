@@ -38,7 +38,8 @@ final class HomeHub: NSObject {
 
         var kelvin: Int { 1_000_000 / max(1, mireds ?? 370) }
         var isWiZ: Bool { let name = maker.lowercased(); return name.contains("wiz") || name.contains("signify") }
-        var isGovee: Bool { maker.lowercased().contains("govee") }
+        /// Govee lights report their maker as Govee or as its parent company, Shenzhen Qianyan Technology.
+        var isGovee: Bool { let name = maker.lowercased(); return name.contains("govee") || name.contains("qianyan") }
         /// True when the light is showing a colour rather than white.
         var showsColour: Bool { colour && saturation > 20 }
     }
@@ -652,8 +653,8 @@ final class HomeHub: NSObject {
             Light(id: "\(index + 1)", name: wiz[index], room: rooms[index], dimmable: true, warmth: true, isOn: true,
                   colour: true, brightness: 100, maker: "WiZ")
         }
-        all.append(Light(id: "9", name: "Barhroom", room: "Bathroom", dimmable: true, warmth: true, isOn: true, colour: true,
-                         brightness: 70, hue: 280, saturation: 80, maker: "Govee"))
+        all.append(Light(id: "9", name: "Bathroom", room: "Bathroom", dimmable: true, warmth: true, isOn: true, colour: true,
+                         brightness: 70, hue: 280, saturation: 80, maker: "Shenzhen Qianyan Technology"))
         all.append(Light(id: "10", name: "Desk plug", room: "Bedroom", dimmable: false, warmth: false, isPlug: true, isOn: true, maker: "TP-Link"))
         return all
     }()

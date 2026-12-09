@@ -19,6 +19,7 @@ enum HomeMatcher {
               hub.status == .ready else { return 0 }
         isRunning = true
         defer { isRunning = false }
+        model.linkGoveeToHome()
         // Only at home: it compares what the lights say over Wi-Fi.
         for _ in 0..<20 where !model.isHome { try? await Task.sleep(for: .milliseconds(500)) }
         guard model.isHome else { return 0 }

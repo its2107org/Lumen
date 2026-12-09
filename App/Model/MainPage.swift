@@ -51,6 +51,9 @@ enum MainPage {
         // Apple Home WiZ or Govee lights shown as their own tiles are copies of lights Lumen already shows.
         for tile in all where tile.source == "Apple Home" {
             if let light = hub.light(tile.id), light.isWiZ { found.append("\(light.name) (a WiZ light shown again from Apple Home)") }
+            if let light = hub.light(tile.id), light.isGovee, model.bulbs.contains(where: { LightLink.isGovee($0.id) }) {
+                found.append("\(light.name) (the Govee lamp shown again from Apple Home)")
+            }
         }
         return found
     }

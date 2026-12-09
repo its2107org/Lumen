@@ -230,7 +230,10 @@ final class LightsModel {
         let known = home.bulbs.filter { LightLink.isGovee($0.id) }
         if !force {
             guard Date().timeIntervalSince(lastGoveeScan) > 60 else { return }
-            if !known.isEmpty && known.allSatisfy(\.reachable) { nameGoveeFromHome(); return }
+            if !known.isEmpty && known.allSatisfy(\.reachable) {
+                if nameGoveeFromHome() { HomeStore.saveInBackground(home) }
+                return
+            }
         }
         lastGoveeScan = Date()
         let found = await GoveeLink.scan(knownAddresses: known.map(\.address))
@@ -258,11 +261,26 @@ final class LightsModel {
     /// A Govee light still called "Lamp" takes its name and room from Apple Home, so it shows once and
     /// works away from home through Apple Home.
     @discardableResult
+    /// Pairs the Govee light with its Apple Home record (once Apple Home has loaded).
+    func linkGoveeToHome() {
+        if nameGoveeFromHome() { HomeStore.saveInBackground(home) }
+    }
+
+    @discardableResult
     private func nameGoveeFromHome() -> Bool {
-        guard let twin = HomeHub.shared.lights.first(where: { !$0.isPlug && $0.maker.lowercased().contains("govee") }),
-              let index = home.bulbs.firstIndex(where: { LightLink.isGovee($0.id) && $0.name == "Lamp" }) else { return false }
-        home.bulbs[index].name = twin.name
-        HomeHub.shared.link(home.bulbs[index].id, to: twin.id)
+        // Only when it's clear which is which: one Govee light in Apple Home and one in Lumen.
+        let twins = HomeHub.shared.lights.filter { !$0.isPlug && $0.isGovee }
+        let lamps = home.bulbs.indices.filter { LightLink.isGovee(home.bulbs[$0].id) }
+        guard twins.count == 1, lamps.count == 1, let twin = twins.first, let index = lamps.first else { return false }
+        var changed = false
+        if HomeHub.shared.links[home.bulbs[index].id] != twin.id {
+            HomeHub.shared.link(home.bulbs[index].id, to: twin.id)
+            changed = true
+        }
+        if home.bulbs[index].name == "Lamp" {
+            home.bulbs[index].name = twin.name
+            changed = true
+        }
         if home.bulbs[index].roomID == nil && !twin.room.isEmpty {
             if let room = home.rooms.first(where: { $0.name.lowercased() == twin.room.lowercased() }) {
                 home.bulbs[index].roomID = room.id
@@ -271,9 +289,10 @@ final class LightsModel {
                 home.rooms.append(room)
                 home.bulbs[index].roomID = room.id
             }
+            changed = true
         }
         newLightIDs.removeAll { $0 == home.bulbs[index].id }
-        return true
+        return changed
     }
 
     /// Takes on how lights look after a widget, Control Centre button or shortcut changed them.
