@@ -585,6 +585,11 @@ enum RealCheck {
                 lines.append("\(same ? "OK  " : "FAIL") \(bulb.name) on screen: \(screen.summary) \(screen.brightness)% · light: \(original.summary) \(original.brightness)%")
             }
             let start = original.brightness
+            // Never brighter: a light already at the bottom (a Govee lamp can sit below 10%) is left alone.
+            if start <= 13 || (LightLink.isGovee(bulb.id) && (before?["dimming"] as? Int ?? 100) < 14) {
+                lines.append("     \(bulb.name): skipped, already at \(start)% (the test never makes a light brighter)")
+                continue
+            }
             let target = max(10, start - 3)
             for level in [start - 1, start - 2, target + 1] where level >= 10 { model.preview(.brightness(level), to: [bulb.id]) ; try? await Task.sleep(for: .milliseconds(40)) }
             let began = Date()
