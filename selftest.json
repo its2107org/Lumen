@@ -1,0 +1,57 @@
+{
+  "after" : {
+    "b" : "128",
+    "dimming" : "42",
+    "g" : "0",
+    "mac" : "a8bb50aabbcc",
+    "r" : "255",
+    "rssi" : "-52",
+    "sceneId" : "0",
+    "state" : "1"
+  },
+  "dragEnded" : "light 37 · screen 37",
+  "flakyFound" : 4,
+  "flakyMisses" : 0,
+  "found" : [
+    {
+      "address" : "192.168.64.4",
+      "kind" : "colour",
+      "model" : "ESP01_SHRGB1C_31",
+      "name" : "Light 1",
+      "range" : "2200-6500"
+    }
+  ],
+  "goveeChecks" : "passed",
+  "goveeFound" : 1,
+  "iansSetupChecks" : "passed",
+  "iansTiles" : [
+    "Other lights: Lamp [Govee]",
+    "Other lights: Light 1 [WiZ]",
+    "Other lights: Light 2 [WiZ]",
+    "Other lights: Light 3 [WiZ]",
+    "Other lights: Light 4 [WiZ]",
+    "Other lights: Light 5 [WiZ]",
+    "Other lights: Light 6 [WiZ]",
+    "Other lights: Light 7 [WiZ]",
+    "Other lights: Light 8 [WiZ]",
+    "Plugs: Desk plug [plug]"
+  ],
+  "lostAnswerMisses" : 0,
+  "networkSearchFoundIt" : true,
+  "pressureTest" : [
+    "== Pressure test (lit lights only; nothing that was off is switched on)",
+    "OK   10 fast taps on each light end on, exactly as before",
+    "OK   Fast drag on all lit lights ends at 67%",
+    "OK   Group off\/on twice comes back at 67%",
+    "OK   Mood puts each light back exactly",
+    "OK   All off: lights and screen off",
+    "OK   Undo puts each light back exactly",
+    "Pressure test: all passed"
+  ],
+  "problems" : [
+
+  ],
+  "result" : "all passed",
+  "staleOverrides" : 0,
+  "widgetChecks" : "passed"
+}

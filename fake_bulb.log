@@ -1,0 +1,158 @@
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getSystemConfig {}
+0.0.0.0<-192.168.64.4 getModelConfig {}
+0.0.0.0<-192.168.64.4 setUserConfig {"fadeIn": 0, "fadeOut": 0}
+0.0.0.0<-192.168.64.4 getUserConfig {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setUserConfig {"fadeIn": 500, "fadeOut": 500}
+0.0.0.0<-192.168.64.4 getUserConfig {}
+0.0.0.0<-192.168.64.4 setPilot {"b": 128, "dimming": 80, "g": 0, "r": 255, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"b": 128, "dimming": 80, "g": 0, "r": 255, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"b": 128, "dimming": 80, "g": 0, "r": 255, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 42, "state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 42, "sceneId": 5, "speed": 150, "state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 47, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 50, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 50, "state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 40, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 30, "state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"b": 255, "dimming": 30, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 80, "state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 80, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 75, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 65, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 60, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 55, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 50, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 45, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 40, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"b": 255, "dimming": 37, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"b": 0, "c": 15, "dimming": 70, "g": 35, "r": 78, "state": true, "w": 125}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 setPilot {"state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 setPilot {"state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.4 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 setPilot {"state": true}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"b": 0, "c": 15, "dimming": 70, "g": 35, "r": 78, "state": true, "w": 125}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": false}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"b": 0, "c": 15, "dimming": 70, "g": 35, "r": 78, "state": true, "w": 125}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 getPilot {}
+0.0.0.0<-192.168.64.4 setPilot {"state": true}
+0.0.0.0<-192.168.64.4 getPilot {}
