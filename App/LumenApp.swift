@@ -49,6 +49,7 @@ final class Router {
         case findLights
         case checkLights
         case homeLight(String)
+        case lightSettings(String)
 
         var id: String {
             switch self {
@@ -62,6 +63,7 @@ final class Router {
             case .findLights: "find-lights"
             case .checkLights: "check-lights"
             case .homeLight(let id): "home-light-\(id)"
+            case .lightSettings(let id): "light-settings-\(id)"
             }
         }
     }

@@ -84,7 +84,7 @@ struct RoomEditor: View {
                 }
                 if !model.bulbs.isEmpty {
                     Section("Lights in this room") {
-                        ForEach(model.bulbs) { bulb in
+                        ForEach(model.home.shownBulbs) { bulb in
                             Button {
                                 if members.contains(bulb.id) { members.remove(bulb.id) } else { members.insert(bulb.id) }
                             } label: {
@@ -127,7 +127,7 @@ struct RoomEditor: View {
                 if let existing {
                     name = existing.name
                     symbol = existing.symbol
-                    members = Set(model.bulbs.filter { $0.roomID == existing.id }.map(\.id))
+                    members = Set(model.home.shownBulbs.filter { $0.roomID == existing.id }.map(\.id))
                 }
             }
         }
@@ -143,7 +143,7 @@ struct RoomEditor: View {
         } else {
             room = model.addRoom(name: name, symbol: symbol)
         }
-        for bulb in model.bulbs {
+        for bulb in model.home.shownBulbs {
             if members.contains(bulb.id) {
                 if bulb.roomID != room.id { model.move(bulb.id, to: room.id) }
             } else if bulb.roomID == room.id {

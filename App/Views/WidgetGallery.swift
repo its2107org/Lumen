@@ -10,6 +10,18 @@ struct WidgetGallery: View {
         let living = rooms.first
         let bedroom = rooms.dropFirst().first ?? living
         ScrollView {
+            if ProcessInfo.processInfo.arguments.contains("-LumenDemoLightsWidget") {
+                VStack(spacing: 18) {
+                    tile(width: 364, height: 170) { LightsWidgetView(home: home, layout: .medium) }
+                    HStack(spacing: 22) {
+                        tile(width: 170, height: 170) { LightsWidgetView(home: home, layout: .small) }
+                        Spacer().frame(width: 172)
+                    }
+                    tile(width: 364, height: 382) { LightsWidgetView(home: home, layout: .large) }
+                }
+                .padding(.top, 60)
+                .frame(maxWidth: .infinity)
+            } else {
             VStack(spacing: 18) {
                 tile(width: 364, height: 170) { DimmerWidgetView(room: living, home: home, layout: .medium) }
                 HStack(spacing: 22) {
@@ -26,6 +38,7 @@ struct WidgetGallery: View {
             }
             .padding(.top, 60)
             .frame(maxWidth: .infinity)
+            }
         }
         .background(LinearGradient(colors: [Color(red: 0.55, green: 0.6, blue: 0.8), Color(red: 0.85, green: 0.7, blue: 0.75)],
                                    startPoint: .top, endPoint: .bottom).ignoresSafeArea())

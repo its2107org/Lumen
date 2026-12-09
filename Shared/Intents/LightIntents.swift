@@ -220,6 +220,16 @@ struct RoomWidgetConfiguration: WidgetConfigurationIntent {
     init() {}
 }
 
+struct LightsWidgetConfiguration: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Lights and moods"
+    static let description = IntentDescription("Choose which lights this widget shows, or leave empty for all of them.")
+
+    @Parameter(title: "Lights", description: "Pick lights in the order to show them, or leave empty for all, room by room.")
+    var lights: [LightEntity]?
+
+    init() {}
+}
+
 /// Used by widget buttons: toggles a room without opening the app.
 struct WidgetToggleRoomIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Toggle Room"

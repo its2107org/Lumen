@@ -37,6 +37,8 @@ struct RootView: View {
                 CheckLightsView()
             case .homeLight(let id):
                 HomeLightSheet(id: id)
+            case .lightSettings(let id):
+                NavigationStack { BulbDetailView(bulbID: id) }
             }
         }
         .tint(.accentColor)

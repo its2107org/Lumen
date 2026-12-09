@@ -257,6 +257,9 @@ struct Bulb: Codable, Identifiable, Hashable {
     var signal: Int?
     /// Why the last change didn't work, if it didn't. Cleared when a change works.
     var issue: LightIssue? = nil
+    /// Combined with another bulb (e.g. two bulbs in one lamp): that bulb's id. This one then has no tile
+    /// of its own and does whatever that one is told.
+    var joinedTo: String? = nil
 
     /// One line for under the light's name.
     var statusLine: String {
@@ -308,8 +311,28 @@ struct HomeSetup: Codable, Hashable {
     var moods: [Mood] = []
     var favouriteColours: [RGB] = RGB.defaultFavourites
 
+    /// The lights as shown: a bulb combined into another isn't listed on its own.
+    var shownBulbs: [Bulb] { bulbs.filter { $0.joinedTo == nil } }
+
+    /// The other bulbs combined into this one.
+    func partners(of id: String) -> [Bulb] { bulbs.filter { $0.joinedTo == id } }
+
+    /// The same lights plus every bulb combined into them, so combined bulbs always move together.
+    func withPartners(_ ids: [String]) -> [String] {
+        let wanted = Set(ids)
+        return ids + bulbs.filter { bulb in bulb.joinedTo.map { wanted.contains($0) } == true && !wanted.contains(bulb.id) }.map(\.id)
+    }
+
+    func withPartners(_ changes: [String: LightChange]) -> [String: LightChange] {
+        var all = changes
+        for bulb in bulbs where all[bulb.id] == nil {
+            if let lead = bulb.joinedTo, let change = changes[lead] { all[bulb.id] = change }
+        }
+        return all
+    }
+
     func bulbs(in room: Room?) -> [Bulb] {
-        bulbs.filter { $0.roomID == room?.id }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        bulbs.filter { $0.roomID == room?.id && $0.joinedTo == nil }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     func bulbs(inRoomID id: UUID?) -> [Bulb] {

@@ -600,7 +600,8 @@ final class LightsModel {
     }
 
     func apply(_ changes: [String: LightChange]) {
-        var changes = sendThroughHome(changes)
+        // Bulbs combined into one light always get the same change.
+        var changes = sendThroughHome(home.withPartners(changes))
         guard !changes.isEmpty else { return }
         // A light whose last brightness or colour change never reached it (a newer tap replaced it in
         // flight) gets its whole look when switched on, not just "on", so it can't come back as it was before.
@@ -693,7 +694,7 @@ final class LightsModel {
     func preview(_ change: LightChange, to ids: [String]) {
         quietUntil = Date().addingTimeInterval(3)
         changeCounter += 1
-        let ids = Array(sendThroughHome(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), showOnly: true).keys)
+        let ids = Array(sendThroughHome(Dictionary(home.withPartners(ids).map { ($0, change) }, uniquingKeysWith: { a, _ in a }), showOnly: true).keys)
         for index in home.bulbs.indices where ids.contains(home.bulbs[index].id) {
             let bulb = home.bulbs[index]
             let next = change.applied(to: bulb.state)
@@ -836,14 +837,40 @@ final class LightsModel {
         }
     }
 
+    /// Combines a bulb into another (e.g. two bulbs in one lamp): one tile, one switch, one brightness.
+    /// The added bulb takes the other's room and its look straight away.
+    func combine(_ bulbID: String, into leadID: String) {
+        guard bulbID != leadID, let lead = bulb(leadID), lead.joinedTo == nil, bulb(bulbID) != nil else { return }
+        update { home in
+            for other in home.bulbs.indices where home.bulbs[other].id == bulbID || home.bulbs[other].joinedTo == bulbID {
+                // Anything already combined into the added bulb comes along.
+                home.bulbs[other].joinedTo = leadID
+                home.bulbs[other].roomID = lead.roomID
+            }
+        }
+        newLightIDs.removeAll { $0 == bulbID }
+        apply([bulbID: .state(lead.state)])
+    }
+
+    /// Makes a combined bulb a light of its own again.
+    func separate(_ bulbID: String) {
+        update { home in
+            if let index = home.bulbs.firstIndex(where: { $0.id == bulbID }) { home.bulbs[index].joinedTo = nil }
+        }
+    }
+
     func move(_ bulbID: String, to roomID: UUID?) {
         if roomID != nil { newLightIDs.removeAll { $0 == bulbID } }
+        // Bulbs combined into this one move with it.
+        let ids = home.withPartners([bulbID])
         update { home in
-            if let index = home.bulbs.firstIndex(where: { $0.id == bulbID }) { home.bulbs[index].roomID = roomID }
+            for index in home.bulbs.indices where ids.contains(home.bulbs[index].id) { home.bulbs[index].roomID = roomID }
         }
-        if let moved = self.bulb(bulbID), let room = home.room(roomID), let twin = HomeHub.shared.twin(for: moved) {
-            HomeHub.shared.link(bulbID, to: twin.id)
-            HomeHub.shared.move(twin.id, toRoomNamed: room.name)
+        for id in ids {
+            if let moved = self.bulb(id), let room = home.room(roomID), let twin = HomeHub.shared.twin(for: moved) {
+                HomeHub.shared.link(id, to: twin.id)
+                HomeHub.shared.move(twin.id, toRoomNamed: room.name)
+            }
         }
     }
 
@@ -852,6 +879,8 @@ final class LightsModel {
         misses[bulb.id] = nil
         update { home in
             home.bulbs.removeAll { $0.id == bulb.id }
+            // Bulbs that were combined into it become lights of their own again.
+            for index in home.bulbs.indices where home.bulbs[index].joinedTo == bulb.id { home.bulbs[index].joinedTo = nil }
             for index in home.moods.indices { home.moods[index].settings[bulb.id] = nil }
         }
     }

@@ -178,6 +178,8 @@ enum LightControl {
                                onResult: (@Sendable (String, LightResult) -> Void)? = nil) async -> (HomeSetup, Report) {
         var home = home
         var report = Report()
+        // Bulbs combined into one light always get the same change.
+        let changes = home.withPartners(changes)
         let targets = home.bulbs.filter { changes[$0.id] != nil }
         guard !targets.isEmpty else { return (home, report) }
         if showFirst {
@@ -481,7 +483,7 @@ enum LightControl {
         if roomID == RoomEntity.everywhereID { return home.bulbs.map(\.id) }
         if roomID.hasPrefix(lightsPrefix) {
             let picked = Set(roomID.dropFirst(lightsPrefix.count).split(separator: ",").map(String.init))
-            return home.bulbs.filter { picked.contains($0.id) }.map(\.id)
+            return home.withPartners(home.bulbs.filter { picked.contains($0.id) }.map(\.id))
         }
         return home.bulbs.filter { $0.roomID?.uuidString == roomID }.map(\.id)
     }

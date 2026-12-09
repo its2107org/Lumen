@@ -64,7 +64,8 @@ struct LightEntity: AppEntity, Identifiable {
     static func all() -> [LightEntity] {
         let home = HomeStore.load()
         func key(_ bulb: Bulb) -> (String, String) { (home.room(bulb.roomID)?.name ?? "~", bulb.name) }
-        return home.bulbs
+        // Bulbs combined into another are part of that light, not lights of their own.
+        return home.shownBulbs
             .sorted { first, second in key(first) < key(second) }
             .map { bulb in LightEntity(id: bulb.id, name: bulb.name, roomName: home.room(bulb.roomID)?.name) }
     }

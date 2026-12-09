@@ -12,7 +12,7 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section("Lights") {
-                    ForEach(model.bulbs) { bulb in
+                    ForEach(model.home.shownBulbs) { bulb in
                         NavigationLink {
                             BulbDetailView(bulbID: bulb.id)
                         } label: {
@@ -22,7 +22,8 @@ struct SettingsView: View {
                                     .frame(width: 24)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(bulb.name)
-                                    Text(model.home.room(bulb.roomID)?.name ?? "No room")
+                                    Text((model.home.room(bulb.roomID)?.name ?? "No room")
+                                         + (model.home.partners(of: bulb.id).isEmpty ? "" : " · \(model.home.partners(of: bulb.id).count + 1) bulbs"))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -134,6 +135,7 @@ struct BulbDetailView: View {
                 Section {
                     Button { model.identify(bulb) } label: { Label("Flash to find it", systemImage: "light.max") }
                 }
+                combineSection(bulb)
                 if !bulb.reachable {
                     Section { Label("Not responding", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                 }
@@ -153,6 +155,38 @@ struct BulbDetailView: View {
             }
         } else {
             ContentUnavailableView("Light removed", systemImage: "lightbulb.slash")
+        }
+    }
+
+    /// Two bulbs in one lamp: combined, they show as one light and always change together.
+    @ViewBuilder
+    private func combineSection(_ bulb: Bulb) -> some View {
+        let partners = model.home.partners(of: bulb.id)
+        let others = model.home.shownBulbs.filter { $0.id != bulb.id && !LightLink.isGovee($0.id) }
+        if !LightLink.isGovee(bulb.id) && (!partners.isEmpty || !others.isEmpty) {
+            Section {
+                ForEach(partners) { partner in
+                    HStack {
+                        Label(partner.name, systemImage: partner.symbol)
+                        Spacer()
+                        Button("Separate") { model.separate(partner.id) }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                if !others.isEmpty {
+                    Menu {
+                        ForEach(others) { other in
+                            Button(other.name) { model.combine(other.id, into: bulb.id) }
+                        }
+                    } label: {
+                        Label("Combine with another bulb", systemImage: "plus.circle")
+                    }
+                }
+            } header: {
+                Text(partners.isEmpty ? "Combine" : "Combined with")
+            } footer: {
+                Text("For two bulbs in one lamp: they show as one light and always change together.")
+            }
         }
     }
 }

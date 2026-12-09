@@ -6,6 +6,7 @@ import WidgetKit
 struct LumenWidgets: WidgetBundle {
     var body: some Widget {
         RoomsWidget()
+        LightsWidget()
         MoodsWidget()
         RoomWidget()
         DimmerWidget()
@@ -138,6 +139,51 @@ struct RoomsWidgetView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+}
+
+// MARK: - Lights and moods widget
+
+struct LightsEntry: TimelineEntry {
+    let date: Date
+    let home: HomeSetup
+    let picked: [String]
+}
+
+struct LightsProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> LightsEntry { LightsEntry(date: .now, home: WidgetSample.home, picked: []) }
+
+    func snapshot(for configuration: LightsWidgetConfiguration, in context: Context) async -> LightsEntry {
+        let home = HomeStore.load()
+        return LightsEntry(date: .now, home: home.bulbs.isEmpty && context.isPreview ? WidgetSample.home : home,
+                           picked: configuration.lights?.map(\.id) ?? [])
+    }
+
+    func timeline(for configuration: LightsWidgetConfiguration, in context: Context) async -> Timeline<LightsEntry> {
+        let entry = LightsEntry(date: .now, home: HomeStore.load(), picked: configuration.lights?.map(\.id) ?? [])
+        return Timeline(entries: [entry], policy: .after(.now.addingTimeInterval(30 * 60)))
+    }
+}
+
+struct LightsWidget: Widget {
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: "LumenLights", intent: LightsWidgetConfiguration.self, provider: LightsProvider()) { entry in
+            LightsWidgetEntryView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Lights and moods")
+        .description("Each light with an on/off tap, and your moods.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+struct LightsWidgetEntryView: View {
+    let entry: LightsEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        LightsWidgetView(home: entry.home, picked: entry.picked,
+                         layout: family == .systemSmall ? .small : family == .systemLarge ? .large : .medium)
     }
 }
 

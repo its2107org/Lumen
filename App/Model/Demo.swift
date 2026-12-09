@@ -38,6 +38,14 @@ enum Demo {
         if arguments.contains("-LumenDemoMood") { router.sheet = .newMood }
         if arguments.contains("-LumenDemoAutomations") { router.sheet = .automations }
         if arguments.contains("-LumenDemoCheck") { router.sheet = .checkLights }
+        if arguments.contains("-LumenDemoCombine"), let bedroom {
+            // Two bulbs in one lamp: the bedside pair combined into one light.
+            let pair = model.bulbs(in: bedroom)
+            if pair.count >= 2 {
+                model.combine(pair[1].id, into: pair[0].id)
+                router.sheet = .lightSettings(pair[0].id)
+            }
+        }
     }
 
     static func sampleHome() -> HomeSetup {
@@ -242,6 +250,43 @@ enum SelfTest {
         await newFirmwareChecks(&report, &problems, flakyHome: flakyHome)
         await goveeChecks(&report, &problems)
         await iansSetupChecks(&report, &problems, realBulbID: bulb.id)
+
+        // Two bulbs in one lamp: combined, they show as one tile and always change together.
+        do {
+            var pair = HomeSetup()
+            let room = Room(id: UUID(), name: "Lamp room", symbol: "lamp.floor.fill")
+            pair.rooms = [room]
+            func make(_ id: String, _ joined: String?) -> Bulb {
+                var bulb = Bulb(id: id, name: id, address: "", kind: .colour, model: "", minKelvin: 2200, maxKelvin: 6500,
+                                roomID: room.id, state: .default, reachable: true, signal: nil)
+                bulb.joinedTo = joined
+                return bulb
+            }
+            pair.bulbs = [make("lead", nil), make("second", "lead"), make("other", nil)]
+            if pair.bulbs(in: room).map(\.id) != ["lead", "other"] { problems.append("combined bulb still listed on its own") }
+            if Set(pair.withPartners(["lead"])) != ["lead", "second"] { problems.append("combined bulb not included with its light") }
+            if Set(LightControl.ids(forRoom: LightControl.lightsPrefix + "lead", in: pair)) != ["lead", "second"] { problems.append("widget pick misses the combined bulb") }
+            if pair.withPartners(["lead": LightChange.power(false)])["second"] != .power(false) { problems.append("combined bulb doesn't get the change") }
+            if pair.shownBulbs.count != 2 { problems.append("combined bulbs shown twice") }
+        }
+        let litPair = model.bulbs.filter { !LightLink.isGovee($0.id) && $0.reachable && $0.joinedTo == nil }.prefix(2).map(\.id)
+        if litPair.count == 2 {
+            model.combine(litPair[1], into: litPair[0])
+            try? await Task.sleep(for: .seconds(3))
+            for turnOn in [false, true] {
+                model.apply(.power(turnOn), to: [litPair[0]])
+                try? await Task.sleep(for: .seconds(4))
+                for id in litPair {
+                    guard let bulb = model.bulb(id) else { continue }
+                    var state: Bool?
+                    for _ in 0..<5 where state == nil { state = await WizLink.getPilot(bulb.address)?["state"] as? Bool }
+                    if state != turnOn { problems.append("combined bulb \(bulb.name) didn't switch \(turnOn ? "on" : "off") with its light") }
+                }
+            }
+            if MainPage.tiles().contains(where: { $0.id == litPair[1] }) { problems.append("combined bulb has its own tile") }
+            model.separate(litPair[1])
+            report["combineChecks"] = "ran"
+        }
 
         // The bench's pressure test, against the pretend lights (one set to a colour-and-white mix, as Ian's are).
         _ = await WizLink.send("setPilot", params: ["state": true, "dimming": 70, "r": 78, "g": 35, "b": 0, "c": 15, "w": 125],
