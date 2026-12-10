@@ -314,9 +314,19 @@ enum SelfTest {
         // The bench's pressure test, against the pretend lights (one set to a colour-and-white mix, as Ian's are).
         _ = await WizLink.send("setPilot", params: ["state": true, "dimming": 70, "r": 78, "g": 35, "b": 0, "c": 15, "w": 125],
                                to: bulb.address, schedule: WizLink.patientSchedule)
-        await model.refreshNow()
-        try? await Task.sleep(for: .seconds(2.5))
-        await model.refreshNow()
+        // The screen follows a change made outside the app once the last change from the app is a few
+        // seconds old (lights can report their old look briefly); wait for that, up to 12 seconds.
+        var followed = false
+        var waited = 0.0
+        while !followed && waited < 12 {
+            await model.refreshNow()
+            let reading = await WizLink.getPilot(bulb.address)
+            let screen = model.bulb(bulb.id)?.state
+            followed = reading.map { LightState(pilot: $0, fallback: screen ?? .default) }.map { $0.summary == screen?.summary && $0.brightness == screen?.brightness } ?? false
+            if !followed { try? await Task.sleep(for: .seconds(1.5)); waited += 1.5 }
+        }
+        report["screenFollowedSeconds"] = followed ? waited : -1
+        if !followed { problems.append("screen didn't follow a change made outside the app within 12 s") }
         let pressure = await RealCheck.pressureTest()
         report["pressureTest"] = pressure
         if !pressure.contains("Pressure test: all passed") {
