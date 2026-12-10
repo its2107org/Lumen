@@ -111,7 +111,7 @@ enum SelfTest {
         if LightKind(moduleName: "ESP01_SHRGB1C_31") != .colour { problems.append("colour model not recognised") }
         if LightKind(moduleName: "ESP15_SHTW1_01I") != .tunableWhite { problems.append("tunable white model not recognised") }
         if LightKind(moduleName: "ESP06_SHDW9_01") != .dimmable { problems.append("dimmable model not recognised") }
-        let warm = LightState(on: true, brightness: 5, mode: .white(kelvin: 2700)).pilotParams(for: .colour)
+        let warm = LightState(on: true, brightness: 5, mode: .white(kelvin: 2700)).pilotParams(for: .tunableWhite)
         if warm["dimming"] as? Int != 10 || warm["temp"] as? Int != 2700 { problems.append("white message wrong: \(warm)") }
         // A colour-and-white mix (as a real light reported it) keeps its exact channels and dimmer, so
         // putting it back is exact, and changing brightness only changes the dimmer.
@@ -344,6 +344,9 @@ enum SelfTest {
         let hubPort: UInt16 = 38921
         guard HubService.shared.start(port: hubPort) else { problems.append("hub couldn't listen"); return }
         let savedHub = HubLink.address
+        // Put back exactly as found afterwards (these changes go round the app, so the screen never changes).
+        var before: [String: Any]?
+        for _ in 0..<5 where before == nil { before = await WizLink.getPilot(light.address) }
         HubLink.port = hubPort
         HubLink.remember("127.0.0.1")
         defer { HubLink.port = WizLink.port; HubLink.remember(savedHub) }
@@ -382,7 +385,7 @@ enum SelfTest {
             if (answer?["result"] as? [String: Any])?[HubLink.marker] == nil { problems.append("hub doesn't answer a search") }
         }
         report["hubRelayed"] = HubService.shared.relayed
-        _ = await LightControl.apply(.state(light.state), to: [light.id], in: LightsModel.shared.home)
+        if let before { await WizLink.setPilot(RealCheck.restoreParams(before), on: light.address, key: light.id, schedule: WizLink.patientSchedule) }
     }
 
     @MainActor
