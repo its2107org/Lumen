@@ -125,7 +125,7 @@ final class LightsModel {
             guard isAway || goveeViaHome.contains(bulb.id) else { continue }
             guard let change = changes[bulb.id], let twin = twin(bulb) else { continue }
             rest[bulb.id] = nil
-            home.bulbs[index].state = change.applied(to: bulb.state)
+            home.bulbs[index].state = change.applied(to: bulb.state, kind: bulb.kind)
             let state = home.bulbs[index].state
             switch change {
             case .power(let on): hub.setPower(twin.id, on: on)
@@ -156,7 +156,7 @@ final class LightsModel {
         for index in merged.bulbs.indices {
             guard let twin = twin(merged.bulbs[index]) else { continue }
             merged.bulbs[index].state.on = twin.isOn
-            if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(10, twin.brightness); merged.bulbs[index].state.mix = nil }
+            if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(1, twin.brightness); merged.bulbs[index].state.mix = nil }
             merged.bulbs[index].reachable = true
             merged.bulbs[index].issue = nil
         }
@@ -542,7 +542,7 @@ final class LightsModel {
                     goveeViaHome.insert(bulb.id)
                     if merged.bulbs[index].state.on != twin.isOn || !merged.bulbs[index].reachable { visibleChange = true }
                     merged.bulbs[index].state.on = twin.isOn
-                    if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(10, twin.brightness) }
+                    if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(1, twin.brightness) }
                     merged.bulbs[index].reachable = true
                     merged.bulbs[index].issue = nil
                     continue
@@ -655,7 +655,7 @@ final class LightsModel {
             let bulb = home.bulbs[index]
             guard let change = changes[bulb.id] else { continue }
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
-            let next = change.applied(to: bulb.state)
+            let next = change.applied(to: bulb.state, kind: bulb.kind)
             home.bulbs[index].state = next
             intended[bulb.id] = next
             let ticket = Sequencer.next(for: bulb.id)
@@ -731,7 +731,7 @@ final class LightsModel {
         let ids = Array(sendThroughHome(Dictionary(home.withPartners(ids).map { ($0, change) }, uniquingKeysWith: { a, _ in a }), showOnly: true).keys)
         for index in home.bulbs.indices where ids.contains(home.bulbs[index].id) {
             let bulb = home.bulbs[index]
-            let next = change.applied(to: bulb.state)
+            let next = change.applied(to: bulb.state, kind: bulb.kind)
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
             home.bulbs[index].state = next
             holdLook[bulb.id] = Date().addingTimeInterval(6)

@@ -25,6 +25,11 @@ struct LightControlSheet: View {
     private var lead: Bulb? { lights.first { $0.state.on } ?? lights.first }
     private var state: LightState { lead?.state ?? .default }
     private var isOn: Bool { lights.contains { $0.state.on } }
+    /// Below 10% where any of these lights can go there (scenes stop at 10).
+    private var lowestBrightness: Int {
+        if case .scene = state.mode { return 10 }
+        return lights.filter(\.kind.hasBrightness).map(\.kind.lowestBrightness).min() ?? 10
+    }
 
     private var tabs: [ControlTab] {
         var tabs: [ControlTab] = []
@@ -45,6 +50,7 @@ struct LightControlSheet: View {
                             isOn: isOn,
                             colors: state.displayColors,
                             darkFill: state.isDarkColour,
+                            lowest: lowestBrightness,
                             onChange: { model.preview(.brightness($0), to: ids) },
                             onCommit: { model.commit(.brightness($0), to: ids) }
                         )
@@ -213,6 +219,8 @@ struct BrightnessSlider: View {
     let isOn: Bool
     let colors: [Color]
     var darkFill = false
+    /// The dimmest setting allowed (10, or 1 for lights that can go lower).
+    var lowest = 10
     let onChange: (Int) -> Void
     let onCommit: (Int) -> Void
 
@@ -224,7 +232,7 @@ struct BrightnessSlider: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let fraction = (shown - 10) / 90
+            let fraction = (shown - Double(lowest)) / Double(100 - lowest)
             ZStack(alignment: .leading) {
                 Rectangle().fill(.regularMaterial)
                 Rectangle()
@@ -251,8 +259,8 @@ struct BrightnessSlider: View {
                     .onChanged { drag in
                         let base = dragValue == nil ? Double(value) : startValue
                         if dragValue == nil { startValue = base }
-                        let delta = drag.translation.width / width * 90
-                        let next = min(100, max(10, base + delta))
+                        let delta = drag.translation.width / width * Double(100 - lowest)
+                        let next = min(100, max(Double(lowest), base + delta))
                         if Int(next.rounded()) != Int(shown.rounded()) {
                             onChange(Int(next.rounded()))
                         }
@@ -273,7 +281,7 @@ struct BrightnessSlider: View {
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: onCommit(min(100, value + 10))
-            case .decrement: onCommit(max(10, value - 10))
+            case .decrement: onCommit(max(lowest, value - 10))
             @unknown default: break
             }
         }

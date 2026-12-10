@@ -33,6 +33,9 @@ enum LightKind: String, Codable, Hashable {
     var hasWhiteTuning: Bool { self == .colour || self == .tunableWhite || self == .lamp }
     var hasBrightness: Bool { self != .plug }
     var hasScenes: Bool { self != .plug && self != .lamp }
+    /// The dimmest it can go. WiZ's own dimmer stops at 10%; a WiZ colour bulb goes lower by also
+    /// turning down its colour and white channels, and a Govee lamp goes down to 1% by itself.
+    var lowestBrightness: Int { self == .colour || self == .lamp ? 1 : 10 }
 
     var label: String {
         switch self {
@@ -54,7 +57,8 @@ enum LightMode: Codable, Hashable {
 /// Everything about how one light looks right now.
 struct LightState: Codable, Hashable {
     var on: Bool
-    /// 10 to 100 per cent (WiZ lights don't go lower than 10).
+    /// 1 to 100 per cent. WiZ's dimmer stops at 10, so below that a WiZ colour bulb stays at 10 and
+    /// its channels are turned down instead (see `lowChannels`).
     var brightness: Int
     var mode: LightMode
     /// For a light mixing colour and white (as the WiZ app and Apple Home set them): the red, green,
@@ -78,6 +82,12 @@ struct LightState: Codable, Hashable {
         var params: [String: Any] = ["state": true]
         if kind == .plug { return params }
         params["dimming"] = min(100, max(10, brightness))
+        if kind == .lamp { params["dimming"] = min(100, max(1, brightness)) }
+        if kind == .colour, let low = lowChannels {
+            // Below WiZ's 10% floor: dimmer at 10, every channel turned down in step.
+            for (key, value) in zip(["r", "g", "b", "c", "w"], low) { params[key] = value }
+            return params
+        }
         switch mode {
         case .white(let kelvin):
             if kind.hasColour, let mix, mix.count == 5 {
@@ -111,6 +121,32 @@ struct LightState: Codable, Hashable {
             if WizScene.find(id)?.isDynamic == true { params["speed"] = min(200, max(10, speed)) }
         }
         return params
+    }
+
+    /// For a WiZ colour bulb set below 10%: the five channels (red, green, blue, cool, warm) to send
+    /// with the dimmer at 10. Nil at 10% and above, and for scenes (they have no channels to turn down).
+    var lowChannels: [Int]? {
+        guard brightness < 10 else { return nil }
+        let full: [Double]
+        if let mix, mix.count == 5 {
+            let top = Double(max(mix.max() ?? 1, 1))
+            full = mix.map { Double($0) * 255 / top }
+        } else {
+            switch mode {
+            case .white(let kelvin):
+                // Warm white channel for warm, cool white channel for cool, blended in between.
+                let cool = min(1, max(0, Double(kelvin - 2700) / 3800))
+                let top = max(cool, 1 - cool)
+                full = [0, 0, 0, 255 * cool / top, 255 * (1 - cool) / top]
+            case .colour(let red, let green, let blue):
+                let top = Double(max(red, green, blue, 1))
+                full = [Double(red), Double(green), Double(blue)].map { $0 * 255 / top } + [0, 0]
+            case .scene:
+                return nil
+            }
+        }
+        let share = Double(max(1, brightness)) / 10
+        return full.map { value in value > 0 ? max(1, Int((value * share).rounded())) : 0 }
     }
 
     /// Rough warm/cool match for a colour, for lights that can only do white.
@@ -160,8 +196,19 @@ struct LightState: Codable, Hashable {
             if let value = pilot[key] as? Double { return Int(value) }
             return nil
         }
+        // A WiZ colour bulb Lumen set below 10% reports the dimmer at 10 and the turned-down channels:
+        // that's still the same low setting, so it's kept as it was set (and goes back up exactly).
+        if let low = fallback.lowChannels, (int("dimming") ?? 10) == 10, (int("sceneId") ?? 0) == 0, pilot["temp"] == nil {
+            let read = ["r", "g", "b", "c", "w"].map { int($0) ?? 0 }
+            let switchedOff = (pilot["state"] as? Bool) == false && read.allSatisfy { $0 == 0 }
+            if switchedOff || zip(read, low).allSatisfy({ abs($0 - $1) <= 2 }) {
+                self = fallback
+                if let state = pilot["state"] as? Bool { on = state }
+                return
+            }
+        }
         on = (pilot["state"] as? Bool) ?? fallback.on
-        brightness = min(100, max(10, int("dimming") ?? fallback.brightness))
+        brightness = min(100, max(1, int("dimming") ?? fallback.brightness))
         let sceneID = int("sceneId") ?? 0
         let red = int("r") ?? 0, green = int("g") ?? 0, blue = int("b") ?? 0
         let cool = int("c") ?? 0, warm = int("w") ?? 0

@@ -181,7 +181,7 @@ enum GoveeLink {
     static func pilot(fromStatus data: [String: Any]) -> [String: Any] {
         func int(_ value: Any?) -> Int? { (value as? Int) ?? (value as? Double).map { Int($0) } }
         var pilot: [String: Any] = ["state": int(data["onOff"]) == 1]
-        pilot["dimming"] = min(100, max(10, int(data["brightness"]) ?? 100))
+        pilot["dimming"] = min(100, max(1, int(data["brightness"]) ?? 100))
         if let kelvin = int(data["colorTemInKelvin"]), kelvin > 0 {
             pilot["temp"] = kelvin
         } else if let color = data["color"] as? [String: Any] {

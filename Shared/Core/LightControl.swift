@@ -74,12 +74,19 @@ enum LightChange: Hashable {
 
     var isPowerOnly: Bool { if case .power = self { true } else { false } }
 
-    func applied(to state: LightState) -> LightState {
+    func applied(to state: LightState, kind: LightKind) -> LightState {
         var next = state
         switch self {
         case .power(let on): next.on = on
-        case .brightness(let value): next.on = true; next.brightness = min(100, max(10, value))
-        case .mode(let mode): next.on = true; next.mode = mode; next.mix = nil
+        case .brightness(let value):
+            next.on = true
+            // Scenes have no channels to turn down, so they stop at WiZ's 10%.
+            var lowest = kind.lowestBrightness
+            if case .scene = next.mode { lowest = max(10, lowest) }
+            next.brightness = min(100, max(lowest, value))
+        case .mode(let mode):
+            next.on = true; next.mode = mode; next.mix = nil
+            if case .scene = mode { next.brightness = max(10, next.brightness) }
         case .state(let full): next = full
         }
         return next
@@ -92,8 +99,12 @@ enum LightChange: Hashable {
             return ["state": on]
         case .brightness(let value):
             if bulb.kind == .plug { return ["state": true] }
+            // Below 10%, or coming back up from there, a WiZ colour bulb needs its channels too.
+            if bulb.kind == .colour, newState.lowChannels != nil || bulb.state.lowChannels != nil {
+                return newState.pilotParams(for: bulb.kind)
+            }
             // Only the dimmer changes: the light keeps its exact colour-and-white mix.
-            return ["state": true, "dimming": min(100, max(10, value))]
+            return ["state": true, "dimming": min(100, max(bulb.kind.lowestBrightness, value))]
         case .mode, .state:
             return newState.pilotParams(for: bulb.kind)
         }
@@ -187,7 +198,7 @@ enum LightControl {
             // puts back any light that didn't do it.
             var shown = home
             for index in shown.bulbs.indices {
-                if let change = changes[shown.bulbs[index].id] { shown.bulbs[index].state = change.applied(to: shown.bulbs[index].state) }
+                if let change = changes[shown.bulbs[index].id] { shown.bulbs[index].state = change.applied(to: shown.bulbs[index].state, kind: shown.bulbs[index].kind) }
             }
             HomeStore.saveInBackground(shown)
         }
@@ -297,7 +308,7 @@ enum LightControl {
         let results = await withTaskGroup(of: (String, LightState, LightResult).self) { group in
             for (position, bulb) in bulbs.enumerated() {
                 guard let change = changes[bulb.id] else { continue }
-                let newState = change.applied(to: bulb.state)
+                let newState = change.applied(to: bulb.state, kind: bulb.kind)
                 let params = change.params(for: bulb, newState: newState)
                 let ticket = tickets[bulb.id]
                 group.addTask {

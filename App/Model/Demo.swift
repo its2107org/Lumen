@@ -143,11 +143,33 @@ enum SelfTest {
         let echoed = mixed.pilotParams(for: .colour)
         if echoed["r"] as? Int != 78 || echoed["g"] as? Int != 35 || echoed["c"] as? Int != 15 || echoed["w"] as? Int != 125
             || echoed["dimming"] as? Int != 100 { problems.append("mixed light not put back exactly: \(echoed)") }
-        let dimmer = LightChange.brightness(80).applied(to: mixed)
+        let dimmer = LightChange.brightness(80).applied(to: mixed, kind: .colour)
         let mixBulb = Bulb(id: "x", name: "x", address: "127.0.0.1", kind: .colour, model: "", minKelvin: 2200, maxKelvin: 6500,
                            roomID: nil, state: mixed, reachable: true, signal: nil)
         let mixParams = LightChange.brightness(80).params(for: mixBulb, newState: dimmer)
         if mixParams["w"] != nil || mixParams["dimming"] as? Int != 80 { problems.append("mixed brightness message wrong: \(mixParams)") }
+        // Below 10%: WiZ colour bulbs keep the dimmer at 10 and turn their channels down; the lamp goes there itself.
+        let lowWhite = LightChange.brightness(5).applied(to: .default, kind: .colour).pilotParams(for: .colour)
+        if lowWhite["dimming"] as? Int != 10 || lowWhite["w"] as? Int != 128 || lowWhite["c"] as? Int != 0 || lowWhite["temp"] != nil {
+            problems.append("5% white message wrong: \(lowWhite)")
+        }
+        let lowMixed = LightChange.brightness(5).applied(to: mixed, kind: .colour)
+        let lowMixParams = LightChange.brightness(5).params(for: mixBulb, newState: lowMixed)
+        let lowSent = ["r", "g", "b", "c", "w"].map { lowMixParams[$0] as? Int ?? -1 }
+        if lowMixParams["dimming"] as? Int != 10 || lowSent != [80, 36, 0, 15, 128] { problems.append("5% mixed message wrong: \(lowMixParams)") }
+        let lowRead = LightState(pilot: ["state": true, "dimming": 10, "r": 80, "g": 36, "b": 0, "c": 15, "w": 128, "sceneId": 0], fallback: lowMixed)
+        if lowRead.brightness != 5 || lowRead.mix != mixed.mix { problems.append("5% reading not kept: \(lowRead.brightness) \(String(describing: lowRead.mix))") }
+        let offRead = LightState(pilot: ["state": false, "sceneId": 0], fallback: lowMixed)
+        if offRead.on || offRead.brightness != 5 || offRead.mix != mixed.mix { problems.append("5% light switched off lost its setting") }
+        var lowBulb = mixBulb
+        lowBulb.state = lowMixed
+        let upParams = LightChange.brightness(50).params(for: lowBulb, newState: LightChange.brightness(50).applied(to: lowMixed, kind: .colour))
+        if upParams["dimming"] as? Int != 50 || upParams["w"] as? Int != 125 || upParams["r"] as? Int != 78 { problems.append("back up from 5% wrong: \(upParams)") }
+        if LightChange.brightness(5).applied(to: .default, kind: .dimmable).brightness != 10 { problems.append("white-only bulb went below 10%") }
+        let lowLamp = LightChange.brightness(3).applied(to: .default, kind: .lamp).pilotParams(for: .lamp)
+        if lowLamp["dimming"] as? Int != 3 { problems.append("lamp 3% message wrong: \(lowLamp)") }
+        let lowScene = LightChange.brightness(5).applied(to: LightState(on: true, brightness: 50, mode: .scene(id: 6, speed: 100)), kind: .colour)
+        if lowScene.brightness != 10 { problems.append("scene went below 10%") }
         if dimmer.brightness != 80 || dimmer.mix != mixed.mix { problems.append("mixed brightness changed the mix") }
 
         // Discovery. If the build machine blocks the network search, fall back to asking it directly.
