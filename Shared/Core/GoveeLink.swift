@@ -118,6 +118,8 @@ enum GoveeLink {
     // MARK: Status and changes
 
     /// The light's state, in the same shape a WiZ light reports, so the rest of Lumen reads it the same way.
+    /// The lamp's Wi-Fi takes about two seconds to wake from a nap. The every-2-seconds status check keeps
+    /// asking quickly (so it never holds up the other lights) and allows several misses before giving up.
     static func getPilot(_ address: String, schedule: [TimeInterval] = WizLink.readSchedule) async -> [String: Any]? {
         if WizLink.offline { return nil }
         return await withCheckedContinuation { continuation in
