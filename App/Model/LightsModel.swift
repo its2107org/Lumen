@@ -117,11 +117,12 @@ final class LightsModel {
 
     /// Sends changes through Apple Home and returns the ones it couldn't take.
     private func sendThroughHome(_ changes: [String: LightChange], showOnly: Bool = false) -> [String: LightChange] {
-        guard isAway, !Demo.isDemo else { return changes }
+        guard isAway || !goveeViaHome.isEmpty, !Demo.isDemo else { return changes }
         var rest = changes
         let hub = HomeHub.shared
         for index in home.bulbs.indices {
             let bulb = home.bulbs[index]
+            guard isAway || goveeViaHome.contains(bulb.id) else { continue }
             guard let change = changes[bulb.id], let twin = twin(bulb) else { continue }
             rest[bulb.id] = nil
             home.bulbs[index].state = change.applied(to: bulb.state)
@@ -144,6 +145,11 @@ final class LightsModel {
         if rest.count != changes.count && !showOnly { scheduleSave() }
         return rest
     }
+
+    /// Govee lamps whose Wi-Fi is napping: until they answer again, they're switched through Apple Home
+    /// (the only lights ever sent that way at home).
+    @ObservationIgnored private(set) var goveeViaHome: Set<String> = []
+    static let goveeFallsBackToHome = true
 
     /// While away, shows what Apple Home says about lights that are in both.
     private func takeHomeStates(into merged: inout HomeSetup) {
@@ -527,6 +533,20 @@ final class LightsModel {
                 let govee = LightLink.isGovee(bulb.id)
                 if misses[bulb.id, default: 0] < (govee ? 6 : 2) && merged.bulbs[index].reachable { reachable = true }
                 if govee { lookForGoveeSoon() }
+            }
+            if LightLink.isGovee(bulb.id) {
+                if bulb.reachable {
+                    goveeViaHome.remove(bulb.id)
+                } else if !reachable, Self.goveeFallsBackToHome, let twin = twin(merged.bulbs[index]) {
+                    // Napping on Wi-Fi: show and switch it through Apple Home until it answers again.
+                    goveeViaHome.insert(bulb.id)
+                    if merged.bulbs[index].state.on != twin.isOn || !merged.bulbs[index].reachable { visibleChange = true }
+                    merged.bulbs[index].state.on = twin.isOn
+                    if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(10, twin.brightness) }
+                    merged.bulbs[index].reachable = true
+                    merged.bulbs[index].issue = nil
+                    continue
+                }
             }
             let old = merged.bulbs[index]
             if old.state != bulb.state || old.reachable != reachable || old.address != bulb.address { visibleChange = true }
