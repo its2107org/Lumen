@@ -225,6 +225,13 @@ final class LightsModel {
 
     /// Looks for Govee lights (with LAN Control on) and adds any new one, named and placed as in Apple Home.
     /// Skipped when every Govee light is already answering, and at most once a minute unless forced.
+    /// Looks for a Govee lamp that stopped answering, at most every 20 seconds.
+    private func lookForGoveeSoon() {
+        guard Date().timeIntervalSince(lastGoveeScan) > 20, !goveeSearching else { return }
+        Task { await findGovee(force: true) }
+    }
+    @ObservationIgnored private var goveeSearching = false
+
     func findGovee(force: Bool = false) async {
         guard !Demo.isDemo, onHomeNetwork else { return }
         let known = home.bulbs.filter { LightLink.isGovee($0.id) }
@@ -235,6 +242,9 @@ final class LightsModel {
                 return
             }
         }
+        guard !goveeSearching else { return }
+        goveeSearching = true
+        defer { goveeSearching = false }
         lastGoveeScan = Date()
         let found = await GoveeLink.scan(knownAddresses: known.map(\.address))
         var changed = false
@@ -507,12 +517,16 @@ final class LightsModel {
                 continue
             }
             // One missed answer can just be Wi-Fi; only call a light "not responding" after two in a row.
+            // A Govee lamp's Wi-Fi dozes, so it gets longer (about 12 seconds), and Lumen goes looking for it
+            // (it may also have moved address).
             var reachable = bulb.reachable
             if reachable {
                 misses[bulb.id] = nil
             } else {
                 misses[bulb.id, default: 0] += 1
-                if misses[bulb.id, default: 0] < 2 && merged.bulbs[index].reachable { reachable = true }
+                let govee = LightLink.isGovee(bulb.id)
+                if misses[bulb.id, default: 0] < (govee ? 6 : 2) && merged.bulbs[index].reachable { reachable = true }
+                if govee { lookForGoveeSoon() }
             }
             let old = merged.bulbs[index]
             if old.state != bulb.state || old.reachable != reachable || old.address != bulb.address { visibleChange = true }

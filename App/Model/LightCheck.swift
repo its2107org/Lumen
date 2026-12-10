@@ -150,6 +150,10 @@ final class LightCheck {
                 }
             }
         }
+        // The Govee lamp too: how quickly it answers over Wi-Fi, and whether it takes a change.
+        for bulb in model.bulbs where LightLink.isGovee(bulb.id) {
+            results.append(await Self.checkGovee(bulb))
+        }
         model.takeCheckResults(results)
         snapshot = await Self.takeSnapshot()
         finishedAt = Date()
@@ -169,6 +173,26 @@ final class LightCheck {
 
     /// Tests one light. The test change is "stay as you are" (the light's own current on/off), so
     /// nothing visibly changes.
+    /// A Govee lamp: reads it (it may need waking), then sends the state it's already in (nothing visible changes).
+    nonisolated static func checkGovee(_ bulb: Bulb) async -> LightResult {
+        var result = LightResult(id: bulb.id, name: bulb.name, address: bulb.address, signal: nil)
+        result.model = bulb.model
+        var start = Date()
+        let pilot = await GoveeLink.getPilot(bulb.address, schedule: WizLink.patientSchedule)
+        result.steps.append(Step(label: "Read", outcome: pilot == nil ? "no answer" : "answered", milliseconds: pilot == nil ? nil : elapsed(since: start)))
+        guard let pilot else {
+            result.verdict = .notReachable
+            return result
+        }
+        let isOn = pilot["state"] as? Bool ?? true
+        start = Date()
+        let outcome = await GoveeLink.setPilot(["state": isOn], on: bulb.address, key: "check-" + bulb.id, schedule: WizLink.patientSchedule)
+        let changeTime = elapsed(since: start)
+        result.steps.append(Step(label: "Change (stays \(isOn ? "on" : "off"))", outcome: describe(outcome), milliseconds: outcome.answered ? changeTime : nil))
+        if case .succeeded = outcome { result.verdict = changeTime > 1500 ? .slow : .works } else { result.verdict = .notReachable }
+        return result
+    }
+
     nonisolated static func check(_ light: LightResult, kind: LightKind) async -> LightResult {
         var result = light
         let address = light.address
