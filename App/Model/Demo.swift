@@ -338,9 +338,6 @@ enum SelfTest {
 
     /// Signing, honest results, the newest tap winning, lost answers and wrong-light protection.
     @MainActor
-    /// Ian's real setup: eight WiZ bulbs that Lumen hasn't named yet, the same eight in Apple Home under other
-    /// names, the Govee lamp and the Kasa plug. Each light must show once; home control must never use Apple
-    /// Home; a brightness drag must end where the finger stopped; a tap that ends a scroll must not count.
     /// The Mac mini hub, run here on a spare port: a change handed only to the hub reaches the light;
     /// one for a light the hub doesn't know, or an out-of-date one, doesn't; and the search finds the hub.
     private static func hubChecks(_ report: inout [String: Any], _ problems: inout [String], light: Bulb) async {
@@ -388,6 +385,10 @@ enum SelfTest {
         _ = await LightControl.apply(.state(light.state), to: [light.id], in: LightsModel.shared.home)
     }
 
+    @MainActor
+    /// Ian's real setup: eight WiZ bulbs that Lumen hasn't named yet, the same eight in Apple Home under other
+    /// names, the Govee lamp and the Kasa plug. Each light must show once; home control must never use Apple
+    /// Home; a brightness drag must end where the finger stopped; a tap that ends a scroll must not count.
     private static func iansSetupChecks(_ report: inout [String: Any], _ problems: inout [String], realBulbID: String) async {
         let model = LightsModel.shared
         let hub = HomeHub.shared
