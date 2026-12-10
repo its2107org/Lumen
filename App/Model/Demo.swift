@@ -739,6 +739,8 @@ enum RealCheck {
         }
         lines.append("")
         lines += await pressureTest()
+        lines.append("")
+        lines += await lowLightTest()
         let text = lines.joined(separator: "\n")
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("realcheck.txt")
         try? text.write(to: url, atomically: true, encoding: .utf8)
@@ -746,6 +748,47 @@ enum RealCheck {
     }
 
     private static let compared = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId", "speed"]
+
+    /// Below 10%, on one lit colour bulb (only ever dimmer than it was, then put back exactly):
+    /// Lumen's 5% (dimmer at 10, channels turned down) and Apple Home's 1%, with what the bulb reports for each.
+    static func lowLightTest() async -> [String] {
+        let model = LightsModel.shared
+        var lines = ["== Below 10% (one lit colour bulb; dimmer only, then put back)"]
+        guard let bulb = model.bulbs.first(where: { $0.kind == .colour && $0.state.on && $0.reachable && $0.state.brightness >= 10 && !LightLink.isGovee($0.id) }),
+              let before = await read(bulb) else { lines.append("Skipped: no lit colour bulb"); return lines }
+        let original = bulb.state
+        func raw(_ pilot: [String: Any]?) -> String {
+            guard let pilot else { return "no answer" }
+            return ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId"].compactMap { key in pilot[key].map { "\(key) \($0)" } }.joined(separator: ", ")
+        }
+        func putBack() async -> String {
+            model.commit(.state(original), to: [bulb.id])
+            try? await Task.sleep(for: .seconds(2.5))
+            let after = await read(bulb)
+            let differs = compared.filter { key in before[key].map { "\($0)" } != after?[key].map { "\($0)" } }
+            return differs.isEmpty ? "     put back exactly" : "FAIL put back differs: " + differs.joined(separator: ", ")
+        }
+        lines.append("\(bulb.name) before: \(raw(before))")
+        // Lumen's own way.
+        model.commit(.brightness(5), to: [bulb.id])
+        try? await Task.sleep(for: .seconds(2.5))
+        let low = await read(bulb)
+        let want = LightChange.brightness(5).applied(to: original, kind: .colour).lowChannels ?? []
+        let got = ["r", "g", "b", "c", "w"].map { (low?[$0] as? Int) ?? -1 }
+        let ok = (low?["dimming"] as? Int) == 10 && zip(got, want).allSatisfy { abs($0 - $1) <= 2 }
+        lines.append("\(ok ? "OK  " : "FAIL") Lumen 5%: \(raw(low)) (screen \(model.bulb(bulb.id)?.state.brightness ?? -1)%)")
+        lines.append(await putBack())
+        // Apple Home's 1%, to see what it really does to the bulb.
+        if let twin = HomeHub.shared.twin(for: bulb), twin.dimmable {
+            HomeHub.shared.setBrightness(twin.id, 1)
+            try? await Task.sleep(for: .seconds(4))
+            lines.append("     Apple Home 1% (\(twin.name)): \(raw(await read(bulb)))")
+            lines.append(await putBack())
+        } else {
+            lines.append("     Apple Home 1%: skipped (no Apple Home twin here)")
+        }
+        return lines
+    }
 
     private static func read(_ bulb: Bulb) async -> [String: Any]? {
         for _ in 0..<5 { if let pilot = await LightLink.getPilot(id: bulb.id, address: bulb.address) { return pilot } }
