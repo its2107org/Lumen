@@ -194,8 +194,13 @@ enum WizLink {
     private static func exchange(_ payload: Data, method: String, address: String,
                                  schedule: [TimeInterval], ticket: (String, Int)?) -> Outcome {
         guard let socket = UDPSocket() else { return .timedOut }
-        for wait in schedule {
+        for (round, wait) in schedule.enumerated() {
             if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
+            // A change goes out twice at once the first time: some bulbs lose a third of what they're sent,
+            // and a lost first message is what makes one light switch a beat after the others.
+            if round == 0, method == "setPilot", socket.send(payload, to: address, port: port) {
+                Thread.sleep(forTimeInterval: 0.004)
+            }
             // A send can fail for a moment (e.g. while Wi-Fi wakes up); wait briefly and try the next round.
             if !socket.send(payload, to: address, port: port) {
                 LinkHealth.sendFailed(errno, to: address)

@@ -289,7 +289,7 @@ enum LightControl {
         await apply(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { first, _ in first }), in: home)
     }
 
-    /// Sends to each light (a few milliseconds apart, which home routers cope with better than a burst)
+    /// Sends to each light (2 milliseconds apart: together to the eye, gentler on the router than one burst)
     /// and records what each said. Lights that said yes get their new look recorded.
     private static func send(_ changes: [String: LightChange], to bulbs: [Bulb], home: inout HomeSetup,
                              patient: Bool, tickets: [String: Int]) async -> [String: LightResult] {
@@ -302,7 +302,8 @@ enum LightControl {
                 let ticket = tickets[bulb.id]
                 group.addTask {
                     if WizLink.offline { return (bulb.id, newState, .done) }
-                    if position > 0 { try? await Task.sleep(for: .milliseconds(20 * min(position, 12))) }
+                    // All lights at practically the same moment, so a group switches together.
+                    if position > 0 { try? await Task.sleep(for: .milliseconds(2 * min(position, 12))) }
                     // A light already known not to be answering gets a short try, so it can't hold others up.
                     let schedule = !bulb.reachable ? WizLink.briefSchedule : (patient ? WizLink.patientSchedule : WizLink.quickSchedule)
                     switch await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket) {
