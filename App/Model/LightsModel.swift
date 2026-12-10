@@ -471,11 +471,31 @@ final class LightsModel {
     }
 
     func appWentToBackground() {
-        pollTask?.cancel()
-        pollTask = nil
+        // On the Mac (the hub) the status check keeps going: it's what keeps the lights awake.
+        if !Self.isHub {
+            pollTask?.cancel()
+            pollTask = nil
+        }
         flushNow()
         saveTask?.cancel()
         HomeStore.save(home)
+    }
+
+    #if targetEnvironment(macCatalyst)
+    static let isHub = true
+    #else
+    static let isHub = false
+    #endif
+
+    /// The Mac mini hub: listens for changes from phones and keeps the lights awake with the regular status check.
+    func runHub() async {
+        guard Self.isHub, !Demo.isDemo else { return }
+        HubService.shared.start()
+        ensurePolling()
+        while !Task.isCancelled {
+            HubService.shared.update(lights: home.bulbs.filter { $0.kind != .plug }.map { (id: $0.id, address: $0.address) })
+            try? await Task.sleep(for: .seconds(5))
+        }
     }
 
     /// Makes sure the every-2-seconds status check is running (the app can open already active, in which

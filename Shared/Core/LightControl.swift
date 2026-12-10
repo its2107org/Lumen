@@ -305,6 +305,14 @@ enum LightControl {
     private static func send(_ changes: [String: LightChange], to bulbs: [Bulb], home: inout HomeSetup,
                              patient: Bool, tickets: [String: Int]) async -> [String: LightResult] {
         let signed = WizKey.isSet
+        // The Mac mini hub gets the same change at the same moment, and resends to any light that misses it.
+        if !WizLink.offline {
+            HubLink.relay(bulbs.compactMap { bulb in
+                guard let change = changes[bulb.id] else { return nil }
+                return HubLink.Item(id: bulb.id, address: bulb.address,
+                                    params: change.params(for: bulb, newState: change.applied(to: bulb.state, kind: bulb.kind)))
+            })
+        }
         let results = await withTaskGroup(of: (String, LightState, LightResult).self) { group in
             for (position, bulb) in bulbs.enumerated() {
                 guard let change = changes[bulb.id] else { continue }

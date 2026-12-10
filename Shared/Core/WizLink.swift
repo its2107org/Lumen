@@ -251,6 +251,7 @@ enum WizLink {
         /// Answered, but without saying which light it is: asked again afterwards.
         var unnamed: Set<String> = []
         var reached: Set<String> = []
+        var hubs: Set<String> = []
         var sent = 0, failedSends = 0, answers = 0, lastError: Int32 = 0, roundsDone = 0
 
         func take(_ result: [String: Any], mac: String, from: String, signed: Bool) {
@@ -267,6 +268,11 @@ enum WizLink {
                 guard let (data, from) = socket.receive(timeout: max(0.005, deadline.timeIntervalSinceNow)) else { return }
                 answers += 1
                 guard found[from] == nil, let object = decode(data) else { continue }
+                // The Mac mini hub answers too: remembered, not a light.
+                if let result = object["result"] as? [String: Any], result[HubLink.marker] != nil {
+                    hubs.insert(from)
+                    continue
+                }
                 guard let result = object["result"] as? [String: Any],
                       let mac = result["mac"] as? String, isHardwareAddress(mac) else {
                     // Something on port 38899 answered (an error, or no hardware address): a WiZ device, so ask who it is.
@@ -285,7 +291,7 @@ enum WizLink {
         var round = 0
         while !cancelled.isSet {
             round += 1
-            for (index, target) in targets.enumerated() where found[target] == nil && !unnamed.contains(target) {
+            for (index, target) in targets.enumerated() where found[target] == nil && !unnamed.contains(target) && !hubs.contains(target) {
                 if cancelled.isSet { break }
                 if socket.send(payload, to: target, port: port) {
                     sent += 1
@@ -303,6 +309,7 @@ enum WizLink {
             if round >= max(1, rounds) && longEnough { break }
             if found.count + unnamed.count >= targets.count { break }
         }
+        if let hub = hubs.sorted().first(where: { $0 != LocalNetwork.ownAddress() }) { HubLink.remember(hub) }
         // Devices that answered without naming themselves: ask for their details.
         for address in unnamed where !cancelled.isSet {
             guard let ask = message("getSystemConfig", [:]) else { break }
@@ -442,6 +449,11 @@ final class UDPSocket {
 
     /// Waits up to `timeout` seconds for one message. Returns the message and who sent it.
     func receive(timeout: TimeInterval) -> (Data, String)? {
+        receiveWithPort(timeout: timeout).map { ($0.0, $0.1) }
+    }
+
+    /// The same, also saying which port it came from (so an answer can go back to it).
+    func receiveWithPort(timeout: TimeInterval) -> (Data, String, UInt16)? {
         let micro = max(1000, Int(timeout * 1_000_000))
         var wait = timeval(tv_sec: micro / 1_000_000, tv_usec: Int32(micro % 1_000_000))
         setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
@@ -458,7 +470,7 @@ final class UDPSocket {
         guard count > 0 else { return nil }
         var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         inet_ntop(AF_INET, &source.sin_addr, &text, socklen_t(INET_ADDRSTRLEN))
-        return (Data(buffer[0..<count]), String(cString: text))
+        return (Data(buffer[0..<count]), String(cString: text), UInt16(bigEndian: source.sin_port))
     }
 }
 

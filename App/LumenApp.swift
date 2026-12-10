@@ -9,6 +9,8 @@ struct LumenApp: App {
         Demo.prepareIfRequested()
         // Not needed for the first screen, so it waits until the app is showing.
         Task(priority: .utility) { LumenShortcuts.updateAppShortcutParameters() }
+        // On the Mac mini: run as the light hub for as long as Lumen is open, window or not.
+        if LightsModel.isHub { Task { @MainActor in await LightsModel.shared.runHub() } }
     }
 
     var body: some Scene {

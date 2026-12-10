@@ -272,6 +272,7 @@ enum SelfTest {
         await newFirmwareChecks(&report, &problems, flakyHome: flakyHome)
         await goveeChecks(&report, &problems)
         await iansSetupChecks(&report, &problems, realBulbID: bulb.id)
+        await hubChecks(&report, &problems, light: bulb)
 
         // Two bulbs in one lamp: combined, they show as one tile and always change together.
         do {
@@ -340,6 +341,53 @@ enum SelfTest {
     /// Ian's real setup: eight WiZ bulbs that Lumen hasn't named yet, the same eight in Apple Home under other
     /// names, the Govee lamp and the Kasa plug. Each light must show once; home control must never use Apple
     /// Home; a brightness drag must end where the finger stopped; a tap that ends a scroll must not count.
+    /// The Mac mini hub, run here on a spare port: a change handed only to the hub reaches the light;
+    /// one for a light the hub doesn't know, or an out-of-date one, doesn't; and the search finds the hub.
+    private static func hubChecks(_ report: inout [String: Any], _ problems: inout [String], light: Bulb) async {
+        let hubPort: UInt16 = 38921
+        guard HubService.shared.start(port: hubPort) else { problems.append("hub couldn't listen"); return }
+        let savedHub = HubLink.address
+        HubLink.port = hubPort
+        HubLink.remember("127.0.0.1")
+        defer { HubLink.port = WizLink.port; HubLink.remember(savedHub) }
+        func dimming() async -> Int? {
+            for _ in 0..<5 { if let reply = await WizLink.getPilot(light.address) { return reply["dimming"] as? Int } }
+            return nil
+        }
+        // Unknown to the hub: ignored.
+        HubService.shared.update(lights: [])
+        HubLink.relay([HubLink.Item(id: light.id, address: light.address, params: ["state": true, "dimming": 41])])
+        try? await Task.sleep(for: .seconds(1))
+        if await dimming() == 41 { problems.append("hub sent to a light it doesn't know") }
+        // Known: sent on, with nothing sent directly.
+        HubService.shared.update(lights: [(id: light.id, address: light.address)])
+        let started = Date()
+        HubLink.relay([HubLink.Item(id: light.id, address: light.address, params: ["state": true, "dimming": 37])])
+        var reached = false
+        for _ in 0..<20 where !reached {
+            try? await Task.sleep(for: .milliseconds(100))
+            reached = await dimming() == 37
+        }
+        report["hubRelaySeconds"] = reached ? Date().timeIntervalSince(started) : -1
+        if !reached { problems.append("change through the hub didn't reach the light") }
+        // An out-of-date change is ignored.
+        if let stale = WizLink.message(HubLink.relayMethod, ["stamp": Date().timeIntervalSince1970 - 10,
+                                                             "lights": [["id": light.id, "address": light.address, "pilot": ["state": true, "dimming": 52]]]]),
+           let socket = UDPSocket() {
+            socket.send(stale, to: "127.0.0.1", port: hubPort)
+            try? await Task.sleep(for: .seconds(1))
+            if await dimming() == 52 { problems.append("hub sent an out-of-date change") }
+        }
+        // The search recognises the hub and doesn't count it as a light.
+        if let ask = WizLink.message("getPilot", [:]), let socket = UDPSocket() {
+            socket.send(ask, to: "127.0.0.1", port: hubPort)
+            let answer = socket.receive(timeout: 1).flatMap { WizLink.decode($0.0) }
+            if (answer?["result"] as? [String: Any])?[HubLink.marker] == nil { problems.append("hub doesn't answer a search") }
+        }
+        report["hubRelayed"] = HubService.shared.relayed
+        _ = await LightControl.apply(.state(light.state), to: [light.id], in: LightsModel.shared.home)
+    }
+
     private static func iansSetupChecks(_ report: inout [String: Any], _ problems: inout [String], realBulbID: String) async {
         let model = LightsModel.shared
         let hub = HomeHub.shared
