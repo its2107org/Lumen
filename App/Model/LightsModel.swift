@@ -560,7 +560,8 @@ final class LightsModel {
             for bulb in moved.bulbs {
                 // Only lights this search actually found somewhere new.
                 guard let old = start.bulbs.first(where: { $0.id == bulb.id }), old.address != bulb.address,
-                      let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
+                      let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }),
+                      home.bulbs[index].address == old.address else { continue }
                 home.bulbs[index].address = bulb.address
                 changed = true
             }
@@ -736,14 +737,13 @@ final class LightsModel {
         var intended: [String: LightState] = [:]
         // What's sent is worked out from how each light was before this change, not the look just put on
         // screen (a bulb coming back up from below 10% needs its channels, which depends on where it was).
-        var snapshot = home
+        let snapshot = home
         for index in home.bulbs.indices {
             let bulb = home.bulbs[index]
             guard let change = changes[bulb.id] else { continue }
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
-            if let before = confirmed[bulb.id], before.lowChannels != nil, bulb.state.lowChannels == nil {
-                snapshot.bulbs[index].state = before
-            }
+            // (A bulb that may still have turned-down channels is flagged instead: see lowSent.)
+            if confirmed[bulb.id]?.lowChannels != nil { lowSent.insert(bulb.id) }
             let next = change.applied(to: bulb.state, kind: bulb.kind)
             home.bulbs[index].state = next
             intended[bulb.id] = next
@@ -767,7 +767,10 @@ final class LightsModel {
                 }
             }
             for bulb in updated.bulbs where changes[bulb.id] != nil {
-                guard let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
+                // Only a light this change found somewhere new, and only if nothing else has moved it since.
+                guard let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }),
+                      let started = snapshot.bulbs.first(where: { $0.id == bulb.id })?.address,
+                      bulb.address != started, home.bulbs[index].address == started else { continue }
                 home.bulbs[index].address = bulb.address
             }
             scheduleSave()

@@ -225,7 +225,7 @@ enum LightControl {
         for bulb in targets where tickets[bulb.id] == nil { tickets[bulb.id] = Sequencer.next(for: bulb.id) }
         let frozenTickets = tickets
 
-        let first = await send(planned, to: targets, home: &home, patient: patient, tickets: frozenTickets)
+        let first = await send(planned, to: targets, home: &home, patient: patient, tickets: frozenTickets, relay: true)
         var failed = Set(first.filter { $0.value == .noAnswer }.map(\.key))
         for (id, result) in first where result != .noAnswer {
             report.results[id] = result
@@ -321,10 +321,11 @@ enum LightControl {
     /// Sends to each light (2 milliseconds apart: together to the eye, gentler on the router than one burst)
     /// and records what each said. Lights that said yes get their new look recorded.
     private static func send(_ planned: [String: (LightState, [String: Any])], to bulbs: [Bulb], home: inout HomeSetup,
-                             patient: Bool, tickets: [String: Int]) async -> [String: LightResult] {
+                             patient: Bool, tickets: [String: Int], relay: Bool = false) async -> [String: LightResult] {
         let signed = WizKey.isSet
         // The Mac mini hub gets the same change at the same moment, and resends to any light that misses it.
-        if !WizLink.offline {
+        // Only the first time: a later retry could be older than a newer change already handed to the hub.
+        if relay && !WizLink.offline {
             HubLink.relay(bulbs.compactMap { bulb in
                 planned[bulb.id].map { HubLink.Item(id: bulb.id, address: bulb.address, params: $0.1) }
             })
