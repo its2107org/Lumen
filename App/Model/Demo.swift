@@ -741,6 +741,7 @@ enum RealCheck {
         lines.append("On screen before any test: " + (stale.isEmpty ? "no lit lights" : stale.joined(separator: ", ")))
         await model.findLights()
         await model.findGovee(force: true)
+        lines.append("Hub secret on this device: \(HubLink.hasKey ? "yes" : "no (iCloud Keychain not shared yet)")\(LightsModel.isHub ? " · this Mac is the hub" : " · hub address \(HubLink.address ?? "none")")")
         lines.append("Found \(model.bulbs.count) lights: " + model.bulbs.map { "\($0.name) \($0.address)" }.joined(separator: ", "))
         await LightCheck.shared.run()
         // Lights the check's longer search heard but the quick search missed are added too.

@@ -486,6 +486,7 @@ final class LightsModel {
     }
 
     func appWentToBackground() {
+        dragSuperseded.removeAll()
         // On the Mac (the hub) the status check keeps going: it's what keeps the lights awake.
         if !Self.isHub {
             pollTask?.cancel()
@@ -736,6 +737,7 @@ final class LightsModel {
         }
         quietUntil = Date().addingTimeInterval(3)
         changeCounter += 1
+        dragSuperseded.subtract(changes.keys)
         var tickets: [String: Int] = [:]
         var intended: [String: LightState] = [:]
         // What's sent is worked out from how each light was before this change, not the look just put on

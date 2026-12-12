@@ -32,21 +32,40 @@ enum HubLink {
     nonisolated(unsafe) static var testKey: SymmetricKey?
     nonisolated(unsafe) private static var cachedKey: SymmetricKey?
 
+    nonisolated(unsafe) private static var keyCheckedAt = Date.distantPast
+
     static var key: SymmetricKey? {
         if let testKey { return testKey }
         lock.lock(); defer { lock.unlock() }
         if let cachedKey { return cachedKey }
+        // Looked up at most every 30 seconds while missing (it may still be on its way through iCloud).
+        guard Date().timeIntervalSince(keyCheckedAt) > 30 else { return nil }
+        keyCheckedAt = Date()
         guard let data = SharedVault.readSynced(service: "lumen.hub", account: "secret"), data.count == 32 else { return nil }
         cachedKey = SymmetricKey(data: data)
         return cachedKey
     }
 
-    /// On the Mac: makes the secret the first time (iCloud Keychain then brings it to the phone).
+    /// Reads the secret afresh (after a proof or signature didn't check: it may have been replaced).
+    static func reloadKey() {
+        lock.lock()
+        let due = Date().timeIntervalSince(keyCheckedAt) > 30
+        if due { cachedKey = nil; keyCheckedAt = .distantPast }
+        lock.unlock()
+    }
+
+    /// Whether this device has the hub's secret (shown in the light check).
+    static var hasKey: Bool { key != nil }
+
+    /// On the Mac: makes the secret the first time (iCloud Keychain then brings it to the phone). Never
+    /// replaces one that's already there: if one turns up meanwhile, that one is used.
     static func ensureKey() {
         guard key == nil else { return }
         let fresh = SymmetricKey(size: .bits256)
-        if SharedVault.writeSynced(fresh.withUnsafeBytes { Data($0) }, service: "lumen.hub", account: "secret") {
-            lock.lock(); cachedKey = fresh; lock.unlock()
+        switch SharedVault.addSynced(fresh.withUnsafeBytes { Data($0) }, service: "lumen.hub", account: "secret") {
+        case .added: lock.lock(); cachedKey = fresh; lock.unlock()
+        case .alreadyThere: lock.lock(); keyCheckedAt = .distantPast; lock.unlock(); _ = key
+        case .failed: break
         }
     }
 
@@ -55,10 +74,26 @@ enum HubLink {
     }
 
     static func isSigned(_ text: String, _ signature: String, with key: SymmetricKey) -> Bool {
-        let expected = sign(text, with: key)
-        // Same length, compared in full.
-        return expected.count == signature.count && zip(expected.utf8, signature.utf8).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
+        guard signature.count == 64 else { return false }
+        var bytes = [UInt8]()
+        var index = signature.startIndex
+        while index < signature.endIndex {
+            let next = signature.index(index, offsetBy: 2)
+            guard let byte = UInt8(signature[index..<next], radix: 16) else { return false }
+            bytes.append(byte)
+            index = next
+        }
+        return HMAC<SHA256>.isValidAuthenticationCode(bytes, authenticating: Data(text.utf8), using: key)
     }
+
+    /// This device's own id, signed into every message, so the hub keeps each sender's changes in order
+    /// whatever network address a message seems to come from.
+    static let senderID: String = {
+        if let stored = UserDefaults.standard.string(forKey: "lumen.hubSender") { return stored }
+        let fresh = UUID().uuidString
+        UserDefaults.standard.set(fresh, forKey: "lumen.hubSender")
+        return fresh
+    }()
 
     /// The hub's answer to a search proves it has the secret, for its own address.
     static func proof(for address: String, with key: SymmetricKey) -> String { sign("hub\n" + address, with: key) }
@@ -66,7 +101,9 @@ enum HubLink {
     /// Whether a search answer came from our hub (not just anything claiming to be one).
     static func isGenuine(_ result: [String: Any], from address: String) -> Bool {
         guard let key, let proof = result["proof"] as? String else { return false }
-        return isSigned("hub\n" + address, proof, with: key)
+        if isSigned("hub\n" + address, proof, with: key) { return true }
+        reloadKey()
+        return false
     }
     /// The only settings the hub passes on to a light.
     static let allowedKeys: Set<String> = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId", "speed"]
@@ -140,7 +177,7 @@ enum HubLink {
                     ["id": $0.id, "address": $0.address, "pilot": $0.params] as [String: Any]
                 }
                 // The signed part travels as text, so the hub checks exactly the bytes that were signed.
-                guard let bodyData = try? JSONSerialization.data(withJSONObject: ["stamp": stamp, "first": start, "lights": lights], options: [.sortedKeys]),
+                guard let bodyData = try? JSONSerialization.data(withJSONObject: ["stamp": stamp, "first": start, "sender": senderID, "lights": lights], options: [.sortedKeys]),
                       let body = String(data: bodyData, encoding: .utf8) else { return nil }
                 return try? JSONSerialization.data(withJSONObject: ["method": method, "body": body, "sig": sign(method + "\n" + body, with: key)])
             }
@@ -150,7 +187,8 @@ enum HubLink {
                 socket = UDPSocket()
                 socket?.send(payload, to: hub, port: port)
             }
-            Thread.sleep(forTimeInterval: 0.003)
+            // The second copy a little later, so a moment's interference can't take both.
+            Thread.sleep(forTimeInterval: 0.03)
             for payload in payloads { socket?.send(payload, to: hub, port: port) }
             socket?.drain()
         }
@@ -169,6 +207,8 @@ final class HubService: @unchecked Sendable {
     private var lastStamp: [String: Double] = [:]
     /// When this Mac itself last changed each light (a phone's older change mustn't undo it).
     private var localAt: [String: Double] = [:]
+    /// Signatures already acted on, until they'd be too old anyway: a copied message can't be played again.
+    private var seen: [String: Double] = [:]
     private var listening: UInt16?
     private(set) var relayed = 0
 
@@ -223,12 +263,21 @@ final class HubService: @unchecked Sendable {
             guard !WizKey.isSet, let key = HubLink.key else { return }
             let supersedeOnly = method == HubLink.supersedeMethod
             // Signed with the shared secret, or ignored.
-            guard let body = object["body"] as? String, let signature = object["sig"] as? String,
-                  HubLink.isSigned(method + "\n" + body, signature, with: key),
-                  let params = WizLink.decode(Data(body.utf8)),
-                  let stamp = params["stamp"] as? Double,
+            guard let body = object["body"] as? String, let signature = object["sig"] as? String else { return }
+            guard HubLink.isSigned(method + "\n" + body, signature, with: key) else { HubLink.reloadKey(); return }
+            guard let params = WizLink.decode(Data(body.utf8)),
+                  let stamp = params["stamp"] as? Double, let sender = params["sender"] as? String,
                   abs(Date().timeIntervalSince1970 - stamp) < HubLink.freshFor,
                   let lights = params["lights"] as? [[String: Any]] else { return }
+            // The phone sends each message twice: the second copy is expected and simply ignored, and so is
+            // anything played back later.
+            let now = Date().timeIntervalSince1970
+            lock.lock()
+            seen = seen.filter { now - $0.value < HubLink.freshFor * 2 }
+            let repeated = seen[signature] != nil
+            seen[signature] = now
+            lock.unlock()
+            if repeated { return }
             let first = (params["first"] as? Int) ?? 0
             for (index, light) in lights.enumerated() {
                 let position = first + index
@@ -237,9 +286,9 @@ final class HubService: @unchecked Sendable {
                 // Only light settings, nothing else.
                 let pilot = given.filter { HubLink.allowedKeys.contains($0.key) && ($0.value is Bool || $0.value is NSNumber) }
                 guard supersedeOnly || !pilot.isEmpty else { continue }
-                // Order is judged per phone (each phone's own clock), so phones' clocks never need to agree;
-                // between phones, the newest to arrive wins.
-                let order = "\(from)|\(id)"
+                // Order is judged per phone (by its signed id and its own clock), so phones' clocks never need to
+                // agree; between phones, the newest to arrive wins.
+                let order = "\(sender)|\(id)"
                 lock.lock()
                 // Only lights this Mac knows, and never an older change after a newer one.
                 let allowed = known[address] == id && stamp > (lastStamp[order] ?? 0) && stamp > (localAt[id] ?? 0)

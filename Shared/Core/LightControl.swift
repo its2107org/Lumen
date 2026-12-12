@@ -327,7 +327,7 @@ enum LightControl {
         // Only the first time: a later retry could be older than a newer change already handed to the hub.
         #if targetEnvironment(macCatalyst)
         // Lumen on the hub Mac changed these itself: an older change from a phone mustn't undo it.
-        HubService.shared.changedHere(bulbs.map(\.id))
+        if relay { HubService.shared.changedHere(bulbs.map(\.id)) }
         #endif
         if relay && !WizLink.offline {
             HubLink.relay(bulbs.compactMap { bulb in
