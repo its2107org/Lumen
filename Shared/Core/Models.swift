@@ -129,8 +129,9 @@ struct LightState: Codable, Hashable {
         guard brightness < 10 else { return nil }
         let full: [Double]
         if let mix, mix.count == 5 {
-            let top = Double(max(mix.max() ?? 1, 1))
-            full = mix.map { Double($0) * 255 / top }
+            // The light's own channels as they are at 10%, turned down from there (never scaled up first,
+            // or a mix whose strongest channel is under 255 would come out brighter than 10%).
+            full = mix.map { Double($0) }
         } else {
             switch mode {
             case .white(let kelvin):

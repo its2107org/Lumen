@@ -156,11 +156,18 @@ enum SelfTest {
         let lowMixed = LightChange.brightness(5).applied(to: mixed, kind: .colour)
         let lowMixParams = LightChange.brightness(5).params(for: mixBulb, newState: lowMixed)
         let lowSent = ["r", "g", "b", "c", "w"].map { lowMixParams[$0] as? Int ?? -1 }
-        if lowMixParams["dimming"] as? Int != 10 || lowSent != [80, 36, 0, 15, 128] { problems.append("5% mixed message wrong: \(lowMixParams)") }
-        let lowRead = LightState(pilot: ["state": true, "dimming": 10, "r": 80, "g": 36, "b": 0, "c": 15, "w": 128, "sceneId": 0], fallback: lowMixed)
+        if lowMixParams["dimming"] as? Int != 10 || lowSent != [39, 18, 0, 8, 63] { problems.append("5% mixed message wrong: \(lowMixParams)") }
+        let lowRead = LightState(pilot: ["state": true, "dimming": 10, "r": 39, "g": 18, "b": 0, "c": 8, "w": 63, "sceneId": 0], fallback: lowMixed)
         if lowRead.brightness != 5 || lowRead.mix != mixed.mix { problems.append("5% reading not kept: \(lowRead.brightness) \(String(describing: lowRead.mix))") }
         let offRead = LightState(pilot: ["state": false, "sceneId": 0], fallback: lowMixed)
         if offRead.on || offRead.brightness != 5 || offRead.mix != mixed.mix { problems.append("5% light switched off lost its setting") }
+        for level in 1...9 {
+            let sent = LightChange.brightness(level).applied(to: mixed, kind: .colour).lowChannels ?? []
+            if sent.count != 5 || zip(sent, mixed.mix ?? []).contains(where: { $0 > $1 }) { problems.append("\(level)% brighter than 10% on a channel: \(sent)") }
+        }
+        // Coming back up from below 10%, from how the light was before (not the look already on screen).
+        let backUp = LightChange.brightness(60).params(for: mixBulb, newState: LightChange.brightness(60).applied(to: lowMixed, kind: .colour), previous: lowMixed)
+        if backUp["w"] as? Int != 125 || backUp["dimming"] as? Int != 60 { problems.append("back up from 5% (previous given) lost channels: \(backUp)") }
         var lowBulb = mixBulb
         lowBulb.state = lowMixed
         let upParams = LightChange.brightness(50).params(for: lowBulb, newState: LightChange.brightness(50).applied(to: lowMixed, kind: .colour))
@@ -389,7 +396,7 @@ enum SelfTest {
         report["hubRelaySeconds"] = reached ? Date().timeIntervalSince(started) : -1
         if !reached { problems.append("change through the hub didn't reach the light") }
         // An out-of-date change is ignored.
-        if let stale = WizLink.message(HubLink.relayMethod, ["stamp": Date().timeIntervalSince1970 - 10,
+        if let stale = WizLink.message(HubLink.relayMethod, ["stamp": Date().timeIntervalSince1970 - 30,
                                                              "lights": [["id": light.id, "address": light.address, "pilot": ["state": true, "dimming": 52]]]]),
            let socket = UDPSocket() {
             socket.send(stale, to: "127.0.0.1", port: hubPort)

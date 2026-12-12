@@ -98,14 +98,16 @@ enum LightChange: Hashable {
     }
 
     /// The message to send. Switching on only says "on", so each light comes back exactly as it was.
-    func params(for bulb: Bulb, newState: LightState) -> [String: Any] {
+    /// - `previous`: how the light was before this change (by default, the bulb's recorded state). It decides
+    ///   whether a WiZ colour bulb is coming back up from below 10% and so needs its channels put back.
+    func params(for bulb: Bulb, newState: LightState, previous: LightState? = nil) -> [String: Any] {
         switch self {
         case .power(let on):
             return ["state": on]
         case .brightness(let value):
             if bulb.kind == .plug { return ["state": true] }
             // Below 10%, or coming back up from there, a WiZ colour bulb needs its channels too.
-            if bulb.kind == .colour, newState.lowChannels != nil || bulb.state.lowChannels != nil {
+            if bulb.kind == .colour, newState.lowChannels != nil || (previous ?? bulb.state).lowChannels != nil {
                 return newState.pilotParams(for: bulb.kind)
             }
             // Only the dimmer changes: the light keeps its exact colour-and-white mix. The level is the one
@@ -210,11 +212,19 @@ enum LightControl {
             HomeStore.saveInBackground(shown)
         }
         for bulb in targets { report.names[bulb.id] = bulb.name }
+        // Each light's message is worked out once, from how it was before, and reused for any resend, so a
+        // retry can't drop the channels a bulb coming back up from below 10% needs.
+        var planned: [String: (LightState, [String: Any])] = [:]
+        for bulb in targets {
+            guard let change = changes[bulb.id] else { continue }
+            let newState = change.applied(to: bulb.state, kind: bulb.kind)
+            planned[bulb.id] = (newState, change.params(for: bulb, newState: newState))
+        }
         var tickets = tickets
         for bulb in targets where tickets[bulb.id] == nil { tickets[bulb.id] = Sequencer.next(for: bulb.id) }
         let frozenTickets = tickets
 
-        let first = await send(changes, to: targets, home: &home, patient: patient, tickets: frozenTickets)
+        let first = await send(planned, to: targets, home: &home, patient: patient, tickets: frozenTickets)
         var failed = Set(first.filter { $0.value == .noAnswer }.map(\.key))
         for (id, result) in first where result != .noAnswer {
             report.results[id] = result
@@ -228,7 +238,7 @@ enum LightControl {
             // Only try again for lights that turned up somewhere new.
             let retry = home.bulbs.filter { failed.contains($0.id) && before[$0.id] != $0.address }
             if !retry.isEmpty {
-                let second = await send(changes, to: retry, home: &home, patient: false, tickets: frozenTickets)
+                let second = await send(planned, to: retry, home: &home, patient: false, tickets: frozenTickets)
                 for (id, result) in second where result != .noAnswer {
                     failed.remove(id)
                     report.results[id] = result
@@ -253,7 +263,7 @@ enum LightControl {
             try? await Task.sleep(for: .milliseconds(350))
             let wrong = await mismatched(accepted, comparedWith: changes)
             let stillCurrent = home.bulbs.filter { wrong.contains($0.id) && Sequencer.isCurrent(frozenTickets[$0.id] ?? -1, for: $0.id) }
-            if !stillCurrent.isEmpty { _ = await send(changes, to: stillCurrent, home: &home, patient: false, tickets: frozenTickets) }
+            if !stillCurrent.isEmpty { _ = await send(planned, to: stillCurrent, home: &home, patient: false, tickets: frozenTickets) }
         }
         return (home, report)
     }
@@ -309,22 +319,18 @@ enum LightControl {
 
     /// Sends to each light (2 milliseconds apart: together to the eye, gentler on the router than one burst)
     /// and records what each said. Lights that said yes get their new look recorded.
-    private static func send(_ changes: [String: LightChange], to bulbs: [Bulb], home: inout HomeSetup,
+    private static func send(_ planned: [String: (LightState, [String: Any])], to bulbs: [Bulb], home: inout HomeSetup,
                              patient: Bool, tickets: [String: Int]) async -> [String: LightResult] {
         let signed = WizKey.isSet
         // The Mac mini hub gets the same change at the same moment, and resends to any light that misses it.
         if !WizLink.offline {
             HubLink.relay(bulbs.compactMap { bulb in
-                guard let change = changes[bulb.id] else { return nil }
-                return HubLink.Item(id: bulb.id, address: bulb.address,
-                                    params: change.params(for: bulb, newState: change.applied(to: bulb.state, kind: bulb.kind)))
+                planned[bulb.id].map { HubLink.Item(id: bulb.id, address: bulb.address, params: $0.1) }
             })
         }
         let results = await withTaskGroup(of: (String, LightState, LightResult).self) { group in
             for (position, bulb) in bulbs.enumerated() {
-                guard let change = changes[bulb.id] else { continue }
-                let newState = change.applied(to: bulb.state, kind: bulb.kind)
-                let params = change.params(for: bulb, newState: newState)
+                guard let (newState, params) = planned[bulb.id] else { continue }
                 let ticket = tickets[bulb.id]
                 group.addTask {
                     if WizLink.offline { return (bulb.id, newState, .done) }

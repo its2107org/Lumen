@@ -126,10 +126,12 @@ final class LightsModel {
             guard let change = changes[bulb.id], let twin = twin(bulb) else { continue }
             rest[bulb.id] = nil
             home.bulbs[index].state = change.applied(to: bulb.state, kind: bulb.kind)
+            // Apple Home takes a moment to report it back: keep showing what was asked meanwhile.
+            holdLook[bulb.id] = Date().addingTimeInterval(6)
             let state = home.bulbs[index].state
             switch change {
             case .power(let on): hub.setPower(twin.id, on: on)
-            case .brightness(let level): hub.setBrightness(twin.id, level)
+            case .brightness: hub.setBrightness(twin.id, state.brightness)
             case .mode, .state:
                 guard state.on else { hub.setPower(twin.id, on: false); continue }
                 if twin.dimmable { hub.setBrightness(twin.id, state.brightness) } else { hub.setPower(twin.id, on: true) }
@@ -487,12 +489,18 @@ final class LightsModel {
     static let isHub = false
     #endif
 
+    @ObservationIgnored private var hubActivity: NSObjectProtocol?
+
     /// The Mac mini hub: listens for changes from phones and keeps the lights awake with the regular status check.
     func runHub() async {
         guard Self.isHub, !Demo.isDemo else { return }
-        HubService.shared.start()
+        // Stops macOS from napping a window-less Lumen (which would slow the hub and the keep-awake checks).
+        hubActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                                                            reason: "Lumen light hub")
         ensurePolling()
         while !Task.isCancelled {
+            // If the port couldn't be opened (e.g. just after waking), keep trying.
+            HubService.shared.start()
             HubService.shared.update(lights: home.bulbs.filter { $0.kind != .plug }.map { (id: $0.id, address: $0.address) })
             try? await Task.sleep(for: .seconds(5))
         }
@@ -517,30 +525,36 @@ final class LightsModel {
     }
 
     @ObservationIgnored private var relocating = false
+    @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var lastRelocate = Date.distantPast
 
     /// Looks for lights that didn't answer at their usual address (at most every 30 seconds).
     private func relocateSoon() {
-        guard !relocating, !isSearching, Date().timeIntervalSince(lastRelocate) > 30 else { return }
+        guard !relocating, !isSearching, onHomeNetwork, Date().timeIntervalSince(lastRelocate) > 30 else { return }
         relocating = true
         lastRelocate = Date()
         Task {
             defer { relocating = false }
-            let moved = await LightControl.relocate(home)
+            let start = home
+            let moved = await LightControl.relocate(start)
             var changed = false
             for bulb in moved.bulbs {
-                if let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }), home.bulbs[index].address != bulb.address {
-                    home.bulbs[index].address = bulb.address
-                    changed = true
-                }
+                // Only lights this search actually found somewhere new.
+                guard let old = start.bulbs.first(where: { $0.id == bulb.id }), old.address != bulb.address,
+                      let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
+                home.bulbs[index].address = bulb.address
+                changed = true
             }
-            if changed { HomeStore.saveInBackground(home); await refreshNow() }
+            // A normal status check, which waits for any drag or change in progress.
+            if changed { HomeStore.saveInBackground(home); await refreshIfQuiet() }
         }
     }
 
     private func refreshIfQuiet() async {
         // Keeps going during a search: a search can take 20 seconds, and the screen must show the truth sooner.
-        guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline else { return }
+        guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline, !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
         let before = home
         let counter = changeCounter
         // Quick reads only; looking for a light that moved address happens separately, so the lights that
@@ -598,7 +612,8 @@ final class LightsModel {
             if old.state != bulb.state || old.reachable != reachable || old.address != bulb.address { visibleChange = true }
             merged.bulbs[index].state = bulb.state
             merged.bulbs[index].reachable = reachable
-            merged.bulbs[index].address = bulb.address
+            // (The address isn't copied: a status check never changes it, and a light found at a new address
+            // meanwhile must keep it.)
             merged.bulbs[index].signal = bulb.signal
             if reachable && merged.bulbs[index].issue?.kind == .noAnswer { merged.bulbs[index].issue = nil; visibleChange = true }
         }
@@ -609,6 +624,8 @@ final class LightsModel {
     }
 
     func refreshNow() async {
+        // Wait for a check already running, so this one really reads the lights now.
+        while refreshing { try? await Task.sleep(for: .milliseconds(50)) }
         quietUntil = .distantPast
         await refreshIfQuiet()
     }
@@ -697,10 +714,16 @@ final class LightsModel {
         changeCounter += 1
         var tickets: [String: Int] = [:]
         var intended: [String: LightState] = [:]
+        // What's sent is worked out from how each light was before this change, not the look just put on
+        // screen (a bulb coming back up from below 10% needs its channels, which depends on where it was).
+        var snapshot = home
         for index in home.bulbs.indices {
             let bulb = home.bulbs[index]
             guard let change = changes[bulb.id] else { continue }
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
+            if let before = confirmed[bulb.id], before.lowChannels != nil, bulb.state.lowChannels == nil {
+                snapshot.bulbs[index].state = before
+            }
             let next = change.applied(to: bulb.state, kind: bulb.kind)
             home.bulbs[index].state = next
             intended[bulb.id] = next
@@ -709,7 +732,6 @@ final class LightsModel {
             sendingTicket[bulb.id] = ticket
             sending.insert(bulb.id)
         }
-        let snapshot = home
         let frozen = tickets
         let wanted = intended
         Task {
@@ -781,7 +803,7 @@ final class LightsModel {
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
             home.bulbs[index].state = next
             holdLook[bulb.id] = Date().addingTimeInterval(6)
-            pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next))
+            pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next, previous: confirmed[bulb.id]))
         }
         if flushTask == nil {
             flushNow()
@@ -798,6 +820,8 @@ final class LightsModel {
 
     private func flushNow() {
         for (id, (address, params)) in pending { LightLink.fire(params, id: id, address: address) }
+        // The hub gets the drag too, so it never keeps resending an older value under your finger.
+        HubLink.relay(pending.map { HubLink.Item(id: $0.key, address: $0.value.0, params: $0.value.1) })
         pending.removeAll()
     }
 

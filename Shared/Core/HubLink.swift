@@ -16,7 +16,12 @@ enum HubLink {
     /// How the hub resends to a light: short, so it can never undo a newer change for long.
     static let relaySchedule: [TimeInterval] = [0.06, 0.1, 0.15, 0.2, 0.3, 0.4]
     /// A relayed change older than this is ignored (it's out of date).
-    static let freshFor: TimeInterval = 3
+    /// (Phones and Macs keep their clocks to well under a second; this leaves room for a slow one.)
+    static let freshFor: TimeInterval = 10
+    /// The only settings the hub passes on to a light.
+    static let allowedKeys: Set<String> = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId", "speed"]
+    /// Lights per message, so a message always fits in one network packet.
+    static let lightsPerMessage = 6
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cached: String??
@@ -53,16 +58,21 @@ enum HubLink {
         return  // the Mac is the hub
         #else
         guard !WizLink.offline, !items.isEmpty, let hub = address, hub != LocalNetwork.ownAddress() else { return }
-        let lights = items.map { ["id": $0.id, "address": $0.address, "pilot": $0.params] as [String: Any] }
-        guard let payload = WizLink.message(relayMethod, ["stamp": Date().timeIntervalSince1970, "lights": lights]) else { return }
+        let stamp = Date().timeIntervalSince1970
+        let payloads = stride(from: 0, to: items.count, by: lightsPerMessage).compactMap { start -> Data? in
+            let lights = items[start..<min(start + lightsPerMessage, items.count)].map {
+                ["id": $0.id, "address": $0.address, "pilot": $0.params] as [String: Any]
+            }
+            return WizLink.message(relayMethod, ["stamp": stamp, "lights": lights])
+        }
         lock.lock(); defer { lock.unlock() }
         if socket == nil { socket = UDPSocket() }
-        if socket?.send(payload, to: hub, port: port) != true {
+        for payload in payloads where socket?.send(payload, to: hub, port: port) != true {
             socket = UDPSocket()
             socket?.send(payload, to: hub, port: port)
         }
         Thread.sleep(forTimeInterval: 0.003)
-        socket?.send(payload, to: hub, port: port)
+        for payload in payloads { socket?.send(payload, to: hub, port: port) }
         socket?.drain()
         #endif
     }
@@ -106,8 +116,8 @@ final class HubService: @unchecked Sendable {
     }
 
     private func handle(_ data: Data, from: String, port: UInt16, socket: UDPSocket) {
-        // Only from this home network.
-        guard from.hasPrefix("127.") || LocalNetwork.isAllowedTarget(from),
+        // Only from this Mac's own Wi-Fi network (not a VPN or any other private network).
+        guard from.hasPrefix("127.") || LocalNetwork.isOnWiFiSubnet(from),
               let object = WizLink.decode(data), let method = object["method"] as? String else { return }
         switch method {
         case "getPilot", HubLink.marker:
@@ -119,17 +129,23 @@ final class HubService: @unchecked Sendable {
                   let stamp = params["stamp"] as? Double,
                   abs(Date().timeIntervalSince1970 - stamp) < HubLink.freshFor,
                   let lights = params["lights"] as? [[String: Any]] else { return }
-            for light in lights {
+            for (position, light) in lights.enumerated() {
                 guard let id = light["id"] as? String, let address = light["address"] as? String,
-                      let pilot = light["pilot"] as? [String: Any] else { continue }
+                      let given = light["pilot"] as? [String: Any] else { continue }
+                // Only light settings, nothing else.
+                let pilot = given.filter { HubLink.allowedKeys.contains($0.key) && ($0.value is Bool || $0.value is NSNumber) }
+                guard !pilot.isEmpty else { continue }
                 lock.lock()
                 // Only lights this Mac knows, and never an older change after a newer one.
                 let allowed = known[address] == id && stamp > (lastStamp[id] ?? 0)
                 if allowed { lastStamp[id] = stamp; relayed += 1 }
+                // Its place in line is taken now, in order, so a newer change always stops an older one's resends.
+                let ticket = allowed ? Sequencer.next(for: id) : 0
                 lock.unlock()
                 guard allowed else { continue }
                 Task.detached(priority: .userInitiated) {
-                    _ = await LightLink.setPilot(pilot, id: id, address: address, schedule: HubLink.relaySchedule)
+                    if position > 0 { try? await Task.sleep(for: .milliseconds(2 * min(position, 12))) }
+                    _ = await LightLink.setPilot(pilot, id: id, address: address, schedule: HubLink.relaySchedule, ticket: ticket)
                 }
             }
         default:

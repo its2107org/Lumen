@@ -547,6 +547,12 @@ enum LocalNetwork {
         return value & mask == wifi.address & mask
     }
 
+    /// Strictly on this machine's own Wi-Fi network (not just any private address, such as a VPN's).
+    static func isOnWiFiSubnet(_ address: String) -> Bool {
+        guard let value = parse(address), let wifi = cachedWiFi(), wifi.mask != 0 else { return false }
+        return value & wifi.mask == wifi.address & wifi.mask
+    }
+
     private static let cacheLock = NSLock()
     nonisolated(unsafe) private static var cache: (Interface?, Date) = (nil, .distantPast)
 
