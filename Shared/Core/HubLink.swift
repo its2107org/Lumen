@@ -33,6 +33,7 @@ enum HubLink {
     nonisolated(unsafe) private static var cachedKey: SymmetricKey?
 
     nonisolated(unsafe) private static var keyCheckedAt = Date.distantPast
+    nonisolated(unsafe) private static var lastReloadAt = Date.distantPast
 
     static var key: SymmetricKey? {
         if let testKey { return testKey }
@@ -49,8 +50,9 @@ enum HubLink {
     /// Reads the secret afresh (after a proof or signature didn't check: it may have been replaced).
     static func reloadKey() {
         lock.lock()
-        let due = Date().timeIntervalSince(keyCheckedAt) > 30
-        if due { cachedKey = nil; keyCheckedAt = .distantPast }
+        // At most every 30 seconds (a burst of bad messages can't make it read the keychain constantly).
+        let due = Date().timeIntervalSince(lastReloadAt) > 30
+        if due { lastReloadAt = Date(); cachedKey = nil; keyCheckedAt = .distantPast }
         lock.unlock()
     }
 
