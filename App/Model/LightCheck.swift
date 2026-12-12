@@ -306,6 +306,7 @@ final class LightCheck {
         lines.append("== Network")
         lines.append("Wi-Fi: \(LocalNetwork.ownAddress() ?? "none") · route: \(model.isAway ? "AWAY (through Apple Home)" : model.isHome ? "home (direct to lights)" : "not sure yet") · Apple Home \(hub.status == .ready ? "ready" : "\(hub.status)") · home hub \(hub.hasHub ? "connected" : "not connected")")
 
+        lines.append("Mac hub: \(LightsModel.isHub ? "this Mac" : (HubLink.address ?? "not found")) · shared secret \(HubLink.hasKey ? "yes" : "no (iCloud Keychain)")")
         lines.append("")
         lines.append("== Main page, top to bottom")
         lines.append("Moods: " + (model.moods.isEmpty ? "none" : model.moods.map(\.name).joined(separator: ", ")))
