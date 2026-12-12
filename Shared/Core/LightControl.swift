@@ -461,10 +461,7 @@ enum LightControl {
                 }
             }
             var collected: [(String, [String: Any]?)] = []
-            for await result in group {
-                collected.append(result)
-                if result.2 != .noAnswer { onAnswer?(result.0, result.2) }
-            }
+            for await result in group { collected.append(result) }
             return collected
         }
         var missing = false
