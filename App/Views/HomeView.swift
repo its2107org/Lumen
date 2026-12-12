@@ -481,6 +481,9 @@ struct WakeUpCard: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if let error = hub.lastError {
+                            Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
+                        }
                     }
                     Spacer(minLength: 0)
                 }

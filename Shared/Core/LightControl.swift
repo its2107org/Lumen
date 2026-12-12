@@ -58,7 +58,12 @@ enum HomeStore {
 
     /// Set while the app is showing a stand-in because the saved home couldn't be read; nothing is
     /// saved until a read works, so the stand-in can't replace the real rooms.
-    nonisolated(unsafe) static var holdSaves = false
+    private static let holdLock = NSLock()
+    nonisolated(unsafe) private static var holding = false
+    static var holdSaves: Bool {
+        get { holdLock.lock(); defer { holdLock.unlock() }; return holding }
+        set { holdLock.lock(); holding = newValue; holdLock.unlock() }
+    }
 
     private static func write(_ home: HomeSetup, refreshWidgets: Bool) {
         if holdSaves { return }
@@ -111,6 +116,13 @@ enum LightChange: Hashable {
             if case .scene = next.mode { lowest = max(10, lowest) }
             next.brightness = min(100, max(lowest, next.brightness))
         }
+        return next
+    }
+
+    /// The same, also keeping to this light's own floor (a bulb that refused below 10% stops at 10).
+    func applied(to bulb: Bulb) -> LightState {
+        var next = applied(to: bulb.state, kind: bulb.kind)
+        if bulb.kind.hasBrightness, next.brightness < bulb.lowestBrightness { next.brightness = bulb.lowestBrightness }
         return next
     }
 
@@ -217,7 +229,7 @@ enum LightControl {
             // puts back any light that didn't do it.
             var shown = home
             for index in shown.bulbs.indices {
-                if let change = changes[shown.bulbs[index].id] { shown.bulbs[index].state = change.applied(to: shown.bulbs[index].state, kind: shown.bulbs[index].kind) }
+                if let change = changes[shown.bulbs[index].id] { shown.bulbs[index].state = change.applied(to: shown.bulbs[index]) }
             }
             HomeStore.saveInBackground(shown)
         }
@@ -226,9 +238,8 @@ enum LightControl {
         var planned: [String: (LightState, [String: Any])] = [:]
         for bulb in targets {
             guard let change = changes[bulb.id] else { continue }
-            var newState = change.applied(to: bulb.state, kind: bulb.kind)
-            // A light that once refused below 10% stops at its own floor.
-            if newState.brightness < bulb.lowestBrightness { newState.brightness = bulb.lowestBrightness }
+            // (A light that once refused below 10% stops at its own floor.)
+            let newState = change.applied(to: bulb)
             planned[bulb.id] = (newState, change.params(for: bulb, newState: newState))
         }
         var tickets = tickets
@@ -237,6 +248,15 @@ enum LightControl {
 
         // Each light is reported the moment it answers, so one silent light can't hold up the rest.
         let first = await send(planned, to: targets, home: &home, patient: patient, tickets: frozenTickets, relay: true, onAnswer: onResult)
+        // A light that just fell back to 10% gets 10% in any resend, not the level it refused.
+        for bulb in home.bulbs where bulb.lowFloor != nil {
+            guard let (state, params) = planned[bulb.id], let dimming = params["dimming"] as? Int, dimming < bulb.lowestBrightness else { continue }
+            var raised = state
+            raised.brightness = bulb.lowestBrightness
+            var newParams = params
+            newParams["dimming"] = bulb.lowestBrightness
+            planned[bulb.id] = (raised, newParams)
+        }
         var failed = Set(first.filter { $0.value == .noAnswer }.map(\.key))
         for (id, result) in first where result != .noAnswer { report.results[id] = result }
         if !failed.isEmpty {
@@ -342,9 +362,10 @@ enum LightControl {
                 planned[bulb.id].map { HubLink.Item(id: bulb.id, address: bulb.address, params: $0.1) }
             })
         }
-        // An address two lights claim is used for neither until a search sorts it out.
+        // An address two answering lights claim is used for neither until a search sorts it out. (A light
+        // that isn't answering doesn't count: it's asked who it is before anything is sent to it.)
         var claims: [String: Int] = [:]
-        for bulb in home.bulbs { claims[bulb.address, default: 0] += 1 }
+        for bulb in home.bulbs where bulb.reachable { claims[bulb.address, default: 0] += 1 }
         let shared = Set(claims.filter { $0.value > 1 }.map(\.key))
         let results = await withTaskGroup(of: (String, LightState, LightResult, Bool).self) { group in
             for (position, bulb) in bulbs.enumerated() {
@@ -357,7 +378,7 @@ enum LightControl {
                     // hands addresses out again), so it's asked who it is before being changed.
                     if !bulb.reachable && !LightLink.isGovee(bulb.id) {
                         guard let pilot = await WizLink.getPilot(bulb.address) else { return (bulb.id, newState, .noAnswer, false) }
-                        if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id { return (bulb.id, newState, .noAnswer, false) }
+                        guard let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id else { return (bulb.id, newState, .noAnswer, false) }
                     }
                     // All lights at practically the same moment, so a group switches together.
                     if position > 0 { try? await Task.sleep(for: .milliseconds(2 * min(position, 12))) }
@@ -620,19 +641,21 @@ enum LightControl {
     }
 
     @discardableResult
+    /// Lights shown from Apple Home (same room name, or all of them for "everywhere") switch with the room.
+    private static func switchShownLights(_ roomID: String, on: Bool, in home: HomeSetup) async {
+        #if LUMEN_APP
+        guard !roomID.hasPrefix(lightsPrefix) else { return }
+        let roomName = roomID == RoomEntity.everywhereID ? nil : home.rooms.first { $0.id.uuidString == roomID }?.name
+        guard roomID == RoomEntity.everywhereID || roomName != nil else { return }
+        await HomeHub.shared.setShownPower(inRoom: roomName, on: on)
+        #endif
+    }
+
     static func setRoom(_ roomID: String, _ change: LightChange) async -> Report {
         let box = Box(Report())
         await changeStore { home in
             let ids = ids(forRoom: roomID, in: home)
-            #if LUMEN_APP
-            // Lights shown from Apple Home (same room name, or all of them for "everywhere") switch too.
-            if case .power(let on) = change, !roomID.hasPrefix(lightsPrefix) {
-                let roomName = roomID == RoomEntity.everywhereID ? nil : home.rooms.first { $0.id.uuidString == roomID }?.name
-                if roomID == RoomEntity.everywhereID || roomName != nil {
-                    await HomeHub.shared.setShownPower(inRoom: roomName, on: on)
-                }
-            }
-            #endif
+            if case .power(let on) = change { await switchShownLights(roomID, on: on, in: home) }
             let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home, showFirst: true)
             box.value = report
             return updated
@@ -647,6 +670,7 @@ enum LightControl {
         await changeStore { home in
             let turnOn = !isOn(roomID: roomID, in: home)
             let ids = ids(forRoom: roomID, in: home)
+            await switchShownLights(roomID, on: turnOn, in: home)
             let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }), in: home, showFirst: true)
             box.value = (turnOn, report)
             return updated

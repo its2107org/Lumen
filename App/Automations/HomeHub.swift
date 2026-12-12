@@ -157,7 +157,8 @@ final class HomeHub: NSObject {
         await ensureReady()
         let chosen = room.map { name in homeOnlyLights.filter { $0.room.lowercased() == name.lowercased() } }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false })
-        for light in chosen where light.isOn != on { setPower(light.id, on: on) }
+        // Sent to each whatever it last showed: just after launch Apple Home's remembered state can be stale.
+        for light in chosen { setPower(light.id, on: on) }
     }
 
     func setBrightness(_ id: String, _ level: Int) {

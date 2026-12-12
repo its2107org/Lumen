@@ -53,24 +53,8 @@ final class LightsModel {
             HomeStore.holdSaves = true
         }
         watchNetwork()
-        Task { @MainActor in self.upgradeLowLights() }
     }
 
-    /// The previous version set colour bulbs below 10% by leaving the dimmer at 10 and turning their
-    /// channels down. Once, on the first launch of this version, those lights are sent their saved look
-    /// again the new way (dimmer itself below 10, channels as they were), before any status check can
-    /// read the turned-down channels back as the light's real colour. Never brighter: same level as saved.
-    private func upgradeLowLights() {
-        let key = "lumen.lowLightsUpgraded"
-        guard !Demo.isDemo, !UserDefaults.standard.bool(forKey: key), !HomeStore.holdSaves else { return }
-        UserDefaults.standard.set(true, forKey: key)
-        var changes: [String: LightChange] = [:]
-        for bulb in home.bulbs where bulb.kind == .colour && bulb.state.on && bulb.state.brightness < 10 && bulb.joinedTo == nil {
-            if case .scene = bulb.state.mode { continue }
-            changes[bulb.id] = .state(bulb.state)
-        }
-        if !changes.isEmpty { apply(changes) }
-    }
 
     /// Re-checks every light the moment Wi-Fi changes (e.g. arriving home, or the router restarting).
     private func watchNetwork() {
@@ -161,7 +145,7 @@ final class LightsModel {
             guard isAway || goveeViaHome.contains(bulb.id) else { continue }
             guard let change = changes[bulb.id], let twin = twin(bulb) else { continue }
             rest[bulb.id] = nil
-            home.bulbs[index].state = change.applied(to: bulb.state, kind: bulb.kind)
+            home.bulbs[index].state = change.applied(to: bulb)
             // Apple Home takes a moment to report it back: keep showing what was asked meanwhile.
             holdLook[bulb.id] = Date().addingTimeInterval(6)
             let state = home.bulbs[index].state
@@ -363,6 +347,7 @@ final class LightsModel {
             home.bulbs[index].reachable = bulb.reachable
             home.bulbs[index].address = bulb.address
             home.bulbs[index].issue = bulb.issue
+            home.bulbs[index].lowFloor = bulb.lowFloor
         }
     }
 
@@ -612,6 +597,21 @@ final class LightsModel {
         }
     }
 
+    /// Lights already repaired (once each per launch, so a light that keeps reading this way can't loop).
+    @ObservationIgnored private var lowRepaired: Set<String> = []
+    @ObservationIgnored private var lowRepairs: [String: LightChange] = [:]
+
+    /// A colour bulb saved below 10% that reads as the previous version left it: on, dimmer at 10, a
+    /// colour-and-white mix no stronger than the saved level allows.
+    private func needsLowRepair(saved: Bulb, read: Bulb) -> Bool {
+        guard saved.kind == .colour, !lowRepaired.contains(saved.id), saved.state.on, read.state.on,
+              saved.state.brightness < 10, saved.lowestBrightness < 10, read.state.brightness == 10,
+              let mix = read.state.mix, mix.count == 5 else { return false }
+        if case .scene = saved.state.mode { return false }
+        if case .scene = read.state.mode { return false }
+        return Double(mix.max() ?? 255) <= 255 * Double(saved.state.brightness) / 10 + 3
+    }
+
     private func refreshIfQuiet() async {
         // Keeps going during a search: a search can take 20 seconds, and the screen must show the truth sooner.
         guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline, !refreshing else { return }
@@ -622,7 +622,13 @@ final class LightsModel {
         // Quick reads only; looking for a light that moved address happens separately, so the lights that
         // did answer show straight away.
         let refreshed = await LightControl.refresh(before, allowSearch: false)
-        if refreshed.bulbs.contains(where: { !$0.reachable && !LightLink.isGovee($0.id) }) { relocateSoon() }
+        if refreshed.bulbs.contains(where: { !$0.reachable && !LightLink.isGovee($0.id) }) {
+            relocateSoon()
+        } else {
+            // All found: the next light to go missing is looked for promptly.
+            relocateMissing = []
+            relocateGap = 30
+        }
         // Ignore the answer if anything was changed meanwhile.
         guard Date() > quietUntil, counter == changeCounter else { return }
         var merged = home
@@ -670,6 +676,13 @@ final class LightsModel {
                     continue
                 }
             }
+            if needsLowRepair(saved: merged.bulbs[index], read: bulb) {
+                // Set below 10% by the previous version (dimmer 10, channels turned down): sent its saved
+                // look again the new way instead of taking the turned-down channels as its colour.
+                lowRepaired.insert(bulb.id)
+                lowRepairs[bulb.id] = .state(merged.bulbs[index].state)
+                continue
+            }
             let old = merged.bulbs[index]
             if old.state != bulb.state || old.reachable != reachable || old.address != bulb.address { visibleChange = true }
             merged.bulbs[index].state = bulb.state
@@ -681,6 +694,11 @@ final class LightsModel {
             if reachable && merged.bulbs[index].issue?.kind == .noAnswer { merged.bulbs[index].issue = nil; visibleChange = true }
         }
         if isAway { takeHomeStates(into: &merged); visibleChange = visibleChange || merged != home }
+        if !lowRepairs.isEmpty {
+            let repairs = lowRepairs
+            lowRepairs = [:]
+            Task { @MainActor in self.apply(repairs) }
+        }
         if merged != home { home = merged }
         // Saving also refreshes the widgets, so only when something you'd see has changed.
         if visibleChange { HomeStore.saveInBackground(home) }
@@ -785,7 +803,7 @@ final class LightsModel {
             let bulb = home.bulbs[index]
             guard let change = changes[bulb.id] else { continue }
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
-            let next = change.applied(to: bulb.state, kind: bulb.kind)
+            let next = change.applied(to: bulb)
             home.bulbs[index].state = next
             intended[bulb.id] = next
             let ticket = Sequencer.next(for: bulb.id)
@@ -805,6 +823,11 @@ final class LightsModel {
                 }
             }
             for bulb in updated.bulbs where changes[bulb.id] != nil {
+                // A light that refused below 10% keeps that floor, and shows the 10% it went to.
+                if bulb.lowFloor != nil, let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }), home.bulbs[index].lowFloor == nil {
+                    home.bulbs[index].lowFloor = bulb.lowFloor
+                    if home.bulbs[index].state.brightness < bulb.lowestBrightness { home.bulbs[index].state.brightness = bulb.lowestBrightness }
+                }
                 // Only a light this change found somewhere new, and only if nothing else has moved it since.
                 guard let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }),
                       let started = snapshot.bulbs.first(where: { $0.id == bulb.id })?.address,
@@ -869,7 +892,7 @@ final class LightsModel {
         for index in home.bulbs.indices {
             let bulb = home.bulbs[index]
             guard let change = changes[bulb.id] else { continue }
-            let next = change.applied(to: bulb.state, kind: bulb.kind)
+            let next = change.applied(to: bulb)
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
             home.bulbs[index].state = next
             holdLook[bulb.id] = Date().addingTimeInterval(6)
