@@ -267,6 +267,12 @@ struct Bulb: Codable, Identifiable, Hashable {
     /// Combined with another bulb (e.g. two bulbs in one lamp): that bulb's id. This one then has no tile
     /// of its own and does whatever that one is told.
     var joinedTo: String? = nil
+    /// Set to 10 if this light once refused a level below 10% (firmware that doesn't take it); it then
+    /// stops at 10 like white-only bulbs.
+    var lowFloor: Int? = nil
+
+    /// The dimmest this light goes.
+    var lowestBrightness: Int { max(kind.lowestBrightness, lowFloor ?? 0) }
 
     /// One line for under the light's name.
     var statusLine: String {

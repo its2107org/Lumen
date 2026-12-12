@@ -12,7 +12,7 @@ struct RoomInfo: Identifiable {
     let isOn: Bool
     let colors: [Color]
     let darkColour: Bool
-    /// Average brightness of the lit lights (10 to 100).
+    /// Average brightness of the lit lights (1 to 100).
     var brightness: Int = 0
     /// e.g. "Warm white" or "Blue".
     var summary: String = "Off"
@@ -210,7 +210,7 @@ struct DimmerWidgetView: View {
                     ForEach(dimmerLevels, id: \.self) { level in
                         Button(intent: WidgetBrightnessIntent(roomID: room.id, level: level)) {
                             Capsule()
-                                .fill(Color.primary.opacity(room.isOn && room.brightness >= level - 9 ? 1 : 0.25))
+                                .fill(Color.primary.opacity(room.isOn && (level == dimmerLevels.first || room.brightness >= level - 9) ? 1 : 0.25))
                                 .frame(height: 10)
                                 .frame(maxWidth: .infinity, minHeight: 28)
                                 .contentShape(Rectangle())
@@ -260,7 +260,7 @@ struct DimmerWidgetView: View {
                 ForEach(dimmerLevels, id: \.self) { level in
                     Button(intent: WidgetBrightnessIntent(roomID: room.id, level: level)) {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(room.isOn && room.brightness >= level - 9 ? AnyShapeStyle(fill(for: room)) : AnyShapeStyle(Color.secondary.opacity(0.18)))
+                            .fill(room.isOn && (level == dimmerLevels.first || room.brightness >= level - 9) ? AnyShapeStyle(fill(for: room)) : AnyShapeStyle(Color.secondary.opacity(0.18)))
                             .frame(height: height)
                     }
                     .buttonStyle(.plain)

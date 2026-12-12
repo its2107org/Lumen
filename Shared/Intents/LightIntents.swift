@@ -70,12 +70,12 @@ struct AllOffIntent: LiveActivityIntent {
 
 struct SetBrightnessIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Set Brightness"
-    static let description = IntentDescription("Sets how bright a room's lights are, from 10 to 100 per cent.")
+    static let description = IntentDescription("Sets how bright a room's lights are, from 1 to 100 per cent.")
 
     @Parameter(title: "Room")
     var room: RoomEntity
 
-    @Parameter(title: "Brightness", default: 50, inclusiveRange: (10, 100))
+    @Parameter(title: "Brightness", default: 50, inclusiveRange: (1, 100))
     var brightness: Int
 
     init() {}

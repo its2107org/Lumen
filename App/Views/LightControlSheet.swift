@@ -29,8 +29,13 @@ struct LightControlSheet: View {
     private var sceneState: LightState { (lights.first { $0.state.on && $0.kind.hasScenes } ?? lead)?.state ?? .default }
     /// Below 10% where any of these lights can go there (scenes stop at 10).
     private var lowestBrightness: Int {
-        if case .scene = state.mode { return 10 }
-        return lights.filter(\.kind.hasBrightness).map(\.kind.lowestBrightness).min() ?? 10
+        // Based on the lights that can go lower (a scene or white-only light mustn't snap the whole room back to 10).
+        let dimmable = lights.filter { light in
+            guard light.kind.hasBrightness else { return false }
+            if case .scene = light.state.mode { return false }
+            return true
+        }
+        return dimmable.map(\.lowestBrightness).min() ?? 10
     }
 
     private var tabs: [ControlTab] {
@@ -234,7 +239,7 @@ struct BrightnessSlider: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let fraction = (shown - Double(lowest)) / Double(100 - lowest)
+            let fraction = min(1, max(0, (shown - Double(lowest)) / Double(max(1, 100 - lowest))))
             ZStack(alignment: .leading) {
                 Rectangle().fill(.regularMaterial)
                 Rectangle()
@@ -307,7 +312,7 @@ struct KelvinSlider: View {
             GeometryReader { geo in
                 let width = geo.size.width
                 let span = Double(range.upperBound - range.lowerBound)
-                let fraction = (shown - Double(range.lowerBound)) / span
+                let fraction = min(1, max(0, (shown - Double(range.lowerBound)) / span))
                 let stops = stride(from: range.lowerBound, through: range.upperBound, by: max(100, (range.upperBound - range.lowerBound) / 8)).map { Color.kelvin($0) }
                 ZStack(alignment: .leading) {
                     Capsule().fill(LinearGradient(colors: stops, startPoint: .leading, endPoint: .trailing))

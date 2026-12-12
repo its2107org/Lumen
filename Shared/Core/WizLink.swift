@@ -401,6 +401,9 @@ final class Courier: @unchecked Sendable {
 /// A plain network socket for short messages.
 final class UDPSocket {
     private let descriptor: Int32
+    /// Set when reading failed for a reason other than "nothing arrived in time" (iOS can take a
+    /// listening socket away while the app is in the background). A broken socket is replaced, not reused.
+    private(set) var broken = false
 
     init?() {
         descriptor = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -471,7 +474,13 @@ final class UDPSocket {
                 recvfrom(descriptor, &buffer, capacity, 0, $0, &length)
             }
         }
-        guard count > 0 else { return nil }
+        guard count > 0 else {
+            if count < 0 {
+                let error = errno
+                if error != EAGAIN && error != EWOULDBLOCK && error != EINTR { broken = true }
+            }
+            return nil
+        }
         var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         inet_ntop(AF_INET, &source.sin_addr, &text, socklen_t(INET_ADDRSTRLEN))
         return (Data(buffer[0..<count]), String(cString: text), UInt16(bigEndian: source.sin_port))

@@ -15,11 +15,23 @@ enum HomeStore {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("home.json")
     }
 
-    static func load() -> HomeSetup {
+    static func load() -> HomeSetup { loadChecked() ?? HomeSetup() }
+
+    /// The saved home, or nil if it couldn't be read just now (keychain locked or busy, or a damaged
+    /// copy). A brand-new install with nothing saved gets an empty home. Anything that saves after
+    /// loading must use this, so a failed read can never be saved over the real rooms.
+    static func loadChecked() -> HomeSetup? {
         if let demoHome { return demoHome }
-        let data = SharedVault.read(service: service, account: account) ?? backupURL.flatMap { try? Data(contentsOf: $0) }
-        guard let data, let home = try? JSONDecoder().decode(HomeSetup.self, from: data) else { return HomeSetup() }
-        return home
+        let data: Data
+        switch SharedVault.readChecked(service: service, account: account) {
+        case .found(let found): data = found
+        case .unavailable: return nil
+        case .missing:
+            guard let url = backupURL, FileManager.default.fileExists(atPath: url.path) else { return HomeSetup() }
+            guard let backup = try? Data(contentsOf: url) else { return nil }
+            data = backup
+        }
+        return try? JSONDecoder().decode(HomeSetup.self, from: data)
     }
 
     /// Every save goes through one queue, in order, so an older save can never land on top of a newer one.
@@ -44,7 +56,12 @@ enum HomeStore {
     /// Waits for any background saves to finish.
     static func finishSaving() { saveQueue.sync {} }
 
+    /// Set while the app is showing a stand-in because the saved home couldn't be read; nothing is
+    /// saved until a read works, so the stand-in can't replace the real rooms.
+    nonisolated(unsafe) static var holdSaves = false
+
     private static func write(_ home: HomeSetup, refreshWidgets: Bool) {
+        if holdSaves { return }
         if let data = try? JSONEncoder().encode(home) {
             let shared = SharedVault.write(data, service: service, account: account)
             if let url = backupURL {
@@ -209,19 +226,19 @@ enum LightControl {
         var planned: [String: (LightState, [String: Any])] = [:]
         for bulb in targets {
             guard let change = changes[bulb.id] else { continue }
-            let newState = change.applied(to: bulb.state, kind: bulb.kind)
+            var newState = change.applied(to: bulb.state, kind: bulb.kind)
+            // A light that once refused below 10% stops at its own floor.
+            if newState.brightness < bulb.lowestBrightness { newState.brightness = bulb.lowestBrightness }
             planned[bulb.id] = (newState, change.params(for: bulb, newState: newState))
         }
         var tickets = tickets
         for bulb in targets where tickets[bulb.id] == nil { tickets[bulb.id] = Sequencer.next(for: bulb.id) }
         let frozenTickets = tickets
 
-        let first = await send(planned, to: targets, home: &home, patient: patient, tickets: frozenTickets, relay: true)
+        // Each light is reported the moment it answers, so one silent light can't hold up the rest.
+        let first = await send(planned, to: targets, home: &home, patient: patient, tickets: frozenTickets, relay: true, onAnswer: onResult)
         var failed = Set(first.filter { $0.value == .noAnswer }.map(\.key))
-        for (id, result) in first where result != .noAnswer {
-            report.results[id] = result
-            onResult?(id, result)
-        }
+        for (id, result) in first where result != .noAnswer { report.results[id] = result }
         if !failed.isEmpty {
             let before = Dictionary(home.bulbs.map { ($0.id, $0.address) }, uniquingKeysWith: { first, _ in first })
             // Search straight away only if a light that was working stopped answering.
@@ -230,11 +247,10 @@ enum LightControl {
             // Only try again for lights that turned up somewhere new.
             let retry = home.bulbs.filter { failed.contains($0.id) && before[$0.id] != $0.address }
             if !retry.isEmpty {
-                let second = await send(planned, to: retry, home: &home, patient: false, tickets: frozenTickets)
+                let second = await send(planned, to: retry, home: &home, patient: false, tickets: frozenTickets, onAnswer: onResult)
                 for (id, result) in second where result != .noAnswer {
                     failed.remove(id)
                     report.results[id] = result
-                    onResult?(id, result)
                 }
             }
         }
@@ -312,7 +328,8 @@ enum LightControl {
     /// Sends to each light (2 milliseconds apart: together to the eye, gentler on the router than one burst)
     /// and records what each said. Lights that said yes get their new look recorded.
     private static func send(_ planned: [String: (LightState, [String: Any])], to bulbs: [Bulb], home: inout HomeSetup,
-                             patient: Bool, tickets: [String: Int], relay: Bool = false) async -> [String: LightResult] {
+                             patient: Bool, tickets: [String: Int], relay: Bool = false,
+                             onAnswer: (@Sendable (String, LightResult) -> Void)? = nil) async -> [String: LightResult] {
         let signed = WizKey.isSet
         // The Mac mini hub gets the same change at the same moment, and resends to any light that misses it.
         // Only the first time: a later retry could be older than a newer change already handed to the hub.
@@ -325,33 +342,50 @@ enum LightControl {
                 planned[bulb.id].map { HubLink.Item(id: bulb.id, address: bulb.address, params: $0.1) }
             })
         }
-        let results = await withTaskGroup(of: (String, LightState, LightResult).self) { group in
+        let results = await withTaskGroup(of: (String, LightState, LightResult, Bool).self) { group in
             for (position, bulb) in bulbs.enumerated() {
                 guard let (newState, params) = planned[bulb.id] else { continue }
                 let ticket = tickets[bulb.id]
                 group.addTask {
-                    if WizLink.offline { return (bulb.id, newState, .done) }
+                    if WizLink.offline { return (bulb.id, newState, .done, false) }
                     // All lights at practically the same moment, so a group switches together.
                     if position > 0 { try? await Task.sleep(for: .milliseconds(2 * min(position, 12))) }
                     // A light already known not to be answering gets a short try, so it can't hold others up.
                     let schedule = !bulb.reachable ? WizLink.briefSchedule : (patient ? WizLink.patientSchedule : WizLink.quickSchedule)
-                    switch await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket) {
-                    case .succeeded: return (bulb.id, newState, .done)
-                    case .rejected(let code, let message):
-                        return (bulb.id, newState, .refused(.rejected(code: code, message: message, signed: signed)))
-                    case .superseded: return (bulb.id, newState, .superseded)
-                    case .timedOut: return (bulb.id, newState, .noAnswer)
+                    func result(_ outcome: WizLink.Outcome, _ state: LightState, floored: Bool) -> (String, LightState, LightResult, Bool) {
+                        switch outcome {
+                        case .succeeded: return (bulb.id, state, .done, floored)
+                        case .rejected(let code, let message):
+                            return (bulb.id, state, .refused(.rejected(code: code, message: message, signed: signed)), false)
+                        case .superseded: return (bulb.id, state, .superseded, false)
+                        case .timedOut: return (bulb.id, state, .noAnswer, false)
+                        }
                     }
+                    let outcome = await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket)
+                    // Firmware that doesn't take below 10% says no: send 10% instead and remember its floor.
+                    if case .rejected = outcome, let dimming = params["dimming"] as? Int, dimming < 10, !LightLink.isGovee(bulb.id) {
+                        var atTen = params
+                        atTen["dimming"] = 10
+                        var tenState = newState
+                        tenState.brightness = 10
+                        let second = await LightLink.setPilot(atTen, id: bulb.id, address: bulb.address, schedule: WizLink.quickSchedule, ticket: ticket)
+                        if case .succeeded = second { return result(second, tenState, floored: true) }
+                    }
+                    return result(outcome, newState, floored: false)
                 }
             }
-            var collected: [(String, LightState, LightResult)] = []
-            for await result in group { collected.append(result) }
+            var collected: [(String, LightState, LightResult, Bool)] = []
+            for await result in group {
+                collected.append(result)
+                if result.2 != .noAnswer { onAnswer?(result.0, result.2) }
+            }
             return collected
         }
         var outcome: [String: LightResult] = [:]
-        for (id, state, result) in results {
+        for (id, state, result, floored) in results {
             outcome[id] = result
             guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { continue }
+            if floored { home.bulbs[index].lowFloor = 10 }
             switch result {
             case .done:
                 home.bulbs[index].state = state
@@ -416,7 +450,10 @@ enum LightControl {
                 }
             }
             var collected: [(String, [String: Any]?)] = []
-            for await result in group { collected.append(result) }
+            for await result in group {
+                collected.append(result)
+                if result.2 != .noAnswer { onAnswer?(result.0, result.2) }
+            }
             return collected
         }
         var missing = false
@@ -494,7 +531,9 @@ enum LightControl {
         // Wait for Wi-Fi before queueing, so one wait can't hold up other taps.
         if !WizLink.offline { await LocalNetwork.waitForWiFi(upTo: seconds) }
         let updated = await storeQueue.run {
-            let updated = await job(HomeStore.load())
+            // If the saved home can't be read just now, don't touch anything (saving would wipe the rooms).
+            guard let saved = HomeStore.loadChecked() else { return HomeSetup() }
+            let updated = await job(saved)
             HomeStore.save(updated)
             return updated
         }

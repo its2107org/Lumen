@@ -949,7 +949,8 @@ enum RealCheck {
         // 2. A wild drag across all lit lights together (25 steps, 30 ms apart), never brighter than the
         // dimmest of them, lifted a little below it.
         let dimmest = startStates.values.map(\.brightness).min() ?? 50
-        let target = max(10, dimmest - 3)
+        // Never above the dimmest (a light can sit below 10%), so the drag range is never empty.
+        let target = min(dimmest, max(10, dimmest - 3))
         for step in 0..<25 {
             model.preview(.brightness(target + (step * 7) % (dimmest - target + 1)), to: ids)
             try? await Task.sleep(for: .milliseconds(30))

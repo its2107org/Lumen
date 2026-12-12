@@ -24,18 +24,44 @@ enum SharedVault {
         return query
     }
 
+    /// Changes the item in place (never delete-then-add, so anything reading at the same moment sees
+    /// either the old copy or the new one, never nothing).
     @discardableResult
     static func write(_ data: Data, service: String, account: String, thisDeviceOnly: Bool = false) -> Bool {
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: thisDeviceOnly ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlock
+        ]
         for useGroup in [true, false] {
-            var query = baseQuery(service: service, account: account, useGroup: useGroup)
-            SecItemDelete(query as CFDictionary)
-            query[kSecValueData as String] = data
-            query[kSecAttrAccessible as String] = thisDeviceOnly ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlock
-            let status = SecItemAdd(query as CFDictionary, nil)
+            let query = baseQuery(service: service, account: account, useGroup: useGroup)
+            var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+            if status == errSecItemNotFound {
+                status = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
+                // Someone else added it in between: change theirs.
+                if status == errSecDuplicateItem { status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary) }
+            }
             if status == errSecSuccess { return true }
             if status != errSecMissingEntitlement { return false }
         }
         return false
+    }
+
+    /// What a read found: the data, nothing stored yet, or the keychain couldn't be read just now
+    /// (locked, busy). Callers must not treat the last as "empty".
+    enum ReadResult { case found(Data), missing, unavailable }
+
+    static func readChecked(service: String, account: String) -> ReadResult {
+        for useGroup in [true, false] {
+            var query = baseQuery(service: service, account: account, useGroup: useGroup)
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecSuccess, let data = result as? Data { return .found(data) }
+            if status == errSecItemNotFound { return .missing }
+            if status != errSecMissingEntitlement { return .unavailable }
+        }
+        return .missing
     }
 
     /// Stored in iCloud Keychain, so it reaches Lumen on the same person's other devices (the Mac hub and

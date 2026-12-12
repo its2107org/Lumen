@@ -43,8 +43,32 @@ final class LightsModel {
     @ObservationIgnored private var misses: [String: Int] = [:]
 
     private init() {
-        home = HomeStore.load()
+        if let saved = HomeStore.loadChecked() {
+            home = saved
+        } else {
+            // Couldn't read the saved home (phone still locked after a restart, say): show nothing
+            // and save nothing until a later read works.
+            home = HomeSetup()
+            HomeStore.holdSaves = true
+        }
         watchNetwork()
+        Task { @MainActor in self.upgradeLowLights() }
+    }
+
+    /// The previous version set colour bulbs below 10% by leaving the dimmer at 10 and turning their
+    /// channels down. Once, on the first launch of this version, those lights are sent their saved look
+    /// again the new way (dimmer itself below 10, channels as they were), before any status check can
+    /// read the turned-down channels back as the light's real colour. Never brighter: same level as saved.
+    private func upgradeLowLights() {
+        let key = "lumen.lowLightsUpgraded"
+        guard !Demo.isDemo, !UserDefaults.standard.bool(forKey: key), !HomeStore.holdSaves else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        var changes: [String: LightChange] = [:]
+        for bulb in home.bulbs where bulb.kind == .colour && bulb.state.on && bulb.state.brightness < 10 && bulb.joinedTo == nil {
+            if case .scene = bulb.state.mode { continue }
+            changes[bulb.id] = .state(bulb.state)
+        }
+        if !changes.isEmpty { apply(changes) }
     }
 
     /// Re-checks every light the moment Wi-Fi changes (e.g. arriving home, or the router restarting).
@@ -171,7 +195,7 @@ final class LightsModel {
             // Just changed from here: keep showing it until Apple Home has caught up.
             if let until = holdLook[merged.bulbs[index].id], Date() < until { continue }
             merged.bulbs[index].state.on = twin.isOn
-            if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(1, twin.brightness); merged.bulbs[index].state.mix = nil }
+            if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(merged.bulbs[index].lowestBrightness, twin.brightness); merged.bulbs[index].state.mix = nil }
             merged.bulbs[index].reachable = true
             merged.bulbs[index].issue = nil
         }
@@ -215,8 +239,11 @@ final class LightsModel {
 
     func appBecameActive() {
         guard !Demo.isDemo else { return }
-        let saved = HomeStore.load()
-        if saved != home { home = saved }
+        // A failed read keeps what's on screen (never swap in an empty home).
+        if let saved = HomeStore.loadChecked() {
+            HomeStore.holdSaves = false
+            if saved != home { home = saved }
+        }
         startPolling()
         Task {
             try? await Task.sleep(for: .seconds(1))
@@ -550,8 +577,17 @@ final class LightsModel {
     @ObservationIgnored private var lastRelocate = Date.distantPast
 
     /// Looks for lights that didn't answer at their usual address (at most every 30 seconds).
+    /// How long to wait between searches for missing lights. A light switched off at the wall won't turn
+    /// up, so each search that finds nothing doubles the wait (up to 5 minutes); a newly missing light
+    /// starts it again at 30 seconds.
+    @ObservationIgnored private var relocateGap: TimeInterval = 30
+    @ObservationIgnored private var relocateMissing: Set<String> = []
+
     private func relocateSoon() {
-        guard !relocating, !isSearching, onHomeNetwork, !isAway, Date().timeIntervalSince(lastRelocate) > 30 else { return }
+        let missing = Set(home.bulbs.filter { !$0.reachable && !LightLink.isGovee($0.id) }.map(\.id))
+        if !missing.isSubset(of: relocateMissing) { relocateGap = 30 }
+        relocateMissing = missing
+        guard !relocating, !isSearching, onHomeNetwork, !isAway, Date().timeIntervalSince(lastRelocate) > relocateGap else { return }
         relocating = true
         lastRelocate = Date()
         Task {
@@ -567,6 +603,7 @@ final class LightsModel {
                 home.bulbs[index].address = bulb.address
                 changed = true
             }
+            relocateGap = changed ? 30 : min(relocateGap * 2, 300)
             // A normal status check, which waits for any drag or change in progress.
             if changed { HomeStore.saveInBackground(home); await refreshIfQuiet() }
         }
@@ -636,7 +673,8 @@ final class LightsModel {
             merged.bulbs[index].reachable = reachable
             // (The address isn't copied: a status check never changes it, and a light found at a new address
             // meanwhile must keep it.)
-            merged.bulbs[index].signal = bulb.signal
+            // Signal strength wobbles every check; only a real change is copied (each copy redraws the screen).
+            if let new = bulb.signal, abs(new - (merged.bulbs[index].signal ?? -999)) >= 6 { merged.bulbs[index].signal = new }
             if reachable && merged.bulbs[index].issue?.kind == .noAnswer { merged.bulbs[index].issue = nil; visibleChange = true }
         }
         if isAway { takeHomeStates(into: &merged); visibleChange = visibleChange || merged != home }

@@ -28,7 +28,16 @@ enum GoveeLink {
         socket = opened
         let reader = Thread {
             while true {
-                guard let (data, from) = opened.receive(timeout: 5) else { continue }
+                guard let (data, from) = opened.receive(timeout: 5) else {
+                    if opened.broken {
+                        // Let the next send open a fresh socket and reader.
+                        condition.lock()
+                        if socket === opened { socket = nil }
+                        condition.unlock()
+                        return
+                    }
+                    continue
+                }
                 guard let reply = decode(data) else { continue }
                 condition.lock()
                 switch reply.cmd {

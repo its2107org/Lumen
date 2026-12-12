@@ -122,7 +122,7 @@ struct HomeLightSheet: View {
                         }
                         .padding(.top, 4)
                         if light.dimmable {
-                            BrightnessSlider(value: max(10, light.brightness), isOn: light.isOn, colors: [light.displayColor],
+                            BrightnessSlider(value: max(1, light.brightness), isOn: light.isOn, colors: [light.displayColor],
                                              onChange: { hub.setBrightness(id, $0) }, onCommit: { hub.setBrightness(id, $0) })
                         }
                         if light.colour && light.warmth {

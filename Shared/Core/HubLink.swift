@@ -244,7 +244,14 @@ final class HubService: @unchecked Sendable {
         lock.unlock()
         let thread = Thread { [weak self] in
             while let self {
-                guard let (data, from, fromPort) = socket.receiveWithPort(timeout: 1) else { continue }
+                guard let (data, from, fromPort) = socket.receiveWithPort(timeout: 1) else {
+                    if socket.broken {
+                        // Free the port so the next start() opens a fresh socket.
+                        self.lock.lock(); self.listening = nil; self.lock.unlock()
+                        return
+                    }
+                    continue
+                }
                 self.handle(data, from: from, port: fromPort, socket: socket)
             }
         }
