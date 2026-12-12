@@ -516,11 +516,37 @@ final class LightsModel {
         }
     }
 
+    @ObservationIgnored private var relocating = false
+    @ObservationIgnored private var lastRelocate = Date.distantPast
+
+    /// Looks for lights that didn't answer at their usual address (at most every 30 seconds).
+    private func relocateSoon() {
+        guard !relocating, !isSearching, Date().timeIntervalSince(lastRelocate) > 30 else { return }
+        relocating = true
+        lastRelocate = Date()
+        Task {
+            defer { relocating = false }
+            let moved = await LightControl.relocate(home)
+            var changed = false
+            for bulb in moved.bulbs {
+                if let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }), home.bulbs[index].address != bulb.address {
+                    home.bulbs[index].address = bulb.address
+                    changed = true
+                }
+            }
+            if changed { HomeStore.saveInBackground(home); await refreshNow() }
+        }
+    }
+
     private func refreshIfQuiet() async {
-        guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline, !isSearching else { return }
+        // Keeps going during a search: a search can take 20 seconds, and the screen must show the truth sooner.
+        guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline else { return }
         let before = home
         let counter = changeCounter
-        let refreshed = await LightControl.refresh(before)
+        // Quick reads only; looking for a light that moved address happens separately, so the lights that
+        // did answer show straight away.
+        let refreshed = await LightControl.refresh(before, allowSearch: false)
+        if refreshed.bulbs.contains(where: { !$0.reachable && !LightLink.isGovee($0.id) }) { relocateSoon() }
         // Ignore the answer if anything was changed meanwhile.
         guard Date() > quietUntil, counter == changeCounter else { return }
         var merged = home

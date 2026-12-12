@@ -137,7 +137,9 @@ struct LightState: Codable, Hashable {
                 // Warm white channel for warm, cool white channel for cool, blended in between.
                 let cool = min(1, max(0, Double(kelvin - 2700) / 3800))
                 let top = max(cool, 1 - cool)
-                full = [0, 0, 0, 255 * cool / top, 255 * (1 - cool) / top]
+                // Warmer than the warm-white channel (e.g. 2200K): a touch of red, as WiZ mixes it.
+                let red = 255 * 0.4 * min(1, max(0, Double(2700 - kelvin) / 500))
+                full = [red, 0, 0, 255 * cool / top, 255 * (1 - cool) / top]
             case .colour(let red, let green, let blue):
                 let top = Double(max(red, green, blue, 1))
                 full = [Double(red), Double(green), Double(blue)].map { $0 * 255 / top } + [0, 0]
