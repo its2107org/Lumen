@@ -1,3 +1,4 @@
+import AppIntents
 import Foundation
 import Network
 import SwiftUI
@@ -857,11 +858,17 @@ final class LightsModel {
 
     /// While a slider is being dragged: updates the screen and streams the change to the lights.
     func preview(_ change: LightChange, to ids: [String]) {
+        preview(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }))
+    }
+
+    /// The same, with a different change for each light (a room dimmed in proportion).
+    func preview(_ changes: [String: LightChange]) {
         quietUntil = Date().addingTimeInterval(3)
         changeCounter += 1
-        let ids = Array(sendThroughHome(Dictionary(home.withPartners(ids).map { ($0, change) }, uniquingKeysWith: { a, _ in a }), showOnly: true).keys)
-        for index in home.bulbs.indices where ids.contains(home.bulbs[index].id) {
+        let changes = sendThroughHome(home.withPartners(changes), showOnly: true)
+        for index in home.bulbs.indices {
             let bulb = home.bulbs[index]
+            guard let change = changes[bulb.id] else { continue }
             let next = change.applied(to: bulb.state, kind: bulb.kind)
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
             home.bulbs[index].state = next
@@ -897,11 +904,15 @@ final class LightsModel {
 
     /// When a slider is let go: makes sure every light got the final value.
     func commit(_ change: LightChange, to ids: [String]) {
+        commit(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }))
+    }
+
+    func commit(_ changes: [String: LightChange]) {
         flushTask?.cancel()
         flushTask = nil
         pending.removeAll()
         dragSuperseded.removeAll()
-        apply(change, to: ids)
+        apply(changes)
     }
 
     /// Switches lights on if all are off, otherwise off. `homeLights`: Apple Home lights shown with them
@@ -1002,8 +1013,13 @@ final class LightsModel {
     }
 
     private func update(_ change: (inout HomeSetup) -> Void) {
+        let names = (home.rooms.map(\.name), home.moods.map(\.name))
         change(&home)
         HomeStore.saveInBackground(home)
+        // Siri knows a new or renamed room or mood straight away ("Turn on Kitchen").
+        if names != (home.rooms.map(\.name), home.moods.map(\.name)) {
+            Task(priority: .utility) { LumenShortcuts.updateAppShortcutParameters() }
+        }
     }
 
     func rename(_ bulb: Bulb, to name: String) {

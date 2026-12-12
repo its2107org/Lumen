@@ -10,13 +10,26 @@ enum ScrollGuard {
 
     static func moved() { lastMoved = Date() }
 
+    /// A finger stopped a moving page (that touch was to stop it, not to tap).
+    private static var caught = false
+    private static var last: ScrollPhase = .idle
+    private static var tapsFrom = Date.distantPast
+
     static func phase(_ phase: ScrollPhase) {
+        if last == .decelerating && (phase == .tracking || phase == .interacting) { caught = true }
         moving = phase != .idle
         lastMoved = Date()
+        if phase == .idle {
+            // After a scroll that simply ended, the next tap counts almost at once; after a finger caught
+            // a moving page, a moment longer, so the catch itself never switches a light.
+            tapsFrom = Date().addingTimeInterval(caught ? 0.3 : 0.08)
+            caught = false
+        }
+        last = phase
     }
 
     /// True when a tap is a real tap, not the end of a scroll.
-    static var allowsTap: Bool { !moving && Date().timeIntervalSince(lastMoved) > 0.35 }
+    static var allowsTap: Bool { !moving && Date() >= tapsFrom && Date().timeIntervalSince(lastMoved) > 0.08 }
 }
 
 struct HomeView: View {

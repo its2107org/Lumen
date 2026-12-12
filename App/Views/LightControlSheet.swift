@@ -38,6 +38,30 @@ struct LightControlSheet: View {
         return dimmable.map(\.lowestBrightness).min() ?? 10
     }
 
+    /// Each light's level when a drag began, so a room dims in proportion: lights set dimmer than the
+    /// others stay dimmer, and dragging back up returns them to exactly where they were.
+    @State private var dragStart: (lead: Int, levels: [String: Int])?
+
+    private func levels(_ level: Int) -> [String: LightChange] {
+        let lit = lights.filter { $0.state.on && $0.kind.hasBrightness }
+        let spread = Set(lit.map(\.state.brightness)).count > 1
+        guard ids.count > 1, spread || dragStart != nil else {
+            return Dictionary(ids.map { ($0, LightChange.brightness(level)) }, uniquingKeysWith: { a, _ in a })
+        }
+        if dragStart == nil {
+            dragStart = (max(1, state.brightness), Dictionary(lit.map { ($0.id, $0.state.brightness) }, uniquingKeysWith: { a, _ in a }))
+        }
+        guard let start = dragStart else { return [:] }
+        var changes: [String: LightChange] = [:]
+        for id in ids {
+            // Lights that were off join at the slider's level.
+            guard let from = start.levels[id] else { changes[id] = .brightness(level); continue }
+            let scaled = Int((Double(from) * Double(level) / Double(start.lead)).rounded())
+            changes[id] = .brightness(min(100, max(1, scaled)))
+        }
+        return changes
+    }
+
     private var tabs: [ControlTab] {
         var tabs: [ControlTab] = []
         if kinds.contains(where: \.hasWhiteTuning) { tabs.append(.white) }
@@ -58,8 +82,8 @@ struct LightControlSheet: View {
                             colors: state.displayColors,
                             darkFill: state.isDarkColour,
                             lowest: lowestBrightness,
-                            onChange: { model.preview(.brightness($0), to: ids) },
-                            onCommit: { model.commit(.brightness($0), to: ids) }
+                            onChange: { model.preview(levels($0)) },
+                            onCommit: { model.commit(levels($0)); dragStart = nil }
                         )
                     }
                     if tabs.count > 1 {
@@ -267,7 +291,9 @@ struct BrightnessSlider: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
-                        let base = dragValue == nil ? Double(value) : startValue
+                        // An off light starts from its dimmest, so touching the slider at night never
+                        // flashes it on at its old (often full) brightness.
+                        let base = dragValue == nil ? (isOn ? Double(value) : Double(lowest)) : startValue
                         if dragValue == nil { startValue = base }
                         let delta = drag.translation.width / width * Double(100 - lowest)
                         let next = min(100, max(Double(lowest), base + delta))
