@@ -760,7 +760,11 @@ enum RealCheck {
     static func lowLightTest() async -> [String] {
         let model = LightsModel.shared
         var lines = ["== Below 10% (one lit colour bulb; dimmer only, then put back)"]
-        guard let bulb = model.bulbs.first(where: { $0.kind == .colour && $0.state.on && $0.reachable && $0.state.brightness >= 10 && !LightLink.isGovee($0.id) }),
+        // Not a bulb on a scene: scenes stop at 10%, so there'd be nothing below 10 to check.
+        guard let bulb = model.bulbs.first(where: { bulb in
+            if case .scene = bulb.state.mode { return false }
+            return bulb.kind == .colour && bulb.state.on && bulb.reachable && bulb.state.brightness >= 10 && !LightLink.isGovee(bulb.id)
+        }),
               let before = await read(bulb) else { lines.append("Skipped: no lit colour bulb"); return lines }
         let original = bulb.state
         func raw(_ pilot: [String: Any]?) -> String {
@@ -781,7 +785,7 @@ enum RealCheck {
         let low = await read(bulb)
         let want = LightChange.brightness(5).applied(to: original, kind: .colour).lowChannels ?? []
         let got = ["r", "g", "b", "c", "w"].map { (low?[$0] as? Int) ?? -1 }
-        let ok = (low?["dimming"] as? Int) == 10 && zip(got, want).allSatisfy { abs($0 - $1) <= 2 }
+        let ok = (low?["dimming"] as? Int) == 10 && want.count == 5 && zip(got, want).allSatisfy { abs($0 - $1) <= 2 }
         lines.append("\(ok ? "OK  " : "FAIL") Lumen 5%: \(raw(low)) (screen \(model.bulb(bulb.id)?.state.brightness ?? -1)%)")
         lines.append(await putBack())
         // Apple Home's 1%, to see what it really does to the bulb.
