@@ -763,6 +763,8 @@ enum RealCheck {
         // Not a bulb on a scene: scenes stop at 10%, so there'd be nothing below 10 to check.
         guard let bulb = model.bulbs.first(where: { bulb in
             if case .scene = bulb.state.mode { return false }
+            // Not a combined bulb either: a change would reach its partner too, and only this one is read back.
+            if bulb.joinedTo != nil || !model.home.partners(of: bulb.id).isEmpty { return false }
             return bulb.kind == .colour && bulb.state.on && bulb.reachable && bulb.state.brightness >= 10 && !LightLink.isGovee(bulb.id)
         }),
               let before = await read(bulb) else { lines.append("Skipped: no lit colour bulb"); return lines }
