@@ -486,13 +486,13 @@ final class LightsModel {
     }
 
     func appWentToBackground() {
-        dragSuperseded.removeAll()
         // On the Mac (the hub) the status check keeps going: it's what keeps the lights awake.
         if !Self.isHub {
             pollTask?.cancel()
             pollTask = nil
         }
         flushNow()
+        dragSuperseded.removeAll()
         saveTask?.cancel()
         HomeStore.save(home)
     }
@@ -504,6 +504,7 @@ final class LightsModel {
     #endif
 
     @ObservationIgnored private var hubActivity: NSObjectProtocol?
+    @ObservationIgnored private var lastKeyTry = Date()
 
     /// The Mac mini hub: listens for changes from phones and keeps the lights awake with the regular status check.
     func runHub() async {
@@ -519,7 +520,7 @@ final class LightsModel {
             // Only lights answering at their address right now (each answer is checked against the light's
             // hardware address), so a light whose old address another device has taken is never driven.
             HubService.shared.update(lights: home.bulbs.filter { $0.kind != .plug && $0.reachable }.map { (id: $0.id, address: $0.address) })
-            if HubLink.key == nil { HubLink.ensureKey() }
+            if HubLink.key == nil, Date().timeIntervalSince(lastKeyTry) > 60 { lastKeyTry = Date(); HubLink.ensureKey() }
             try? await Task.sleep(for: .seconds(1))
         }
     }

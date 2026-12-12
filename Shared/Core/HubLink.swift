@@ -74,7 +74,8 @@ enum HubLink {
     }
 
     static func isSigned(_ text: String, _ signature: String, with key: SymmetricKey) -> Bool {
-        guard signature.count == 64 else { return false }
+        // Exactly 64 lower-case hex characters, so one signature has only one spelling.
+        guard signature.utf8.count == 64, signature.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return false }
         var bytes = [UInt8]()
         var index = signature.startIndex
         while index < signature.endIndex {
@@ -102,8 +103,10 @@ enum HubLink {
     static func isGenuine(_ result: [String: Any], from address: String) -> Bool {
         guard let key, let proof = result["proof"] as? String else { return false }
         if isSigned("hub\n" + address, proof, with: key) { return true }
+        // The secret may have been replaced: read it again and check once more.
         reloadKey()
-        return false
+        guard let fresh = self.key else { return false }
+        return isSigned("hub\n" + address, proof, with: fresh)
     }
     /// The only settings the hub passes on to a light.
     static let allowedKeys: Set<String> = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId", "speed"]
@@ -160,6 +163,16 @@ enum HubLink {
         send(supersedeMethod, items)
     }
 
+    private static func transmit(_ payloads: [Data], to hub: String) {
+        lock.lock(); defer { lock.unlock() }
+        if socket == nil { socket = UDPSocket() }
+        for payload in payloads where socket?.send(payload, to: hub, port: port) != true {
+            socket = UDPSocket()
+            socket?.send(payload, to: hub, port: port)
+        }
+        socket?.drain()
+    }
+
     /// Whether phones hand changes to the hub at all (the Mac keeps the lights awake either way).
     static let phonesUseHub = true
 
@@ -181,16 +194,9 @@ enum HubLink {
                       let body = String(data: bodyData, encoding: .utf8) else { return nil }
                 return try? JSONSerialization.data(withJSONObject: ["method": method, "body": body, "sig": sign(method + "\n" + body, with: key)])
             }
-            lock.lock(); defer { lock.unlock() }
-            if socket == nil { socket = UDPSocket() }
-            for payload in payloads where socket?.send(payload, to: hub, port: port) != true {
-                socket = UDPSocket()
-                socket?.send(payload, to: hub, port: port)
-            }
-            // The second copy a little later, so a moment's interference can't take both.
-            Thread.sleep(forTimeInterval: 0.03)
-            for payload in payloads { socket?.send(payload, to: hub, port: port) }
-            socket?.drain()
+            transmit(payloads, to: hub)
+            // The second copy a little later, so a moment's interference can't take both (nothing waits for it).
+            queue.asyncAfter(deadline: .now() + 0.03) { transmit(payloads, to: hub) }
         }
         #endif
     }
@@ -273,8 +279,10 @@ final class HubService: @unchecked Sendable {
             // anything played back later.
             let now = Date().timeIntervalSince1970
             lock.lock()
-            seen = seen.filter { now - $0.value < HubLink.freshFor * 2 }
-            let repeated = seen[signature] != nil
+            // Old entries go, and the list never grows past a few thousand (a home sends a handful a second).
+            if seen.count > 2000 { seen = seen.filter { now - $0.value < HubLink.freshFor * 2 } }
+            if seen.count > 4000 { seen.removeAll() }
+            let repeated = seen[signature].map { now - $0 < HubLink.freshFor * 2 } ?? false
             seen[signature] = now
             lock.unlock()
             if repeated { return }
