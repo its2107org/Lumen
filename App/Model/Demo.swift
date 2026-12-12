@@ -170,6 +170,12 @@ enum SelfTest {
         if lowLamp["dimming"] as? Int != 3 { problems.append("lamp 3% message wrong: \(lowLamp)") }
         let lowScene = LightChange.brightness(5).applied(to: LightState(on: true, brightness: 50, mode: .scene(id: 6, speed: 100)), kind: .colour)
         if lowScene.brightness != 10 { problems.append("scene went below 10%") }
+        var sceneBulb = mixBulb
+        sceneBulb.state = LightState(on: true, brightness: 50, mode: .scene(id: 6, speed: 100))
+        let sceneLow = LightChange.brightness(5).params(for: sceneBulb, newState: lowScene)
+        if sceneLow["dimming"] as? Int != 10 { problems.append("scene at 5% sent dimmer \(sceneLow["dimming"] ?? "-") (WiZ takes 10 to 100)") }
+        let moodLow = LightChange.state(LightState(on: true, brightness: 4, mode: .white(kelvin: 2700))).applied(to: .default, kind: .dimmable)
+        if moodLow.brightness != 10 { problems.append("mood took a white-only bulb to \(moodLow.brightness)%") }
         if dimmer.brightness != 80 || dimmer.mix != mixed.mix { problems.append("mixed brightness changed the mix") }
 
         // Discovery. If the build machine blocks the network search, fall back to asking it directly.

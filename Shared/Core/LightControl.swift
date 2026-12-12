@@ -87,7 +87,12 @@ enum LightChange: Hashable {
         case .mode(let mode):
             next.on = true; next.mode = mode; next.mix = nil
             if case .scene = mode { next.brightness = max(10, next.brightness) }
-        case .state(let full): next = full
+        case .state(let full):
+            // A saved look (a mood, a put-back) can't take a light lower than it goes.
+            next = full
+            var lowest = kind.lowestBrightness
+            if case .scene = next.mode { lowest = max(10, lowest) }
+            next.brightness = min(100, max(lowest, next.brightness))
         }
         return next
     }
@@ -103,8 +108,10 @@ enum LightChange: Hashable {
             if bulb.kind == .colour, newState.lowChannels != nil || bulb.state.lowChannels != nil {
                 return newState.pilotParams(for: bulb.kind)
             }
-            // Only the dimmer changes: the light keeps its exact colour-and-white mix.
-            return ["state": true, "dimming": min(100, max(bulb.kind.lowestBrightness, value))]
+            // Only the dimmer changes: the light keeps its exact colour-and-white mix. The level is the one
+            // worked out for this light (a scene stops at 10), and a WiZ light's own dimmer never goes below 10.
+            let floor = bulb.kind == .lamp ? 1 : 10
+            return ["state": true, "dimming": min(100, max(floor, newState.brightness))]
         case .mode, .state:
             return newState.pilotParams(for: bulb.kind)
         }
