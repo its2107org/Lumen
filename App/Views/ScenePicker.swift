@@ -14,6 +14,12 @@ struct ScenePicker: View {
         return nil
     }
 
+    /// Only the lights that can play this scene get it (never the Govee lamp or a plug).
+    private func targets(for sceneID: Int) -> [String] {
+        guard let scene = WizScene.find(sceneID) else { return [] }
+        return model.bulbs(ids).filter { scene.works(on: $0.kind) }.map(\.id)
+    }
+
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
 
     var body: some View {
@@ -31,7 +37,7 @@ struct ScenePicker: View {
                         LazyVGrid(columns: columns, spacing: 10) {
                             ForEach(scenes) { scene in
                                 SceneCard(scene: scene, selected: currentScene?.id == scene.id) {
-                                    model.apply(.mode(.scene(id: scene.id, speed: currentScene?.speed ?? 100)), to: ids)
+                                    model.apply(.mode(.scene(id: scene.id, speed: currentScene?.speed ?? 100)), to: targets(for: scene.id))
                                 }
                             }
                         }
@@ -61,7 +67,7 @@ struct ScenePicker: View {
                 step: 10,
                 onEditingChanged: { editing in
                     if !editing, let speedDrag {
-                        model.commit(.mode(.scene(id: scene.id, speed: Int(speedDrag))), to: ids)
+                        model.commit(.mode(.scene(id: scene.id, speed: Int(speedDrag))), to: targets(for: scene.id))
                         self.speedDrag = nil
                     }
                 }

@@ -170,6 +170,8 @@ enum SelfTest {
         if lowLamp["dimming"] as? Int != 3 { problems.append("lamp 3% message wrong: \(lowLamp)") }
         let lowScene = LightChange.brightness(5).applied(to: LightState(on: true, brightness: 50, mode: .scene(id: 6, speed: 100)), kind: .colour)
         if lowScene.brightness != 10 { problems.append("scene went below 10%") }
+        if WizScene.available(for: [.colour, .lamp]).isEmpty { problems.append("no scenes in a room with a WiZ light and the Govee lamp") }
+        if !WizScene.available(for: [.lamp, .plug]).isEmpty { problems.append("scenes offered with no light that does them") }
         var sceneBulb = mixBulb
         sceneBulb.state = LightState(on: true, brightness: 50, mode: .scene(id: 6, speed: 100))
         let sceneLow = LightChange.brightness(5).params(for: sceneBulb, newState: lowScene)

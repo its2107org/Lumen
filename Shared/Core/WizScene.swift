@@ -28,7 +28,10 @@ struct WizScene: Identifiable, Hashable {
     static func find(_ id: Int) -> WizScene? { all.first { $0.id == id } }
 
     static func available(for kinds: Set<LightKind>) -> [WizScene] {
-        all.filter { scene in kinds.allSatisfy { scene.works(on: $0) } }
+        // Only the lights that do scenes count (a Govee lamp or a plug in the room doesn't empty the list).
+        let kinds = kinds.filter(\.hasScenes)
+        guard !kinds.isEmpty else { return [] }
+        return all.filter { scene in kinds.allSatisfy { scene.works(on: $0) } }
     }
 
     private static let tunableWhiteIDs: Set<Int> = [6, 9, 10, 11, 12, 13, 14, 15, 16, 18, 29, 30, 31, 32, 33, 35, 40]
