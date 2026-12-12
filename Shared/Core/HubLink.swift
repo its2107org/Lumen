@@ -76,11 +76,14 @@ enum HubLink {
         send(supersedeMethod, items)
     }
 
+    /// Whether phones hand changes to the hub at all (the Mac keeps the lights awake either way).
+    static let phonesUseHub = true
+
     private static func send(_ method: String, _ items: [Item]) {
         #if targetEnvironment(macCatalyst)
         return  // the Mac is the hub
         #else
-        guard !WizLink.offline, !items.isEmpty else { return }
+        guard phonesUseHub, !WizLink.offline, !items.isEmpty else { return }
         let stamp = Date().timeIntervalSince1970
         queue.async {
             guard let hub = address, hub != LocalNetwork.ownAddress(),
