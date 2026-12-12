@@ -1,0 +1,174 @@
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"state": false}
+127.0.0.6<-127.0.0.6 setPilot {"state": false}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getSystemConfig {}
+127.0.0.6<-127.0.0.6 getUserConfig {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"state": true}
+127.0.0.6<-127.0.0.6 setPilot {"state": true}
+127.0.0.6<-127.0.0.6 setPilot {"dimming": 80, "state": true}
+127.0.0.6<-127.0.0.6 setPilot {"dimming": 80, "state": true}
+127.0.0.6<-127.0.0.6 setPilot {"state": true}
+127.0.0.6<-127.0.0.6 setPilot {"state": true}
+127.0.0.6<-127.0.0.6 setPilot {"state": true}
+127.0.0.6<-127.0.0.6 setPilot {"state": true}
+127.0.0.6<-127.0.0.6 setPilot {"state": true}
+127.0.0.6<-127.0.0.6 setPilot {"state": true}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096332, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096332, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096332, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096332, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096332, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096332, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096332, "state": false}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getSystemConfig {}
+127.0.0.6<-127.0.0.6 getUserConfig {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"state": false}
+127.0.0.6<-127.0.0.6 setPilot {"state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096333, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096333, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096333, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096333, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096333, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096333, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096333, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096333, "state": false}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096333, "state": true}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096333, "state": true}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096333, "state": true}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096334, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096334, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096334, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096334, "state": false}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096334, "state": true}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096334, "state": true}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096334, "state": true}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096334, "state": true}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096335, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096335, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096335, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096335, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096335, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096335, "state": false}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096335, "state": true}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096335, "state": true}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096335, "state": true}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096335, "state": true}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096336, "state": true}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096336, "state": true}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096336, "state": true}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096336, "state": true}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.6<-127.0.0.6 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096336, "state": false}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.6<-127.0.0.6 getPilot {}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096337, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096337, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096338, "state": true}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096338, "state": true}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096341, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096341, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096341, "state": true}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096341, "state": true}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096341, "state": true}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096344, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096344, "state": true}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096348, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096348, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096348, "state": true}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096348, "state": true}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096348, "state": true}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096350, "state": false}
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096350, "state": false}
+127.0.0.7 (answer lost)
+127.0.0.7<-127.0.0.7 setPilot {"sigTs": 1797096350, "state": true}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}
+127.0.0.7<-127.0.0.7 getPilot {}

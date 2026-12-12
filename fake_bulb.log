@@ -1,0 +1,237 @@
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getSystemConfig {}
+0.0.0.0<-192.168.64.19 getModelConfig {}
+0.0.0.0<-192.168.64.19 setUserConfig {"fadeIn": 0, "fadeOut": 0}
+0.0.0.0<-192.168.64.19 getUserConfig {}
+0.0.0.0<-192.168.64.19 setUserConfig {"fadeIn": 500, "fadeOut": 500}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getUserConfig {}
+0.0.0.0<-192.168.64.19 setPilot {"b": 128, "dimming": 80, "g": 0, "r": 255, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 128, "dimming": 80, "g": 0, "r": 255, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 128, "dimming": 80, "g": 0, "r": 255, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 42, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 42, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 42, "sceneId": 5, "speed": 150, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 42, "sceneId": 5, "speed": 150, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 47, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 47, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 50, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 50, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 40, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 40, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 30, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 30, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 30, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"b": 255, "dimming": 30, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 255, "dimming": 30, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 255, "dimming": 30, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 80, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 80, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 80, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 75, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 65, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 60, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 55, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 50, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 45, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 40, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"b": 255, "dimming": 37, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 255, "dimming": 37, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 37, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 37, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"b": 255, "dimming": 37, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 255, "dimming": 37, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "dimming": 50, "g": 120, "r": 255, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "dimming": 50, "g": 120, "r": 255, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 40, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 25, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 12, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "c": 0, "dimming": 10, "g": 96, "r": 204, "state": true, "w": 0}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "c": 0, "dimming": 10, "g": 60, "r": 128, "state": true, "w": 0}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "c": 0, "dimming": 10, "g": 36, "r": 77, "state": true, "w": 0}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "c": 0, "dimming": 10, "g": 60, "r": 128, "state": true, "w": 0}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "c": 0, "dimming": 10, "g": 108, "r": 230, "state": true, "w": 0}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "dimming": 11, "g": 120, "r": 255, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "dimming": 12, "g": 120, "r": 255, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "dimming": 12, "g": 120, "r": 255, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "dimming": 12, "g": 120, "r": 255, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"b": 255, "dimming": 37, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"b": 255, "dimming": 37, "g": 80, "r": 40, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "c": 15, "dimming": 70, "g": 35, "r": 78, "state": true, "w": 125}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "c": 15, "dimming": 70, "g": 35, "r": 78, "state": true, "w": 125}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 70, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 69, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 68, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.19 setPilot {"dimming": 67, "state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 setPilot {"state": false}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "c": 15, "dimming": 70, "g": 35, "r": 78, "state": true, "w": 125}
+0.0.0.0<-192.168.64.19 setPilot {"b": 0, "c": 15, "dimming": 70, "g": 35, "r": 78, "state": true, "w": 125}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 setPilot {"state": true}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
+0.0.0.0<-192.168.64.19 getPilot {}
