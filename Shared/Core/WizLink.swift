@@ -495,8 +495,10 @@ enum LocalNetwork {
             let flags = Int32(bitPattern: current.pointee.ifa_flags)
             guard let addr = current.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
                   let maskPointer = current.pointee.ifa_netmask,
-                  flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0 else { continue }
+                  flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0, flags & IFF_POINTOPOINT == 0 else { continue }
             let name = String(cString: current.pointee.ifa_name)
+            // Never a VPN tunnel, a bridge or Apple's peer-to-peer links (a Mac may run NordVPN or Tailscale).
+            if ["utun", "ipsec", "ppp", "bridge", "awdl", "llw", "gif", "stf"].contains(where: { name.hasPrefix($0) }) { continue }
             let address = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
             let mask = maskPointer.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
             // Skip self-assigned addresses (169.254.x.x).
@@ -506,7 +508,8 @@ enum LocalNetwork {
         // Wi-Fi is "en0" on the phone, whatever kind of addresses the router hands out (some building
         // networks don't use the usual 192.168 kind). Elsewhere (the simulator on a Mac) take the first
         // private network. Never mobile data.
-        return candidates.first { $0.name == "en0" } ?? candidates.first { isPrivate($0.address) } ?? candidates.first
+        return candidates.first { $0.name == "en0" } ?? candidates.first { $0.name.hasPrefix("en") && isPrivate($0.address) }
+            ?? candidates.first { isPrivate($0.address) } ?? candidates.first
     }
 
     private static func isPrivate(_ address: UInt32) -> Bool {

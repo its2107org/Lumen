@@ -168,6 +168,8 @@ final class LightsModel {
     private func takeHomeStates(into merged: inout HomeSetup) {
         for index in merged.bulbs.indices {
             guard let twin = twin(merged.bulbs[index]) else { continue }
+            // Just changed from here: keep showing it until Apple Home has caught up.
+            if let until = holdLook[merged.bulbs[index].id], Date() < until { continue }
             merged.bulbs[index].state.on = twin.isOn
             if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(1, twin.brightness); merged.bulbs[index].state.mix = nil }
             merged.bulbs[index].reachable = true
@@ -252,7 +254,7 @@ final class LightsModel {
     @ObservationIgnored private var goveeSearching = false
 
     func findGovee(force: Bool = false) async {
-        guard !Demo.isDemo, onHomeNetwork else { return }
+        guard !Demo.isDemo, onHomeNetwork, !isAway else { return }
         let known = home.bulbs.filter { LightLink.isGovee($0.id) }
         if !force {
             guard Date().timeIntervalSince(lastGoveeScan) > 60 else { return }
@@ -537,13 +539,17 @@ final class LightsModel {
         }
     }
 
+    /// Lights sent a below-10% setting that haven't yet confirmed a change with their channels back at
+    /// 10% or above: every change to them carries the channels until one does.
+    @ObservationIgnored private var lowSent: Set<String> = []
+    @ObservationIgnored private var lastSupersede = Date.distantPast
     @ObservationIgnored private var relocating = false
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var lastRelocate = Date.distantPast
 
     /// Looks for lights that didn't answer at their usual address (at most every 30 seconds).
     private func relocateSoon() {
-        guard !relocating, !isSearching, onHomeNetwork, Date().timeIntervalSince(lastRelocate) > 30 else { return }
+        guard !relocating, !isSearching, onHomeNetwork, !isAway, Date().timeIntervalSince(lastRelocate) > 30 else { return }
         relocating = true
         lastRelocate = Date()
         Task {
@@ -638,7 +644,8 @@ final class LightsModel {
 
     func refreshNow() async {
         // Wait for a check already running, so this one really reads the lights now.
-        while refreshing { try? await Task.sleep(for: .milliseconds(50)) }
+        while refreshing && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+        guard !Task.isCancelled else { return }
         quietUntil = .distantPast
         await refreshIfQuiet()
     }
@@ -740,15 +747,18 @@ final class LightsModel {
             let next = change.applied(to: bulb.state, kind: bulb.kind)
             home.bulbs[index].state = next
             intended[bulb.id] = next
+            if bulb.state.lowChannels != nil { lowSent.insert(bulb.id) }
             let ticket = Sequencer.next(for: bulb.id)
             tickets[bulb.id] = ticket
             sendingTicket[bulb.id] = ticket
             sending.insert(bulb.id)
         }
         let frozen = tickets
+        let low = lowSent.intersection(changes.keys)
+        for (id, state) in intended where state.lowChannels != nil { lowSent.insert(id) }
         let wanted = intended
         Task {
-            let (updated, _) = await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen) { id, result in
+            let (updated, _) = await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen, wasLow: low.union(lowSent.intersection(changes.keys))) { id, result in
                 Task { @MainActor in
                     if case .superseded = result, let change = changes[id], !change.isPowerOnly {
                         LightsModel.shared.needsFullLook.insert(id)
@@ -777,6 +787,8 @@ final class LightsModel {
         switch result {
         case .done:
             if latest {
+                // Its channels are back once a change at 10% or above has landed.
+                if let intended, intended.brightness >= 10 { lowSent.remove(id) }
                 holdLook[id] = Date().addingTimeInterval(6)
                 confirmed[id] = nil
                 home.bulbs[index].issue = nil
@@ -816,7 +828,8 @@ final class LightsModel {
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
             home.bulbs[index].state = next
             holdLook[bulb.id] = Date().addingTimeInterval(6)
-            pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next, previous: confirmed[bulb.id]))
+            pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next, previous: confirmed[bulb.id], wasLow: lowSent.contains(bulb.id)))
+            if next.lowChannels != nil { lowSent.insert(bulb.id) }
         }
         if flushTask == nil {
             flushNow()
@@ -833,8 +846,13 @@ final class LightsModel {
 
     private func flushNow() {
         for (id, (address, params)) in pending { LightLink.fire(params, id: id, address: address) }
-        // The hub gets the drag too, so it never keeps resending an older value under your finger.
-        HubLink.relay(pending.map { HubLink.Item(id: $0.key, address: $0.value.0, params: $0.value.1) })
+        // The hub stops resending any older change to these lights while you drag (once per drag).
+        if Date().timeIntervalSince(lastSupersede) > 1 {
+            lastSupersede = Date()
+            HubLink.supersede(pending.map { HubLink.Item(id: $0.key, address: $0.value.0, params: [:]) })
+        } else {
+            lastSupersede = Date()
+        }
         pending.removeAll()
     }
 

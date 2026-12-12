@@ -11,6 +11,9 @@ enum HubLink {
     static let marker = "lumenHub"
     /// Asks the hub to send changes on.
     static let relayMethod = "lumenRelay"
+    /// Tells the hub to stop resending older changes to these lights (sent when a drag starts).
+    static let supersedeMethod = "lumenSupersede"
+    private static let queue = DispatchQueue(label: "lumen.hub.relay", qos: .userInteractive)
     /// Where the hub listens (changed only by the self-test).
     nonisolated(unsafe) static var port: UInt16 = WizLink.port
     /// How the hub resends to a light: short, so it can never undo a newer change for long.
@@ -62,29 +65,42 @@ enum HubLink {
         let params: [String: Any]
     }
 
-    /// Hands a change to the hub. Sent twice, a few milliseconds apart, in case one is lost.
+    /// Hands a change to the hub. Sent twice, a few milliseconds apart, in case one is lost. Never on the
+    /// caller's thread (it may be the screen's).
     static func relay(_ items: [Item]) {
+        send(relayMethod, items)
+    }
+
+    /// Stops the hub's resends of older changes to these lights, without sending anything to them.
+    static func supersede(_ items: [Item]) {
+        send(supersedeMethod, items)
+    }
+
+    private static func send(_ method: String, _ items: [Item]) {
         #if targetEnvironment(macCatalyst)
         return  // the Mac is the hub
         #else
-        guard !WizLink.offline, !items.isEmpty, let hub = address, hub != LocalNetwork.ownAddress(),
-              hub.hasPrefix("127.") || LocalNetwork.isOnWiFiSubnet(hub), isFresh else { return }
+        guard !WizLink.offline, !items.isEmpty else { return }
         let stamp = Date().timeIntervalSince1970
-        let payloads = stride(from: 0, to: items.count, by: lightsPerMessage).compactMap { start -> Data? in
-            let lights = items[start..<min(start + lightsPerMessage, items.count)].map {
-                ["id": $0.id, "address": $0.address, "pilot": $0.params] as [String: Any]
+        queue.async {
+            guard let hub = address, hub != LocalNetwork.ownAddress(),
+                  hub.hasPrefix("127.") || LocalNetwork.isOnWiFiSubnet(hub), isFresh else { return }
+            let payloads = stride(from: 0, to: items.count, by: lightsPerMessage).compactMap { start -> Data? in
+                let lights = items[start..<min(start + lightsPerMessage, items.count)].map {
+                    ["id": $0.id, "address": $0.address, "pilot": $0.params] as [String: Any]
+                }
+                return WizLink.message(method, ["stamp": stamp, "lights": lights])
             }
-            return WizLink.message(relayMethod, ["stamp": stamp, "lights": lights])
+            lock.lock(); defer { lock.unlock() }
+            if socket == nil { socket = UDPSocket() }
+            for payload in payloads where socket?.send(payload, to: hub, port: port) != true {
+                socket = UDPSocket()
+                socket?.send(payload, to: hub, port: port)
+            }
+            Thread.sleep(forTimeInterval: 0.003)
+            for payload in payloads { socket?.send(payload, to: hub, port: port) }
+            socket?.drain()
         }
-        lock.lock(); defer { lock.unlock() }
-        if socket == nil { socket = UDPSocket() }
-        for payload in payloads where socket?.send(payload, to: hub, port: port) != true {
-            socket = UDPSocket()
-            socket?.send(payload, to: hub, port: port)
-        }
-        Thread.sleep(forTimeInterval: 0.003)
-        for payload in payloads { socket?.send(payload, to: hub, port: port) }
-        socket?.drain()
         #endif
     }
 }
@@ -135,7 +151,10 @@ final class HubService: @unchecked Sendable {
             if let reply = try? JSONSerialization.data(withJSONObject: ["method": method, "result": [HubLink.marker: 1]]) {
                 socket.send(reply, to: from, port: port)
             }
-        case HubLink.relayMethod:
+        case HubLink.relayMethod, HubLink.supersedeMethod:
+            // With a WiZ key set up on this Mac, it would sign whatever it passed on, so it doesn't pass anything on.
+            guard !WizKey.isSet else { return }
+            let supersedeOnly = method == HubLink.supersedeMethod
             guard let params = object["params"] as? [String: Any],
                   let stamp = params["stamp"] as? Double,
                   abs(Date().timeIntervalSince1970 - stamp) < HubLink.freshFor,
@@ -145,15 +164,18 @@ final class HubService: @unchecked Sendable {
                       let given = light["pilot"] as? [String: Any] else { continue }
                 // Only light settings, nothing else.
                 let pilot = given.filter { HubLink.allowedKeys.contains($0.key) && ($0.value is Bool || $0.value is NSNumber) }
-                guard !pilot.isEmpty else { continue }
+                guard supersedeOnly || !pilot.isEmpty else { continue }
+                // Order is judged per phone (each phone's own clock), so phones' clocks never need to agree;
+                // between phones, the newest to arrive wins.
+                let order = "\(from)|\(id)"
                 lock.lock()
                 // Only lights this Mac knows, and never an older change after a newer one.
-                let allowed = known[address] == id && stamp > (lastStamp[id] ?? 0)
-                if allowed { lastStamp[id] = stamp; relayed += 1 }
+                let allowed = known[address] == id && stamp > (lastStamp[order] ?? 0)
+                if allowed { lastStamp[order] = stamp; if !supersedeOnly { relayed += 1 } }
                 // Its place in line is taken now, in order, so a newer change always stops an older one's resends.
                 let ticket = allowed ? Sequencer.next(for: id) : 0
                 lock.unlock()
-                guard allowed else { continue }
+                guard allowed, !supersedeOnly else { continue }
                 Task.detached(priority: .userInitiated) {
                     if position > 0 { try? await Task.sleep(for: .milliseconds(2 * min(position, 12))) }
                     _ = await LightLink.setPilot(pilot, id: id, address: address, schedule: HubLink.relaySchedule, ticket: ticket)

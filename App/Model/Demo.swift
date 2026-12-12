@@ -294,6 +294,7 @@ enum SelfTest {
         await goveeChecks(&report, &problems)
         await iansSetupChecks(&report, &problems, realBulbID: bulb.id)
         await hubChecks(&report, &problems, light: bulb)
+        await dragDownAndUpCheck(&report, &problems, light: bulb)
 
         // Two bulbs in one lamp: combined, they show as one tile and always change together.
         do {
@@ -369,6 +370,30 @@ enum SelfTest {
 
     /// Signing, honest results, the newest tap winning, lost answers and wrong-light protection.
     @MainActor
+    /// One drag from 50% down to 3% and back up to 12%, through the app's own preview and commit: the light
+    /// must end with its own channels back (not stuck at the turned-down ones), with the dimmer at 12.
+    private static func dragDownAndUpCheck(_ report: inout [String: Any], _ problems: inout [String], light: Bulb) async {
+        let model = LightsModel.shared
+        guard model.bulb(light.id)?.kind == .colour else { return }
+        var before: [String: Any]?
+        for _ in 0..<5 where before == nil { before = await WizLink.getPilot(light.address) }
+        model.commit(.state(LightState(on: true, brightness: 50, mode: .colour(red: 255, green: 120, blue: 0))), to: [light.id])
+        try? await Task.sleep(for: .seconds(1.5))
+        for level in [40, 25, 12, 8, 5, 3, 5, 9, 11, 12] {
+            model.preview(.brightness(level), to: [light.id])
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+        model.commit(.brightness(12), to: [light.id])
+        try? await Task.sleep(for: .seconds(2))
+        var after: [String: Any]?
+        for _ in 0..<5 where after == nil { after = await WizLink.getPilot(light.address) }
+        let channels = ["r", "g", "b"].map { (after?[$0] as? Int) ?? -1 }
+        report["dragDownUp"] = "\(after?["dimming"] ?? "-") \(channels)"
+        if after?["dimming"] as? Int != 12 || channels[0] != 255 { problems.append("drag down below 10% and back up left the light at \(report["dragDownUp"] ?? "-")") }
+        if let before { await WizLink.setPilot(RealCheck.restoreParams(before), on: light.address, key: light.id, schedule: WizLink.patientSchedule) }
+        await model.refreshNow()
+    }
+
     /// The Mac mini hub, run here on a spare port: a change handed only to the hub reaches the light;
     /// one for a light the hub doesn't know, or an out-of-date one, doesn't; and the search finds the hub.
     private static func hubChecks(_ report: inout [String: Any], _ problems: inout [String], light: Bulb) async {

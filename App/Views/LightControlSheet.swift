@@ -25,6 +25,8 @@ struct LightControlSheet: View {
     private var lead: Bulb? { lights.first { $0.state.on } ?? lights.first }
     private var state: LightState { lead?.state ?? .default }
     private var isOn: Bool { lights.contains { $0.state.on } }
+    /// For the scenes list: a light that plays scenes (not the Govee lamp or a plug), so the current one shows.
+    private var sceneState: LightState { (lights.first { $0.state.on && $0.kind.hasScenes } ?? lead)?.state ?? .default }
     /// Below 10% where any of these lights can go there (scenes stop at 10).
     private var lowestBrightness: Int {
         if case .scene = state.mode { return 10 }
@@ -65,7 +67,7 @@ struct LightControlSheet: View {
                         switch tab {
                         case .white: whiteControls
                         case .colour: ColourControls(ids: ids, state: state)
-                        case .scenes: ScenePicker(ids: ids, kinds: kinds, state: state)
+                        case .scenes: ScenePicker(ids: ids, kinds: kinds, state: sceneState)
                         }
                     }
                     .transition(.opacity)
