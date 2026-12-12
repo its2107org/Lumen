@@ -36,7 +36,17 @@ enum HubLink {
         return stored
     }
 
+    /// When the hub last answered a search. A hub not seen for two weeks is no longer used.
+    static var isFresh: Bool {
+        guard let seen = SharedVault.read(service: "lumen.hub", account: "seen").flatMap({ String(data: $0, encoding: .utf8) }).flatMap(Double.init)
+        else { return true }  // (no record: found before this was kept, or the keychain isn't available)
+        return Date().timeIntervalSince1970 - seen < 14 * 24 * 3600
+    }
+
     static func remember(_ address: String?) {
+        if address != nil {
+            _ = SharedVault.write(Data(String(Date().timeIntervalSince1970).utf8), service: "lumen.hub", account: "seen")
+        }
         guard address != self.address else { return }
         if let address {
             _ = SharedVault.write(Data(address.utf8), service: "lumen.hub", account: "address")
@@ -57,7 +67,8 @@ enum HubLink {
         #if targetEnvironment(macCatalyst)
         return  // the Mac is the hub
         #else
-        guard !WizLink.offline, !items.isEmpty, let hub = address, hub != LocalNetwork.ownAddress() else { return }
+        guard !WizLink.offline, !items.isEmpty, let hub = address, hub != LocalNetwork.ownAddress(),
+              hub.hasPrefix("127.") || LocalNetwork.isOnWiFiSubnet(hub), isFresh else { return }
         let stamp = Date().timeIntervalSince1970
         let payloads = stride(from: 0, to: items.count, by: lightsPerMessage).compactMap { start -> Data? in
             let lights = items[start..<min(start + lightsPerMessage, items.count)].map {

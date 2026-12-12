@@ -179,6 +179,12 @@ enum SelfTest {
         if lowScene.brightness != 10 { problems.append("scene went below 10%") }
         if WizScene.available(for: [.colour, .lamp]).isEmpty { problems.append("no scenes in a room with a WiZ light and the Govee lamp") }
         if !WizScene.available(for: [.lamp, .plug]).isEmpty { problems.append("scenes offered with no light that does them") }
+        var sceneHome = HomeSetup()
+        sceneHome.bulbs = [mixBulb, Bulb(id: "plug", name: "Plug", address: "127.0.0.1", kind: .plug, model: "", minKelvin: 2200, maxKelvin: 6500,
+                                         roomID: nil, state: .default, reachable: true, signal: nil)]
+        sceneHome.bulbs[1].joinedTo = mixBulb.id
+        let sceneChanges = sceneHome.playable(sceneHome.withPartners([mixBulb.id: .mode(.scene(id: 6, speed: 100))]))
+        if sceneChanges["plug"] != nil || sceneChanges[mixBulb.id] == nil { problems.append("scene reached a combined plug: \(sceneChanges.keys.sorted())") }
         var sceneBulb = mixBulb
         sceneBulb.state = LightState(on: true, brightness: 50, mode: .scene(id: 6, speed: 100))
         let sceneLow = LightChange.brightness(5).params(for: sceneBulb, newState: lowScene)

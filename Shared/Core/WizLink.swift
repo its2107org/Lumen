@@ -200,6 +200,8 @@ enum WizLink {
             // and a lost first message is what makes one light switch a beat after the others.
             if round == 0, method == "setPilot", socket.send(payload, to: address, port: port) {
                 Thread.sleep(forTimeInterval: 0.004)
+                // A newer change may have been made in those 4 ms: don't send this older one again over it.
+                if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
             }
             // A send can fail for a moment (e.g. while Wi-Fi wakes up); wait briefly and try the next round.
             if !socket.send(payload, to: address, port: port) {

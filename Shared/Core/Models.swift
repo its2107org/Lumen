@@ -367,6 +367,14 @@ struct HomeSetup: Codable, Hashable {
     /// The other bulbs combined into this one.
     func partners(of id: String) -> [Bulb] { bulbs.filter { $0.joinedTo == id } }
 
+    /// Drops a scene for any light that can't play it (a plug, the Govee lamp, a white bulb for a colour scene).
+    func playable(_ changes: [String: LightChange]) -> [String: LightChange] {
+        changes.filter { id, change in
+            guard case .mode(.scene(let sceneID, _)) = change, let bulb = bulbs.first(where: { $0.id == id }) else { return true }
+            return WizScene.find(sceneID)?.works(on: bulb.kind) ?? false
+        }
+    }
+
     /// The same lights plus every bulb combined into them, so combined bulbs always move together.
     func withPartners(_ ids: [String]) -> [String] {
         let wanted = Set(ids)

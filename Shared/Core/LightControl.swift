@@ -198,8 +198,8 @@ enum LightControl {
                                onResult: (@Sendable (String, LightResult) -> Void)? = nil) async -> (HomeSetup, Report) {
         var home = home
         var report = Report()
-        // Bulbs combined into one light always get the same change.
-        let changes = home.withPartners(changes)
+        // Bulbs combined into one light always get the same change (a scene only where it can play).
+        let changes = home.playable(home.withPartners(changes))
         let targets = home.bulbs.filter { changes[$0.id] != nil }
         guard !targets.isEmpty else { return (home, report) }
         if showFirst {

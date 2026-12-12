@@ -113,7 +113,18 @@ final class LightsModel {
     var isIdle: Bool { Date() > quietUntil && sending.isEmpty }
 
     /// The same light in Apple Home, if it's there under the same name.
-    private func twin(_ bulb: Bulb) -> HomeHub.Light? { HomeHub.shared.twin(for: bulb) }
+    private func twin(_ bulb: Bulb) -> HomeHub.Light? {
+        // A napping Govee lamp only ever goes through the Apple Home light that is that lamp (linked, and
+        // made by Govee), never another light that happens to share its name.
+        if LightLink.isGovee(bulb.id) && !isAway { return goveeTwin(bulb) }
+        return HomeHub.shared.twin(for: bulb)
+    }
+
+    private func goveeTwin(_ bulb: Bulb) -> HomeHub.Light? {
+        guard let linked = HomeHub.shared.links[bulb.id], !linked.isEmpty,
+              let light = HomeHub.shared.light(linked), light.isGovee, !light.isPlug else { return nil }
+        return light
+    }
 
     /// Sends changes through Apple Home and returns the ones it couldn't take.
     private func sendThroughHome(_ changes: [String: LightChange], showOnly: Bool = false) -> [String: LightChange] {
@@ -501,7 +512,9 @@ final class LightsModel {
         while !Task.isCancelled {
             // If the port couldn't be opened (e.g. just after waking), keep trying.
             HubService.shared.start()
-            HubService.shared.update(lights: home.bulbs.filter { $0.kind != .plug }.map { (id: $0.id, address: $0.address) })
+            // Only lights answering at their address right now (each answer is checked against the light's
+            // hardware address), so a light whose old address another device has taken is never driven.
+            HubService.shared.update(lights: home.bulbs.filter { $0.kind != .plug && $0.reachable }.map { (id: $0.id, address: $0.address) })
             try? await Task.sleep(for: .seconds(5))
         }
     }
@@ -597,7 +610,7 @@ final class LightsModel {
             if LightLink.isGovee(bulb.id) {
                 if bulb.reachable {
                     goveeViaHome.remove(bulb.id)
-                } else if !reachable, Self.goveeFallsBackToHome, let twin = twin(merged.bulbs[index]) {
+                } else if !reachable, Self.goveeFallsBackToHome, let twin = goveeTwin(merged.bulbs[index]) {
                     // Napping on Wi-Fi: show and switch it through Apple Home until it answers again.
                     goveeViaHome.insert(bulb.id)
                     if merged.bulbs[index].state.on != twin.isOn || !merged.bulbs[index].reachable { visibleChange = true }
@@ -698,7 +711,7 @@ final class LightsModel {
 
     func apply(_ changes: [String: LightChange]) {
         // Bulbs combined into one light always get the same change.
-        var changes = sendThroughHome(home.withPartners(changes))
+        var changes = sendThroughHome(home.playable(home.withPartners(changes)))
         guard !changes.isEmpty else { return }
         // A light whose last brightness or colour change never reached it (a newer tap replaced it in
         // flight) gets its whole look when switched on, not just "on", so it can't come back as it was before.
