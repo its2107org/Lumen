@@ -342,12 +342,23 @@ enum LightControl {
                 planned[bulb.id].map { HubLink.Item(id: bulb.id, address: bulb.address, params: $0.1) }
             })
         }
+        // An address two lights claim is used for neither until a search sorts it out.
+        var claims: [String: Int] = [:]
+        for bulb in home.bulbs { claims[bulb.address, default: 0] += 1 }
+        let shared = Set(claims.filter { $0.value > 1 }.map(\.key))
         let results = await withTaskGroup(of: (String, LightState, LightResult, Bool).self) { group in
             for (position, bulb) in bulbs.enumerated() {
                 guard let (newState, params) = planned[bulb.id] else { continue }
                 let ticket = tickets[bulb.id]
                 group.addTask {
                     if WizLink.offline { return (bulb.id, newState, .done, false) }
+                    if shared.contains(bulb.address) { return (bulb.id, newState, .noAnswer, false) }
+                    // A light that wasn't answering may have lost its address to another light (the router
+                    // hands addresses out again), so it's asked who it is before being changed.
+                    if !bulb.reachable && !LightLink.isGovee(bulb.id) {
+                        guard let pilot = await WizLink.getPilot(bulb.address) else { return (bulb.id, newState, .noAnswer, false) }
+                        if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id { return (bulb.id, newState, .noAnswer, false) }
+                    }
                     // All lights at practically the same moment, so a group switches together.
                     if position > 0 { try? await Task.sleep(for: .milliseconds(2 * min(position, 12))) }
                     // A light already known not to be answering gets a short try, so it can't hold others up.
@@ -530,7 +541,12 @@ enum LightControl {
     static func changeStore(waitingForWiFi seconds: Double = 5, _ job: @escaping @Sendable (HomeSetup) async -> HomeSetup) async -> HomeSetup {
         // Wait for Wi-Fi before queueing, so one wait can't hold up other taps.
         if !WizLink.offline { await LocalNetwork.waitForWiFi(upTo: seconds) }
+        #if LUMEN_APP
+        // Running inside the app: its own latest edits go in first.
+        await MainActor.run { LightsModel.shared.saveWaitingNow() }
+        #endif
         let updated = await storeQueue.run {
+            HomeStore.finishSaving()
             // If the saved home can't be read just now, don't touch anything (saving would wipe the rooms).
             guard let saved = HomeStore.loadChecked() else { return HomeSetup() }
             let updated = await job(saved)
@@ -611,6 +627,15 @@ enum LightControl {
         let box = Box(Report())
         await changeStore { home in
             let ids = ids(forRoom: roomID, in: home)
+            #if LUMEN_APP
+            // Lights shown from Apple Home (same room name, or all of them for "everywhere") switch too.
+            if case .power(let on) = change, !roomID.hasPrefix(lightsPrefix) {
+                let roomName = roomID == RoomEntity.everywhereID ? nil : home.rooms.first { $0.id.uuidString == roomID }?.name
+                if roomID == RoomEntity.everywhereID || roomName != nil {
+                    await HomeHub.shared.setShownPower(inRoom: roomName, on: on)
+                }
+            }
+            #endif
             let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home, showFirst: true)
             box.value = report
             return updated

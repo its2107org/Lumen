@@ -216,7 +216,7 @@ final class LightsModel {
 
     func bulbs(_ ids: [String]) -> [Bulb] { ids.compactMap(bulb) }
 
-    var anyOn: Bool { home.bulbs.contains { $0.state.on } || HomeHub.shared.homeOnlyLights.contains(where: \.isOn) }
+    var anyOn: Bool { home.bulbs.contains { $0.state.on } || (HomeHub.shared.homeOnlyLights + HomeHub.shared.plugs).contains(where: \.isOn) }
 
     /// Whether the lights currently look like this mood (brightness within a few per cent).
     func isShowing(_ mood: Mood) -> Bool {
@@ -447,8 +447,10 @@ final class LightsModel {
     /// Searches the Wi-Fi thoroughly (several rounds, about six seconds), listing each light as it answers.
     /// Lights already in Lumen get their address brought up to date on the way.
     func search(quietly: Bool = false, extraAddress: String? = nil) async {
-        if isSearching { return }
+        if isSearching || (quietly && relocating) { return }
         isSearching = true
+        // A full search also finds lights that moved, so the separate look-for-missing waits its turn.
+        lastRelocate = Date()
         lastSearchMessage = nil
         if !quietly { found = [] }
         defer { isSearching = false; hasSearchedOnce = true }
@@ -902,11 +904,16 @@ final class LightsModel {
         apply(change, to: ids)
     }
 
-    func toggle(_ ids: [String]) {
+    /// Switches lights on if all are off, otherwise off. `homeLights`: Apple Home lights shown with them
+    /// (a room's), which switch together with the rest.
+    func toggle(_ ids: [String], homeLights: [String] = []) {
         let lights = bulbs(ids)
-        let turnOn = !lights.contains { $0.state.on }
+        let hub = HomeHub.shared
+        let shown = hub.lights.filter { homeLights.contains($0.id) }
+        let turnOn = !lights.contains { $0.state.on } && !shown.contains(where: \.isOn)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        apply(.power(turnOn), to: ids)
+        if !ids.isEmpty { apply(.power(turnOn), to: ids) }
+        for light in shown where light.isOn != turnOn { hub.setPower(light.id, on: turnOn) }
     }
 
     /// How the lights looked just before All off, so it can be undone for a few seconds.
@@ -920,7 +927,8 @@ final class LightsModel {
         apply(.power(false), to: home.bulbs.map(\.id))
         // Lights shown from Apple Home go off too, and come back with Undo.
         let hub = HomeHub.shared
-        undoHomeLights = hub.homeOnlyLights.filter(\.isOn).map(\.id)
+        // (Plugs too: they're shown as lights on the home screen.)
+        undoHomeLights = (hub.homeOnlyLights + hub.plugs).filter(\.isOn).map(\.id)
         for id in undoHomeLights { hub.setPower(id, on: false) }
         undoTask?.cancel()
         undoTask = Task { [weak self] in
@@ -974,6 +982,15 @@ final class LightsModel {
     }
 
     // MARK: Organising
+
+    /// Saves a waiting change now (before a widget or Siri change reads the saved home, so it can't
+    /// save over an edit made here a moment ago).
+    func saveWaitingNow() {
+        guard let saveTask else { return }
+        saveTask.cancel()
+        self.saveTask = nil
+        HomeStore.saveInBackground(home)
+    }
 
     private func scheduleSave() {
         saveTask?.cancel()
@@ -1033,13 +1050,24 @@ final class LightsModel {
     }
 
     func move(_ bulbID: String, to roomID: UUID?) {
-        if roomID != nil { newLightIDs.removeAll { $0 == bulbID } }
-        // Bulbs combined into this one move with it.
-        let ids = home.withPartners([bulbID])
-        update { home in
-            for index in home.bulbs.indices where ids.contains(home.bulbs[index].id) { home.bulbs[index].roomID = roomID }
+        move([bulbID: roomID])
+    }
+
+    /// Moves several lights at once, with one save (and one widget refresh) for all of them.
+    func move(_ moves: [String: UUID?]) {
+        guard !moves.isEmpty else { return }
+        var all: [String: UUID?] = [:]
+        for (bulbID, roomID) in moves {
+            if roomID != nil { newLightIDs.removeAll { $0 == bulbID } }
+            // Bulbs combined into this one move with it.
+            for id in home.withPartners([bulbID]) { all.updateValue(roomID, forKey: id) }
         }
-        for id in ids {
+        update { home in
+            for index in home.bulbs.indices {
+                if let roomID = all[home.bulbs[index].id] { home.bulbs[index].roomID = roomID }
+            }
+        }
+        for (id, roomID) in all {
             if let moved = self.bulb(id), let room = home.room(roomID), let twin = HomeHub.shared.twin(for: moved) {
                 HomeHub.shared.link(id, to: twin.id)
                 HomeHub.shared.move(twin.id, toRoomNamed: room.name)

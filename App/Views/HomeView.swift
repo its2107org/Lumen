@@ -378,10 +378,17 @@ struct RoomHeader: View {
 
     private var ids: [String] { lights.map(\.id) }
     private var lit: [Bulb] { lights.filter { $0.state.on && $0.kind.hasBrightness } }
+    /// Lights from Apple Home shown in this room (same room name) count and switch with it.
+    private var homeLights: [HomeHub.Light] {
+        guard let room else { return [] }
+        return HomeHub.shared.homeOnlyLights.filter { $0.room.lowercased() == room.name.lowercased() }
+    }
     private var level: Int { lit.isEmpty ? 0 : lit.map(\.state.brightness).reduce(0, +) / lit.count }
 
     var body: some View {
-        let onCount = lights.filter { $0.state.on }.count
+        let extra = homeLights
+        let onCount = lights.filter { $0.state.on }.count + extra.filter(\.isOn).count
+        let total = lights.count + extra.count
         HStack(spacing: 10) {
             Button {
                 guard ScrollGuard.allowsTap else { return }
@@ -395,7 +402,7 @@ struct RoomHeader: View {
                         Text(room?.name ?? "Other lights")
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(.primary)
-                        Text(onCount == 0 ? "All off" : onCount == lights.count ? (lit.isEmpty ? "All on" : "All on · \(level)%") : "\(onCount) of \(lights.count) on")
+                        Text(onCount == 0 ? "All off" : onCount == total ? (lit.isEmpty ? "All on" : "All on · \(level)%") : "\(onCount) of \(total) on")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .contentTransition(.numericText())
@@ -408,7 +415,7 @@ struct RoomHeader: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            PowerButton(isOn: onCount > 0) { if ScrollGuard.allowsTap { model.toggle(ids) } }
+            PowerButton(isOn: onCount > 0) { if ScrollGuard.allowsTap { model.toggle(ids, homeLights: extra.map(\.id)) } }
         }
         .contextMenu {
             QuickLooks(ids: ids, kinds: Set(lights.map(\.kind)))

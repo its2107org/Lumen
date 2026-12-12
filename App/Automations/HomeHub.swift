@@ -150,6 +150,16 @@ final class HomeHub: NSObject {
         }
     }
 
+    /// For Siri, widgets and Control Centre: switches the Apple Home lights Lumen shows (those in a room
+    /// of this name, or all of them, plugs included, when nil) on or off.
+    func setShownPower(inRoom room: String?, on: Bool) async {
+        if Demo.isDemo { return }
+        await ensureReady()
+        let chosen = room.map { name in homeOnlyLights.filter { $0.room.lowercased() == name.lowercased() } }
+            ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false })
+        for light in chosen where light.isOn != on { setPower(light.id, on: on) }
+    }
+
     func setBrightness(_ id: String, _ level: Int) {
         writesSent += 1
         let level = min(100, max(1, level))
@@ -319,6 +329,7 @@ final class HomeHub: NSObject {
         hasHub = home.homeHubState == .connected
         var found: [Light] = []
         var map: [String: HMService] = [:]
+        let previous = Dictionary(lights.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for accessory in home.accessories {
             // Lights, plus smart plugs and switches (on and off only).
             for service in accessory.services where Self.controllable.contains(service.serviceType) {
@@ -345,6 +356,19 @@ final class HomeHub: NSObject {
                     }(),
                     maker: accessory.manufacturer ?? ""
                 ))
+                // Start from what was last known (or Apple Home's own last value), not 100% warm white,
+                // so the screen doesn't flicker while the fresh readings come in.
+                if var light = found.popLast() {
+                    func number(_ type: String) -> NSNumber? {
+                        service.characteristics.first { $0.characteristicType == type }?.value as? NSNumber
+                    }
+                    let old = previous[id]
+                    light.brightness = old?.brightness ?? number(HMCharacteristicTypeBrightness)?.intValue ?? light.brightness
+                    light.hue = old?.hue ?? number(HMCharacteristicTypeHue)?.doubleValue ?? light.hue
+                    light.saturation = old?.saturation ?? number(HMCharacteristicTypeSaturation)?.doubleValue ?? light.saturation
+                    light.mireds = old?.mireds ?? number(HMCharacteristicTypeColorTemperature)?.intValue
+                    found.append(light)
+                }
                 // Hear about changes made elsewhere (Home app, Siri, a wall switch) straight away.
                 accessory.delegate = self
                 for characteristic in service.characteristics where Self.watched.contains(characteristic.characteristicType) {
@@ -435,8 +459,15 @@ final class HomeHub: NSObject {
                 self.lastError = "Apple Home isn't available right now. Try again in a moment."
                 return
             }
+            var failed = false
             for trigger in home.triggers where Self.belongs(trigger, to: automation) {
-                try? await self.perform { trigger.enable(enabled, completionHandler: $0) }
+                do { try await self.perform { trigger.enable(enabled, completionHandler: $0) } } catch { failed = true }
+            }
+            if failed {
+                // Apple Home said no: show the switch as it really is.
+                self.automations = self.automations.map { $0.id == automation.id ? automation : $0 }
+                AutomationStore.save(self.automations)
+                self.lastError = "Apple Home couldn't \(enabled ? "switch on" : "switch off") the \(automation.kind.title.lowercased()) automation. Try again in a moment."
             }
         }
     }
@@ -445,7 +476,13 @@ final class HomeHub: NSObject {
         automations.removeAll { $0.id == automation.id }
         AutomationStore.save(automations)
         await ensureReady()
-        await queue.run { @MainActor in await self.uninstall(automation) }
+        await queue.run { @MainActor in
+            guard !(await self.uninstall(automation)) else { return }
+            // Apple Home kept some of it: show it again so it isn't left running unseen.
+            if !self.automations.contains(where: { $0.id == automation.id }) { self.automations.append(automation) }
+            AutomationStore.save(self.automations)
+            self.lastError = "Apple Home couldn't delete the \(automation.kind.title.lowercased()) automation. Try again in a moment."
+        }
     }
 
     private static func tag(_ automation: Automation) -> String {
@@ -463,15 +500,20 @@ final class HomeHub: NSObject {
         trigger.name.hasPrefix(tag(automation))
     }
 
-    private func uninstall(_ automation: Automation) async {
-        guard let home, !Demo.isDemo else { return }
+    /// Removes it from Apple Home. False if Apple Home is unreachable or refused part of it.
+    @discardableResult
+    private func uninstall(_ automation: Automation) async -> Bool {
+        if Demo.isDemo { return true }
+        guard let home else { return false }
         let prefix = Self.tag(automation)
+        var ok = true
         for trigger in home.triggers where trigger.name.hasPrefix(prefix) {
-            try? await perform { home.removeTrigger(trigger, completionHandler: $0) }
+            do { try await perform { home.removeTrigger(trigger, completionHandler: $0) } } catch { ok = false }
         }
         for set in home.actionSets where set.name.hasPrefix(prefix) {
-            try? await perform { home.removeActionSet(set, completionHandler: $0) }
+            do { try await perform { home.removeActionSet(set, completionHandler: $0) } } catch { ok = false }
         }
+        return ok
     }
 
     /// Replaces whatever Apple Home has for this automation with a fresh copy.

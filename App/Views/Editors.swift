@@ -143,13 +143,15 @@ struct RoomEditor: View {
         } else {
             room = model.addRoom(name: name, symbol: symbol)
         }
+        var moves: [String: UUID?] = [:]
         for bulb in model.home.shownBulbs {
             if members.contains(bulb.id) {
-                if bulb.roomID != room.id { model.move(bulb.id, to: room.id) }
+                if bulb.roomID != room.id { moves.updateValue(room.id, forKey: bulb.id) }
             } else if bulb.roomID == room.id {
-                model.move(bulb.id, to: nil)
+                moves.updateValue(nil, forKey: bulb.id)
             }
         }
+        model.move(moves)
         dismiss()
     }
 }
@@ -235,7 +237,7 @@ struct MoodEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(existing == nil ? "Save" : "Update") {
-                        model.saveMood(name: name, symbol: symbol, lightIDs: Array(included), replacing: existing)
+                        model.saveMood(name: name, symbol: symbol, lightIDs: model.home.withPartners(Array(included)), replacing: existing)
                         dismiss()
                     }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || included.isEmpty)
@@ -245,9 +247,11 @@ struct MoodEditor: View {
                 if let existing {
                     name = existing.name
                     symbol = existing.symbol
-                    included = Set(existing.settings.keys)
+                    // Only lights with their own tile (a combined bulb follows the one it's combined with).
+                    let shown = Set(model.home.shownBulbs.map(\.id))
+                    included = Set(existing.settings.keys).intersection(shown)
                 } else {
-                    included = Set(model.bulbs.map(\.id))
+                    included = Set(model.home.shownBulbs.map(\.id))
                 }
             }
         }
@@ -290,7 +294,8 @@ struct SetUpLightsView: View {
     /// New lights first, then lights without a room, then the rest. The order is fixed when the
     /// screen opens so rows don't jump about while you name them.
     private var ordered: [Bulb] {
-        model.bulbs.sorted { a, b in
+        // A combined bulb has no tile of its own, so it isn't named or placed separately here.
+        model.home.shownBulbs.sorted { a, b in
             let rank = { (bulb: Bulb) in initialNew.contains(bulb.id) ? 0 : (initialUnassigned.contains(bulb.id) ? 1 : 2) }
             if rank(a) != rank(b) { return rank(a) < rank(b) }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending

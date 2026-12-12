@@ -68,6 +68,8 @@ struct LightControlSheet: View {
                         }
                         .pickerStyle(.segmented)
                     }
+                    // A plug (or a plain dimmable bulb) has no white, colour or scene choices: show none.
+                    if !tabs.isEmpty {
                     Group {
                         switch tab {
                         case .white: whiteControls
@@ -76,6 +78,7 @@ struct LightControlSheet: View {
                         }
                     }
                     .transition(.opacity)
+                    }
                     if ids.count > 1 { membersList }
                 }
                 .padding(.horizontal, 20)
