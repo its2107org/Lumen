@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -400,6 +401,8 @@ enum SelfTest {
         let hubPort: UInt16 = 38921
         guard HubService.shared.start(port: hubPort) else { problems.append("hub couldn't listen"); return }
         let savedHub = HubLink.address
+        HubLink.testKey = SymmetricKey(size: .bits256)
+        defer { HubLink.testKey = nil }
         // Put back exactly as found afterwards (these changes go round the app, so the screen never changes).
         var before: [String: Any]?
         for _ in 0..<5 where before == nil { before = await WizLink.getPilot(light.address) }
@@ -426,9 +429,21 @@ enum SelfTest {
         }
         report["hubRelaySeconds"] = reached ? Date().timeIntervalSince(started) : -1
         if !reached { problems.append("change through the hub didn't reach the light") }
+        // An unsigned (or wrongly signed) change is ignored.
+        if let forged = try? JSONSerialization.data(withJSONObject: ["method": HubLink.relayMethod, "sig": String(repeating: "0", count: 64),
+                                                                     "body": "{\"first\":0,\"lights\":[{\"address\":\"\(light.address)\",\"id\":\"\(light.id)\",\"pilot\":{\"dimming\":61,\"state\":true}}],\"stamp\":\(Date().timeIntervalSince1970)}"]),
+           let socket = UDPSocket() {
+            socket.send(forged, to: "127.0.0.1", port: hubPort)
+            try? await Task.sleep(for: .seconds(1))
+            if await dimming() == 61 { problems.append("hub sent on an unsigned change") }
+        }
         // An out-of-date change is ignored.
-        if let stale = WizLink.message(HubLink.relayMethod, ["stamp": Date().timeIntervalSince1970 - 30,
-                                                             "lights": [["id": light.id, "address": light.address, "pilot": ["state": true, "dimming": 52]]]]),
+        if let key = HubLink.key,
+           let staleBodyData = try? JSONSerialization.data(withJSONObject: ["stamp": Date().timeIntervalSince1970 - 30, "first": 0,
+                                                                           "lights": [["id": light.id, "address": light.address, "pilot": ["state": true, "dimming": 52]]]], options: [.sortedKeys]),
+           let staleBody = String(data: staleBodyData, encoding: .utf8),
+           let stale = try? JSONSerialization.data(withJSONObject: ["method": HubLink.relayMethod, "body": staleBody,
+                                                                    "sig": HubLink.sign(HubLink.relayMethod + "\n" + staleBody, with: key)]),
            let socket = UDPSocket() {
             socket.send(stale, to: "127.0.0.1", port: hubPort)
             try? await Task.sleep(for: .seconds(1))
@@ -438,7 +453,9 @@ enum SelfTest {
         if let ask = WizLink.message("getPilot", [:]), let socket = UDPSocket() {
             socket.send(ask, to: "127.0.0.1", port: hubPort)
             let answer = socket.receive(timeout: 1).flatMap { WizLink.decode($0.0) }
-            if (answer?["result"] as? [String: Any])?[HubLink.marker] == nil { problems.append("hub doesn't answer a search") }
+            if let result = answer?["result"] as? [String: Any] {
+                if !HubLink.isGenuine(result, from: "127.0.0.1") { problems.append("hub's search answer doesn't prove it's ours") }
+            } else { problems.append("hub doesn't answer a search") }
         }
         report["hubRelayed"] = HubService.shared.relayed
         if let before { await WizLink.setPilot(RealCheck.restoreParams(before), on: light.address, key: light.id, schedule: WizLink.patientSchedule) }

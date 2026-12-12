@@ -507,6 +507,7 @@ final class LightsModel {
     /// The Mac mini hub: listens for changes from phones and keeps the lights awake with the regular status check.
     func runHub() async {
         guard Self.isHub, !Demo.isDemo else { return }
+        HubLink.ensureKey()
         // Stops macOS from napping a window-less Lumen (which would slow the hub and the keep-awake checks).
         hubActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
                                                             reason: "Lumen light hub")
@@ -517,7 +518,8 @@ final class LightsModel {
             // Only lights answering at their address right now (each answer is checked against the light's
             // hardware address), so a light whose old address another device has taken is never driven.
             HubService.shared.update(lights: home.bulbs.filter { $0.kind != .plug && $0.reachable }.map { (id: $0.id, address: $0.address) })
-            try? await Task.sleep(for: .seconds(5))
+            if HubLink.key == nil { HubLink.ensureKey() }
+            try? await Task.sleep(for: .seconds(1))
         }
     }
 
@@ -542,7 +544,8 @@ final class LightsModel {
     /// Lights sent a below-10% setting that haven't yet confirmed a change with their channels back at
     /// 10% or above: every change to them carries the channels until one does.
     @ObservationIgnored private var lowSent: Set<String> = []
-    @ObservationIgnored private var lastSupersede = Date.distantPast
+    /// Lights the hub has been told to stop resending to during the current drag (cleared when it ends).
+    @ObservationIgnored private var dragSuperseded: Set<String> = []
     @ObservationIgnored private var relocating = false
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var lastRelocate = Date.distantPast
@@ -763,7 +766,8 @@ final class LightsModel {
                     if case .superseded = result, let change = changes[id], !change.isPowerOnly {
                         LightsModel.shared.needsFullLook.insert(id)
                     }
-                    LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id])
+                    LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id],
+                                              restoresChannels: !(changes[id]?.isPowerOnly ?? true))
                 }
             }
             for bulb in updated.bulbs where changes[bulb.id] != nil {
@@ -779,7 +783,8 @@ final class LightsModel {
 
     /// Records how a change went for one light. Only the newest change to a light gets to update
     /// what's shown, so a slow answer to an older tap can never undo a newer one.
-    private func settle(_ id: String, _ result: LightControl.LightResult, ticket: Int, intended: LightState?) {
+    private func settle(_ id: String, _ result: LightControl.LightResult, ticket: Int, intended: LightState?,
+                        restoresChannels: Bool = false) {
         guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { return }
         let latest = Sequencer.isCurrent(ticket, for: id)
         // The "sending" mark goes once the change it belongs to is settled, whichever way.
@@ -791,7 +796,7 @@ final class LightsModel {
         case .done:
             if latest {
                 // Its channels are back once a change at 10% or above has landed.
-                if let intended, intended.brightness >= 10 { lowSent.remove(id) }
+                if restoresChannels, let intended, intended.brightness >= 10 { lowSent.remove(id) }
                 holdLook[id] = Date().addingTimeInterval(6)
                 confirmed[id] = nil
                 home.bulbs[index].issue = nil
@@ -850,12 +855,14 @@ final class LightsModel {
     private func flushNow() {
         for (id, (address, params)) in pending { LightLink.fire(params, id: id, address: address) }
         // The hub stops resending any older change to these lights while you drag (once per drag).
-        if Date().timeIntervalSince(lastSupersede) > 1 {
-            lastSupersede = Date()
-            HubLink.supersede(pending.map { HubLink.Item(id: $0.key, address: $0.value.0, params: [:]) })
-        } else {
-            lastSupersede = Date()
+        let fresh = pending.filter { !dragSuperseded.contains($0.key) }
+        if !fresh.isEmpty {
+            dragSuperseded.formUnion(fresh.keys)
+            HubLink.supersede(fresh.map { HubLink.Item(id: $0.key, address: $0.value.0, params: [:]) })
         }
+        #if targetEnvironment(macCatalyst)
+        HubService.shared.changedHere(Array(pending.keys))
+        #endif
         pending.removeAll()
     }
 
@@ -864,6 +871,7 @@ final class LightsModel {
         flushTask?.cancel()
         flushTask = nil
         pending.removeAll()
+        dragSuperseded.removeAll()
         apply(change, to: ids)
     }
 

@@ -38,6 +38,37 @@ enum SharedVault {
         return false
     }
 
+    /// Stored in iCloud Keychain, so it reaches Lumen on the same person's other devices (the Mac hub and
+    /// the iPhone share the hub's secret this way, with nothing to set up).
+    @discardableResult
+    static func writeSynced(_ data: Data, service: String, account: String) -> Bool {
+        for useGroup in [true, false] {
+            var query = baseQuery(service: service, account: account, useGroup: useGroup)
+            query[kSecAttrSynchronizable as String] = kCFBooleanTrue
+            SecItemDelete(query as CFDictionary)
+            query[kSecValueData as String] = data
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            let status = SecItemAdd(query as CFDictionary, nil)
+            if status == errSecSuccess { return true }
+            if status != errSecMissingEntitlement { return false }
+        }
+        return false
+    }
+
+    static func readSynced(service: String, account: String) -> Data? {
+        for useGroup in [true, false] {
+            var query = baseQuery(service: service, account: account, useGroup: useGroup)
+            query[kSecAttrSynchronizable as String] = kCFBooleanTrue
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecSuccess { return result as? Data }
+            if status != errSecMissingEntitlement { return nil }
+        }
+        return nil
+    }
+
     static func read(service: String, account: String) -> Data? {
         for useGroup in [true, false] {
             var query = baseQuery(service: service, account: account, useGroup: useGroup)

@@ -254,6 +254,7 @@ enum WizLink {
         var unnamed: Set<String> = []
         var reached: Set<String> = []
         var hubs: Set<String> = []
+        var ignored: Set<String> = []
         var sent = 0, failedSends = 0, answers = 0, lastError: Int32 = 0, roundsDone = 0
 
         func take(_ result: [String: Any], mac: String, from: String, signed: Bool) {
@@ -272,7 +273,8 @@ enum WizLink {
                 guard found[from] == nil, let object = decode(data) else { continue }
                 // The Mac mini hub answers too: remembered, not a light.
                 if let result = object["result"] as? [String: Any], result[HubLink.marker] != nil {
-                    hubs.insert(from)
+                    // Not a light either way; remembered only if it proves it's our hub.
+                    if HubLink.isGenuine(result, from: from) { hubs.insert(from) } else { ignored.insert(from) }
                     continue
                 }
                 guard let result = object["result"] as? [String: Any],
@@ -293,7 +295,7 @@ enum WizLink {
         var round = 0
         while !cancelled.isSet {
             round += 1
-            for (index, target) in targets.enumerated() where found[target] == nil && !unnamed.contains(target) && !hubs.contains(target) {
+            for (index, target) in targets.enumerated() where found[target] == nil && !unnamed.contains(target) && !hubs.contains(target) && !ignored.contains(target) {
                 if cancelled.isSet { break }
                 if socket.send(payload, to: target, port: port) {
                     sent += 1

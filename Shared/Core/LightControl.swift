@@ -325,6 +325,10 @@ enum LightControl {
         let signed = WizKey.isSet
         // The Mac mini hub gets the same change at the same moment, and resends to any light that misses it.
         // Only the first time: a later retry could be older than a newer change already handed to the hub.
+        #if targetEnvironment(macCatalyst)
+        // Lumen on the hub Mac changed these itself: an older change from a phone mustn't undo it.
+        HubService.shared.changedHere(bulbs.map(\.id))
+        #endif
         if relay && !WizLink.offline {
             HubLink.relay(bulbs.compactMap { bulb in
                 planned[bulb.id].map { HubLink.Item(id: bulb.id, address: bulb.address, params: $0.1) }
