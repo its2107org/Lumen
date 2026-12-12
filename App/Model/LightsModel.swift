@@ -543,9 +543,6 @@ final class LightsModel {
         }
     }
 
-    /// Lights sent a below-10% setting that haven't yet confirmed a change with their channels back at
-    /// 10% or above: every change to them carries the channels until one does.
-    @ObservationIgnored private var lowSent: Set<String> = []
     /// Lights the hub has been told to stop resending to during the current drag (cleared when it ends).
     @ObservationIgnored private var dragSuperseded: Set<String> = []
     @ObservationIgnored private var relocating = false
@@ -741,36 +738,29 @@ final class LightsModel {
         dragSuperseded.subtract(changes.keys)
         var tickets: [String: Int] = [:]
         var intended: [String: LightState] = [:]
-        // What's sent is worked out from how each light was before this change, not the look just put on
-        // screen (a bulb coming back up from below 10% needs its channels, which depends on where it was).
+        // What's sent is worked out from how each light was before this change.
         let snapshot = home
         for index in home.bulbs.indices {
             let bulb = home.bulbs[index]
             guard let change = changes[bulb.id] else { continue }
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
-            // (A bulb that may still have turned-down channels is flagged instead: see lowSent.)
-            if confirmed[bulb.id]?.lowChannels != nil { lowSent.insert(bulb.id) }
             let next = change.applied(to: bulb.state, kind: bulb.kind)
             home.bulbs[index].state = next
             intended[bulb.id] = next
-            if bulb.state.lowChannels != nil { lowSent.insert(bulb.id) }
             let ticket = Sequencer.next(for: bulb.id)
             tickets[bulb.id] = ticket
             sendingTicket[bulb.id] = ticket
             sending.insert(bulb.id)
         }
         let frozen = tickets
-        let low = lowSent.intersection(changes.keys)
-        for (id, state) in intended where state.lowChannels != nil { lowSent.insert(id) }
         let wanted = intended
         Task {
-            let (updated, _) = await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen, wasLow: low.union(lowSent.intersection(changes.keys))) { id, result in
+            let (updated, _) = await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen) { id, result in
                 Task { @MainActor in
                     if case .superseded = result, let change = changes[id], !change.isPowerOnly {
                         LightsModel.shared.needsFullLook.insert(id)
                     }
-                    LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id],
-                                              restoresChannels: !(changes[id]?.isPowerOnly ?? true))
+                    LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id])
                 }
             }
             for bulb in updated.bulbs where changes[bulb.id] != nil {
@@ -786,8 +776,7 @@ final class LightsModel {
 
     /// Records how a change went for one light. Only the newest change to a light gets to update
     /// what's shown, so a slow answer to an older tap can never undo a newer one.
-    private func settle(_ id: String, _ result: LightControl.LightResult, ticket: Int, intended: LightState?,
-                        restoresChannels: Bool = false) {
+    private func settle(_ id: String, _ result: LightControl.LightResult, ticket: Int, intended: LightState?) {
         guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { return }
         let latest = Sequencer.isCurrent(ticket, for: id)
         // The "sending" mark goes once the change it belongs to is settled, whichever way.
@@ -798,8 +787,6 @@ final class LightsModel {
         switch result {
         case .done:
             if latest {
-                // Its channels are back once a change at 10% or above has landed.
-                if restoresChannels, let intended, intended.brightness >= 10 { lowSent.remove(id) }
                 holdLook[id] = Date().addingTimeInterval(6)
                 confirmed[id] = nil
                 home.bulbs[index].issue = nil
@@ -839,8 +826,7 @@ final class LightsModel {
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
             home.bulbs[index].state = next
             holdLook[bulb.id] = Date().addingTimeInterval(6)
-            pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next, previous: confirmed[bulb.id], wasLow: lowSent.contains(bulb.id)))
-            if next.lowChannels != nil { lowSent.insert(bulb.id) }
+            pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next))
         }
         if flushTask == nil {
             flushNow()

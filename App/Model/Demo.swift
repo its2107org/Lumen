@@ -149,30 +149,19 @@ enum SelfTest {
                            roomID: nil, state: mixed, reachable: true, signal: nil)
         let mixParams = LightChange.brightness(80).params(for: mixBulb, newState: dimmer)
         if mixParams["w"] != nil || mixParams["dimming"] as? Int != 80 { problems.append("mixed brightness message wrong: \(mixParams)") }
-        // Below 10%: WiZ colour bulbs keep the dimmer at 10 and turn their channels down; the lamp goes there itself.
+        // Below 10%: WiZ colour bulbs and the lamp take the dimmer itself down to 1 (as Apple Home does); the
+        // look (temperature or exact mix) is untouched.
         let lowWhite = LightChange.brightness(5).applied(to: .default, kind: .colour).pilotParams(for: .colour)
-        if lowWhite["dimming"] as? Int != 10 || lowWhite["w"] as? Int != 128 || lowWhite["c"] as? Int != 0 || lowWhite["temp"] != nil {
-            problems.append("5% white message wrong: \(lowWhite)")
-        }
+        if lowWhite["dimming"] as? Int != 5 || lowWhite["temp"] as? Int != 2700 { problems.append("5% white message wrong: \(lowWhite)") }
         let lowMixed = LightChange.brightness(5).applied(to: mixed, kind: .colour)
         let lowMixParams = LightChange.brightness(5).params(for: mixBulb, newState: lowMixed)
-        let lowSent = ["r", "g", "b", "c", "w"].map { lowMixParams[$0] as? Int ?? -1 }
-        if lowMixParams["dimming"] as? Int != 10 || lowSent != [39, 18, 0, 8, 63] { problems.append("5% mixed message wrong: \(lowMixParams)") }
-        let lowRead = LightState(pilot: ["state": true, "dimming": 10, "r": 39, "g": 18, "b": 0, "c": 8, "w": 63, "sceneId": 0], fallback: lowMixed)
-        if lowRead.brightness != 5 || lowRead.mix != mixed.mix { problems.append("5% reading not kept: \(lowRead.brightness) \(String(describing: lowRead.mix))") }
-        let offRead = LightState(pilot: ["state": false, "sceneId": 0], fallback: lowMixed)
-        if offRead.on || offRead.brightness != 5 || offRead.mix != mixed.mix { problems.append("5% light switched off lost its setting") }
-        for level in 1...9 {
-            let sent = LightChange.brightness(level).applied(to: mixed, kind: .colour).lowChannels ?? []
-            if sent.count != 5 || zip(sent, mixed.mix ?? []).contains(where: { $0 > $1 }) { problems.append("\(level)% brighter than 10% on a channel: \(sent)") }
-        }
-        // Coming back up from below 10%, from how the light was before (not the look already on screen).
-        let backUp = LightChange.brightness(60).params(for: mixBulb, newState: LightChange.brightness(60).applied(to: lowMixed, kind: .colour), previous: lowMixed)
-        if backUp["w"] as? Int != 125 || backUp["dimming"] as? Int != 60 { problems.append("back up from 5% (previous given) lost channels: \(backUp)") }
-        var lowBulb = mixBulb
-        lowBulb.state = lowMixed
-        let upParams = LightChange.brightness(50).params(for: lowBulb, newState: LightChange.brightness(50).applied(to: lowMixed, kind: .colour))
-        if upParams["dimming"] as? Int != 50 || upParams["w"] as? Int != 125 || upParams["r"] as? Int != 78 { problems.append("back up from 5% wrong: \(upParams)") }
+        if lowMixParams["dimming"] as? Int != 5 || lowMixParams["w"] != nil { problems.append("5% mixed message wrong: \(lowMixParams)") }
+        let lowFull = lowMixed.pilotParams(for: .colour)
+        if lowFull["dimming"] as? Int != 5 || lowFull["w"] as? Int != 125 || lowFull["r"] as? Int != 78 { problems.append("5% mixed look wrong: \(lowFull)") }
+        let lowRead = LightState(pilot: ["state": true, "dimming": 5, "r": 78, "g": 35, "b": 0, "c": 15, "w": 125, "sceneId": 0], fallback: mixed)
+        if lowRead.brightness != 5 || lowRead.mix != mixed.mix { problems.append("5% reading wrong: \(lowRead.brightness)") }
+        let oneRead = LightState(pilot: ["state": true, "dimming": 1, "temp": 2200, "sceneId": 0])
+        if oneRead.brightness != 1 { problems.append("1% (as Apple Home sets it) read as \(oneRead.brightness)%") }
         if LightChange.brightness(5).applied(to: .default, kind: .dimmable).brightness != 10 { problems.append("white-only bulb went below 10%") }
         let lowLamp = LightChange.brightness(3).applied(to: .default, kind: .lamp).pilotParams(for: .lamp)
         if lowLamp["dimming"] as? Int != 3 { problems.append("lamp 3% message wrong: \(lowLamp)") }
@@ -814,7 +803,7 @@ enum RealCheck {
     private static let compared = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId", "speed"]
 
     /// Below 10%, on one lit colour bulb (only ever dimmer than it was, then put back exactly):
-    /// Lumen's 5% (dimmer at 10, channels turned down) and Apple Home's 1%, with what the bulb reports for each.
+    /// Lumen's 5% (the dimmer itself, look unchanged) and Apple Home's 1%, with what the bulb reports for each.
     static func lowLightTest() async -> [String] {
         let model = LightsModel.shared
         var lines = ["== Below 10% (one lit colour bulb; dimmer only, then put back)"]
@@ -843,9 +832,10 @@ enum RealCheck {
         model.commit(.brightness(5), to: [bulb.id])
         try? await Task.sleep(for: .seconds(2.5))
         let low = await read(bulb)
-        let want = LightChange.brightness(5).applied(to: original, kind: .colour).lowChannels ?? []
-        let got = ["r", "g", "b", "c", "w"].map { (low?[$0] as? Int) ?? -1 }
-        let ok = (low?["dimming"] as? Int) == 10 && want.count == 5 && zip(got, want).allSatisfy { abs($0 - $1) <= 2 }
+        // The dimmer at 5, and the look (temperature or channels) exactly as before.
+        let look = ["r", "g", "b", "c", "w", "temp", "sceneId"]
+        let sameLook = look.allSatisfy { key in before[key].map { "\($0)" } == low?[key].map { "\($0)" } }
+        let ok = (low?["dimming"] as? Int) == 5 && sameLook
         lines.append("\(ok ? "OK  " : "FAIL") Lumen 5%: \(raw(low)) (screen \(model.bulb(bulb.id)?.state.brightness ?? -1)%)")
         lines.append(await putBack())
         // Apple Home's 1%, to see what it really does to the bulb.

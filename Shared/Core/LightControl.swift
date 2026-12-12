@@ -98,23 +98,15 @@ enum LightChange: Hashable {
     }
 
     /// The message to send. Switching on only says "on", so each light comes back exactly as it was.
-    /// - `previous`: how the light was before this change (by default, the bulb's recorded state). It decides
-    ///   whether a WiZ colour bulb is coming back up from below 10% and so needs its channels put back.
-    /// - `wasLow`: a below-10% setting was sent to this light and no full-channel change has landed since.
-    func params(for bulb: Bulb, newState: LightState, previous: LightState? = nil, wasLow: Bool = false) -> [String: Any] {
+    func params(for bulb: Bulb, newState: LightState) -> [String: Any] {
         switch self {
         case .power(let on):
             return ["state": on]
         case .brightness(let value):
             if bulb.kind == .plug { return ["state": true] }
-            // Below 10%, or coming back up from there, a WiZ colour bulb needs its channels too.
-            if bulb.kind == .colour, wasLow || newState.lowChannels != nil || previous?.lowChannels != nil || bulb.state.lowChannels != nil {
-                return newState.pilotParams(for: bulb.kind)
-            }
             // Only the dimmer changes: the light keeps its exact colour-and-white mix. The level is the one
-            // worked out for this light (a scene stops at 10), and a WiZ light's own dimmer never goes below 10.
-            let floor = bulb.kind == .lamp ? 1 : 10
-            return ["state": true, "dimming": min(100, max(floor, newState.brightness))]
+            // worked out for this light (it already stops at what the light takes; a scene at 10).
+            return ["state": true, "dimming": min(100, max(1, newState.brightness))]
         case .mode, .state:
             return newState.pilotParams(for: bulb.kind)
         }
@@ -195,7 +187,7 @@ enum LightControl {
     ///   it can tell which tap an answer belongs to).
     /// - `onResult`: told about each light as soon as its outcome is known.
     static func applyReporting(_ changes: [String: LightChange], in home: HomeSetup, patient: Bool = false,
-                               tickets: [String: Int] = [:], showFirst: Bool = false, wasLow: Set<String> = [],
+                               tickets: [String: Int] = [:], showFirst: Bool = false,
                                onResult: (@Sendable (String, LightResult) -> Void)? = nil) async -> (HomeSetup, Report) {
         var home = home
         var report = Report()
@@ -213,13 +205,12 @@ enum LightControl {
             HomeStore.saveInBackground(shown)
         }
         for bulb in targets { report.names[bulb.id] = bulb.name }
-        // Each light's message is worked out once, from how it was before, and reused for any resend, so a
-        // retry can't drop the channels a bulb coming back up from below 10% needs.
+        // Each light's message is worked out once and reused for any resend.
         var planned: [String: (LightState, [String: Any])] = [:]
         for bulb in targets {
             guard let change = changes[bulb.id] else { continue }
             let newState = change.applied(to: bulb.state, kind: bulb.kind)
-            planned[bulb.id] = (newState, change.params(for: bulb, newState: newState, wasLow: wasLow.contains(bulb.id)))
+            planned[bulb.id] = (newState, change.params(for: bulb, newState: newState))
         }
         var tickets = tickets
         for bulb in targets where tickets[bulb.id] == nil { tickets[bulb.id] = Sequencer.next(for: bulb.id) }
