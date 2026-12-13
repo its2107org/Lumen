@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ColourControls: View {
     let ids: [String]
+    /// Apple Home lights in the room: they take the colour too.
+    var homeIDs: [String] = []
     let state: LightState
 
     @State private var model = LightsModel.shared
@@ -16,7 +18,10 @@ struct ColourControls: View {
             ColourWheel(
                 selection: current,
                 onChange: { model.preview(.mode(.colour(red: $0.red, green: $0.green, blue: $0.blue)), to: ids) },
-                onCommit: { model.commit(.mode(.colour(red: $0.red, green: $0.green, blue: $0.blue)), to: ids) }
+                onCommit: {
+                    model.commit(.mode(.colour(red: $0.red, green: $0.green, blue: $0.blue)), to: ids)
+                    model.applyToHomeLights(.mode(.colour(red: $0.red, green: $0.green, blue: $0.blue)), ids: homeIDs)
+                }
             )
             .frame(maxWidth: 300)
             .frame(maxWidth: .infinity)
@@ -29,6 +34,7 @@ struct ColourControls: View {
                         let selected = current.map { close($0, colour) } ?? false
                         Button {
                             model.apply(.mode(.colour(red: colour.red, green: colour.green, blue: colour.blue)), to: ids)
+                            model.applyToHomeLights(.mode(.colour(red: colour.red, green: colour.green, blue: colour.blue)), ids: homeIDs)
                         } label: {
                             Circle()
                                 .fill(colour.color.gradient)

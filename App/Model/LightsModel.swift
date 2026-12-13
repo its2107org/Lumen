@@ -170,6 +170,33 @@ final class LightsModel {
         return rest
     }
 
+    /// A room's controls change the Apple Home lights in that room too (only the ones that are on,
+    /// except for power). Brightness is a level per light, so a room keeps its proportions.
+    func applyToHomeLights(_ change: LightChange, ids: [String], levels: [String: Int] = [:]) {
+        guard !Demo.isDemo, !ids.isEmpty else { return }
+        let hub = HomeHub.shared
+        for id in ids {
+            guard let light = hub.light(id) else { continue }
+            switch change {
+            case .power(let on): hub.setPower(id, on: on)
+            case .brightness(let level):
+                guard light.isOn, light.dimmable else { continue }
+                hub.setBrightness(id, levels[id] ?? level)
+            case .mode(let mode):
+                guard light.isOn else { continue }
+                switch mode {
+                case .white(let kelvin) where light.warmth: hub.setWarmth(id, kelvin: kelvin)
+                case .colour(let red, let green, let blue) where light.colour:
+                    let point = Color.hueSaturation(red: red, green: green, blue: blue)
+                    hub.setColour(id, hue: point.hue * 360, saturation: point.saturation * 100)
+                default: break
+                }
+            case .state(let state):
+                if !state.on { hub.setPower(id, on: false) }
+            }
+        }
+    }
+
     /// Govee lamps whose Wi-Fi is napping: until they answer again, they're switched through Apple Home
     /// (the only lights ever sent that way at home).
     @ObservationIgnored private(set) var goveeViaHome: Set<String> = []
@@ -903,6 +930,8 @@ final class LightsModel {
     nonisolated static func roomLevels(ids: [String], startLevels: [String: Int], lead: Int, level: Int) -> [String: Int] {
         var levels: [String: Int] = [:]
         let lead = max(1, lead)
+        // At the very top, every light is at 100% (also when the brightest started there).
+        if level >= 100 { return Dictionary(ids.map { ($0, 100) }, uniquingKeysWith: { a, _ in a }) }
         for id in ids {
             guard let from = startLevels[id] else { levels[id] = level; continue }
             let scaled: Double
@@ -1021,8 +1050,8 @@ final class LightsModel {
     func allOff() {
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
         let hub = HomeHub.shared
-        // Lights shown from Apple Home go off too (plugs included: they're shown as lights), and come back with Undo.
-        let homeLit = (hub.homeOnlyLights + hub.plugs).filter(\.isOn).map(\.id)
+        // Lights shown from Apple Home go off too (and plugs chosen for All off), and come back with Undo.
+        let homeLit = (hub.homeOnlyLights + hub.plugs.filter { hub.inAllOff($0) }).filter(\.isOn).map(\.id)
         offerUndo("All off", for: home.bulbs.filter(\.state.on).map(\.id), homeLights: homeLit)
         apply(.power(false), to: home.bulbs.map(\.id))
         for id in homeLit { hub.setPower(id, on: false) }

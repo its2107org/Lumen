@@ -344,11 +344,30 @@ struct HomeSetup: Codable, Hashable {
     func partners(of id: String) -> [Bulb] { bulbs.filter { $0.joinedTo == id } }
 
     /// Drops a scene for any light that can't play it (a plug, the Govee lamp, a white bulb for a colour scene).
+    /// Only what each light can do: a room's brightness, white or colour never switches on a plug, a
+    /// white-only bulb isn't sent colour, and a scene goes only to lights that play it.
     func playable(_ changes: [String: LightChange]) -> [String: LightChange] {
-        changes.filter { id, change in
-            guard case .mode(.scene(let sceneID, _)) = change, let bulb = bulbs.first(where: { $0.id == id }) else { return true }
-            return WizScene.find(sceneID)?.works(on: bulb.kind) ?? false
+        var fitted: [String: LightChange] = [:]
+        for (id, change) in changes {
+            guard let bulb = bulbs.first(where: { $0.id == id }) else { fitted[id] = change; continue }
+            let kind = bulb.kind
+            switch change {
+            case .power:
+                fitted[id] = change
+            case .brightness:
+                if kind.hasBrightness { fitted[id] = change }
+            case .mode(let mode):
+                switch mode {
+                case .white: if kind.hasWhiteTuning { fitted[id] = change }
+                case .colour: if kind.hasColour { fitted[id] = change }
+                case .scene(let sceneID, _): if WizScene.find(sceneID)?.works(on: kind) ?? false { fitted[id] = change }
+                }
+            case .state(let state):
+                // A plug only switches; a saved look is otherwise sent as is (each light's own look).
+                fitted[id] = kind == .plug ? .power(state.on) : change
+            }
         }
+        return fitted
     }
 
     /// The same lights plus every bulb combined into them, so combined bulbs always move together.

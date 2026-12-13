@@ -48,6 +48,22 @@ final class HomeHub: NSObject {
     /// so Lumen shows and switches them this way.
     var plugs: [Light] { lights.filter(\.isPlug) }
 
+    /// Whether All off (and a room-less "all lights off" from Siri or a widget) switches this plug off.
+    /// A plug could be running anything, so by default only plugs named like a lamp or light are included;
+    /// a long-press on the plug's tile changes it.
+    func inAllOff(_ plug: Light) -> Bool {
+        if let chosen = allOffChoices[plug.id] { return chosen }
+        let name = plug.name.lowercased()
+        return ["lamp", "light", "lantern"].contains { name.contains($0) }
+    }
+
+    func setInAllOff(_ plug: Light, _ included: Bool) {
+        allOffChoices[plug.id] = included
+        UserDefaults.standard.set(allOffChoices, forKey: "lumen.allOffPlugs")
+    }
+
+    private(set) var allOffChoices: [String: Bool] = (UserDefaults.standard.dictionary(forKey: "lumen.allOffPlugs") as? [String: Bool]) ?? [:]
+
     /// Lights in Apple Home that Lumen doesn't already control over Wi-Fi (for example a Matter-only light).
     /// A light with the same name as one of Lumen's is taken to be the same light, unless Ian chose otherwise.
     var homeOnlyLights: [Light] {
@@ -156,7 +172,7 @@ final class HomeHub: NSObject {
         if Demo.isDemo { return }
         await ensureReady()
         let chosen = room.map { name in homeOnlyLights.filter { $0.room.lowercased() == name.lowercased() } }
-            ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false })
+            ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && (on || inAllOff($0)) })
         // Sent to each whatever it last showed: just after launch Apple Home's remembered state can be stale.
         for light in chosen { setPower(light.id, on: on) }
         await waitForWrites()

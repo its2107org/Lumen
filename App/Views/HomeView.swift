@@ -527,6 +527,9 @@ struct PlugTile: View {
             .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.regularMaterial))
         }
         .buttonStyle(PressableStyle())
+        .contextMenu {
+            Toggle("Include in All off", isOn: Binding(get: { hub.inAllOff(plug) }, set: { hub.setInAllOff(plug, $0) }))
+        }
         .accessibilityLabel(plug.isOn ? "Turn off \(plug.name)" : "Turn on \(plug.name)")
     }
 }

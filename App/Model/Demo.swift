@@ -885,29 +885,36 @@ enum RealCheck {
         let a = bulbs[0], b = bulbs[1]
 
         // In the app.
-        model.apply(.power(true), to: ids)
-        await expect("Room on (app)") { all($0, "not on") { $0.on } }
-        model.commit(.brightness(40), to: ids)
-        await expect("Room brightness 40% (app)") { all($0, "not 40%") { abs($0.brightness - 40) <= 1 } }
-        model.commit([a.id: .brightness(20), b.id: .brightness(40)])
-        await expect("Two levels: \(a.name) 20%, \(b.name) 40%") { s in
-            abs((s[a.id]?.brightness ?? 0) - 20) <= 1 && abs((s[b.id]?.brightness ?? 0) - 40) <= 1 ? nil : "levels wrong"
+        // Switched on dim (a light that was off never flashes up to its last, brighter level).
+        model.apply(.state(LightState(on: true, brightness: 20, mode: .white(kelvin: 2700))), to: ids)
+        await expect("Room on at 20% (app)") { all($0, "not on") { $0.on } }
+        // Kept at 30% or dimmer throughout (the top of the slider, every light at 100%, is checked by the self-test).
+        model.commit(.brightness(20), to: ids)
+        await expect("Room brightness 20% (app)") { all($0, "not 20%") { abs($0.brightness - 20) <= 1 } }
+        model.commit([a.id: .brightness(15), b.id: .brightness(30)])
+        await expect("Two levels: \(a.name) 15%, \(b.name) 30%") { s in
+            abs((s[a.id]?.brightness ?? 0) - 15) <= 1 && abs((s[b.id]?.brightness ?? 0) - 30) <= 1 ? nil : "levels wrong"
         }
         // The room slider, as a finger drags it: down keeps each light's share...
-        let startDown = [a.id: 20, b.id: 40]
-        for level in [35, 30, 25] { model.preview(LightsModel.roomLevels(ids: ids, startLevels: startDown, lead: 40, level: level).mapValues { .brightness($0) }); try? await Task.sleep(for: .milliseconds(60)) }
-        let downLevels = LightsModel.roomLevels(ids: ids, startLevels: startDown, lead: 40, level: 20)
+        let startDown = [a.id: 15, b.id: 30]
+        for level in [28, 25, 22] { model.preview(LightsModel.roomLevels(ids: ids, startLevels: startDown, lead: 30, level: level).mapValues { .brightness($0) }); try? await Task.sleep(for: .milliseconds(60)) }
+        let downLevels = LightsModel.roomLevels(ids: ids, startLevels: startDown, lead: 30, level: 20)
         model.commit(downLevels.mapValues { .brightness($0) })
         await expect("Room slider down to 20% (\(a.name) \(downLevels[a.id] ?? 0)%, \(b.name) \(downLevels[b.id] ?? 0)%)") { s in
             bulbs.allSatisfy { abs((s[$0.id]?.brightness ?? -9) - (downLevels[$0.id] ?? -99)) <= 1 } ? nil : "levels wrong"
         }
-        // ...and up to the top brings every light to 100% (Ian's report: bedroom to 100 left two behind).
+        // ...and up: the dimmer light closes its gap (Ian's report: bedroom to 100 left two behind).
         let startUp = downLevels
         let lead = startUp.values.max() ?? 20
-        for level in [40, 60, 80] { model.preview(LightsModel.roomLevels(ids: ids, startLevels: startUp, lead: lead, level: level).mapValues { .brightness($0) }); try? await Task.sleep(for: .milliseconds(60)) }
-        model.commit(LightsModel.roomLevels(ids: ids, startLevels: startUp, lead: lead, level: 100).mapValues { .brightness($0) })
-        await expect("Room slider up to 100%: every light at 100%") { all($0, "not 100%") { $0.brightness >= 99 } }
-        model.commit(.brightness(50), to: ids)
+        for level in [23, 26, 28] { model.preview(LightsModel.roomLevels(ids: ids, startLevels: startUp, lead: lead, level: level).mapValues { .brightness($0) }); try? await Task.sleep(for: .milliseconds(60)) }
+        let upLevels = LightsModel.roomLevels(ids: ids, startLevels: startUp, lead: lead, level: 30)
+        model.commit(upLevels.mapValues { .brightness($0) })
+        await expect("Room slider up to 30% (\(a.name) \(upLevels[a.id] ?? 0)%, \(b.name) \(upLevels[b.id] ?? 0)%)") { s in
+            let wrong = bulbs.contains { abs((s[$0.id]?.brightness ?? -9) - (upLevels[$0.id] ?? -99)) > 1 }
+            let caughtUp = (upLevels[a.id] ?? 0) - (startUp[a.id] ?? 0) >= 10 - 1
+            return wrong ? "levels wrong" : (caughtUp ? nil : "dimmer light didn't catch up")
+        }
+        model.commit(.brightness(25), to: ids)
         model.apply(.mode(.white(kelvin: 2700)), to: ids)
         await expect("Warm white (app)") { all($0, "not warm white") { if case .white(let k) = $0.mode { return abs(k - 2700) <= 200 } else { return false } } }
         model.apply(.mode(.white(kelvin: 5000)), to: ids)
@@ -919,15 +926,15 @@ enum RealCheck {
 
         // Moods and Undo.
         model.apply(.mode(.white(kelvin: 2700)), to: ids)
-        model.commit(.brightness(45), to: ids)
+        model.commit(.brightness(25), to: ids)
         try? await Task.sleep(for: .seconds(3))
         let mood = model.saveMood(name: "Lumen test \(Int(Date().timeIntervalSince1970) % 10000)", symbol: "sparkles", lightIDs: ids)
         createdMood = mood
         model.apply(.mode(.colour(red: 0, green: 0, blue: 255)), to: ids)
         await expect("Blue before the mood") { all($0, "not blue") { if case .colour(_, _, let b) = $0.mode { return b > 200 } else { return false } } }
         model.applyMood(mood)
-        await expect("Mood (app): back to warm white 45%") { all($0, "not the mood") { s in
-            if case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 45) <= 1 } else { return false } } }
+        await expect("Mood (app): back to warm white 25%") { all($0, "not the mood") { s in
+            if case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 25) <= 1 } else { return false } } }
         model.undoLastAllOff()
         await expect("Undo after the mood: blue again") { all($0, "not blue") { if case .colour(_, _, let b) = $0.mode { return b > 200 } else { return false } } }
         model.toggle(ids)
@@ -937,17 +944,17 @@ enum RealCheck {
 
         // As widgets, Control Centre and Siri do it (through the saved home).
         model.saveWaitingNow()
-        _ = await LightControl.setRoom(roomID, .brightness(30))
-        await expect("Room 30% (widget/Siri)") { all($0, "not 30%") { abs($0.brightness - 30) <= 1 } }
+        _ = await LightControl.setRoom(roomID, .brightness(20))
+        await expect("Room 20% (widget/Siri)") { all($0, "not 20%") { abs($0.brightness - 20) <= 1 } }
         _ = await LightControl.toggleRoom(roomID)
         await expect("Room toggle off (widget/Siri)") { all($0, "not off") { !$0.on } }
         _ = await LightControl.toggleRoom(roomID)
         await expect("Room toggle on (widget/Siri)") { all($0, "not on") { $0.on } }
         _ = await LightControl.applyMood(mood.id.uuidString)
         await expect("Mood (widget/Siri)") { all($0, "not the mood") { s in
-            if case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 45) <= 1 } else { return false } } }
+            if case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 25) <= 1 } else { return false } } }
         _ = await LightControl.stepRoom(roomID, by: -10)
-        await expect("Dimmer step (widget)") { all($0, "not about 40%") { abs($0.brightness - 40) <= 1 } }
+        await expect("Dimmer step (widget): 25% to 20%") { all($0, "not 20%") { abs($0.brightness - 20) <= 1 } }
 
         // The plug in this room (Apple Home), switched and put back.
         if let plug = hub.plugs.first(where: { $0.room.lowercased() == roomName.lowercased() }) {

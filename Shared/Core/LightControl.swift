@@ -123,6 +123,12 @@ enum LightChange: Hashable {
     func applied(to bulb: Bulb) -> LightState {
         var next = applied(to: bulb.state, kind: bulb.kind)
         if bulb.kind.hasBrightness, next.brightness < bulb.lowestBrightness { next.brightness = bulb.lowestBrightness }
+        // A white this bulb can't make is sent as its nearest (e.g. candlelight on a bulb that starts at 2700 K).
+        if case .white(let kelvin) = next.mode, next.mix == nil, bulb.kind.hasWhiteTuning {
+            let range = bulb.kelvinRange
+            let nearest = min(range.upperBound, max(range.lowerBound, kelvin))
+            if nearest != kelvin { next.mode = .white(kelvin: nearest) }
+        }
         return next
     }
 
@@ -338,7 +344,8 @@ enum LightControl {
         case (.colour(let r1, let g1, let b1), .colour(let r2, let g2, let b2)):
             return abs(r1 - r2) + abs(g1 - g2) + abs(b1 - b2) <= 30
         case (.scene(let a, _), .scene(let b, _)): return a == b
-        case (_, .colour), (_, .scene): return kind != .colour
+        case (_, .colour): return !kind.hasColour
+        case (_, .scene): return !kind.hasScenes
         case (_, .white): return !kind.hasWhiteTuning
         }
     }
@@ -620,22 +627,27 @@ enum LightControl {
         let box = Box(Report())
         await changeStore { home in
             let ids = ids(forRoom: roomID, in: home)
-            let change: LightChange
-            if !isOn(roomID: roomID, in: home) {
+            var changes: [String: LightChange] = [:]
+            let lit = home.bulbs.filter { ids.contains($0.id) && $0.state.on }
+            let dimmable = lit.filter { $0.kind.hasBrightness }
+            if lit.isEmpty {
                 guard step > 0 else { return home }
-                change = .power(true)
+                for id in ids { changes[id] = .power(true) }
+            } else if step < 0 && dimmable.allSatisfy({ $0.state.brightness <= 10 }) {
+                // Everything is at the bottom already (or it's only plugs): "Dimmer" switches the room off.
+                for id in ids { changes[id] = .power(false) }
             } else {
-                let current = brightness(roomID: roomID, in: home)
-                // Snap to the step grid so repeated taps land on round numbers (10, 20, 30...).
+                // Each light moves one step from its own level (snapped to round numbers: 10, 20, 30...),
+                // so "Dimmer" never makes a dim light brighter.
                 let size = max(1, abs(step))
-                let target = step > 0 ? (current / size + 1) * size : ((current + size - 1) / size - 1) * size
-                if step < 0 && current <= 10 {
-                    change = .power(false)
-                } else {
-                    change = .brightness(min(100, max(10, target)))
+                for bulb in dimmable {
+                    let current = bulb.state.brightness
+                    if step < 0 && current <= 10 { continue }  // already at the bottom: left as it is
+                    let target = step > 0 ? (current / size + 1) * size : ((current + size - 1) / size - 1) * size
+                    changes[bulb.id] = .brightness(min(100, max(10, target)))
                 }
             }
-            let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home, showFirst: true)
+            let (updated, report) = await applyReporting(changes, in: home, showFirst: true)
             box.value = report
             return updated
         }

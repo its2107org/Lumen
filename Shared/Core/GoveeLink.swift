@@ -150,7 +150,7 @@ enum GoveeLink {
                     for command in commands { send(command, to: address, port: commandPort) }
                     Thread.sleep(forTimeInterval: 0.06)
                     if let pilot = status(address, schedule: [max(0.15, wait)]) {
-                        if wantOn == nil || pilot["state"] as? Bool == wantOn {
+                        if (wantOn == nil || pilot["state"] as? Bool == wantOn) && took(params, pilot) {
                             continuation.resume(returning: .succeeded(["result": pilot]))
                             return
                         }
@@ -171,6 +171,21 @@ enum GoveeLink {
     }
 
     /// WiZ-style settings to Govee messages.
+    /// Whether the lamp's status shows everything asked (not just on or off).
+    static func took(_ params: [String: Any], _ pilot: [String: Any]) -> Bool {
+        if params["state"] as? Bool == false { return true }
+        if let level = params["dimming"] as? Int, let now = pilot["dimming"] as? Int, abs(level - now) > 2 { return false }
+        if let kelvin = params["temp"] as? Int {
+            guard let now = pilot["temp"] as? Int, abs(min(9000, max(2000, kelvin)) - now) <= 150 else { return false }
+        } else if let red = params["r"] as? Int, let green = params["g"] as? Int, let blue = params["b"] as? Int {
+            let top = Double(max(red, green, blue, 1))
+            let want = [red, green, blue].map { Int((Double($0) * 255 / top).rounded()) }
+            guard let r = pilot["r"] as? Int, let g = pilot["g"] as? Int, let b = pilot["b"] as? Int,
+                  abs(r - want[0]) + abs(g - want[1]) + abs(b - want[2]) <= 30 else { return false }
+        }
+        return true
+    }
+
     static func commands(for params: [String: Any]) -> [Data] {
         var list: [Data?] = []
         if params["state"] as? Bool == false { return [message("turn", ["value": 0])].compactMap { $0 } }

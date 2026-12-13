@@ -16,15 +16,22 @@ struct LightControlSheet: View {
     let initialTab: ControlTab?
 
     @State private var model = LightsModel.shared
+    @State private var hub = HomeHub.shared
     @State private var tab: ControlTab = .white
     @Environment(\.dismiss) private var dismiss
 
     private var lights: [Bulb] { model.bulbs(ids) }
+    /// Apple Home lights in this room (a Matter-only lamp, say): the room's controls change them too.
+    private var homeLights: [HomeHub.Light] {
+        guard let roomID, let room = model.rooms.first(where: { $0.id == roomID }) else { return [] }
+        return hub.homeOnlyLights.filter { $0.room.lowercased() == room.name.lowercased() }
+    }
+    private var homeIDs: [String] { homeLights.map(\.id) }
     private var kinds: Set<LightKind> { Set(lights.map(\.kind)) }
     /// The light whose settings the controls show (the first one that's on).
     private var lead: Bulb? { lights.first { $0.state.on } ?? lights.first }
     private var state: LightState { lead?.state ?? .default }
-    private var isOn: Bool { lights.contains { $0.state.on } }
+    private var isOn: Bool { lights.contains { $0.state.on } || homeLights.contains(\.isOn) }
     /// For the scenes list: a light that plays scenes (not the Govee lamp or a plug), so the current one shows.
     private var sceneState: LightState { (lights.first { $0.state.on && $0.kind.hasScenes } ?? lead)?.state ?? .default }
     /// Below 10% where any of these lights can go there (scenes stop at 10).
@@ -44,28 +51,43 @@ struct LightControlSheet: View {
 
     /// What the slider shows: the brightest lit light that dims (not a plug), or the lead's level.
     private var anchorLevel: Int {
-        lights.filter { $0.state.on && $0.kind.hasBrightness }.map(\.state.brightness).max() ?? state.brightness
+        let levels = lights.filter { $0.state.on && $0.kind.hasBrightness }.map(\.state.brightness)
+            + homeLights.filter { $0.isOn && $0.dimmable }.map(\.brightness)
+        return levels.max() ?? state.brightness
     }
 
     private func levels(_ level: Int) -> [String: LightChange] {
-        let lit = lights.filter { $0.state.on && $0.kind.hasBrightness }
-        let spread = Set(lit.map(\.state.brightness)).count > 1
-        guard ids.count > 1, spread || dragStart != nil else {
-            return Dictionary(ids.map { ($0, LightChange.brightness(level)) }, uniquingKeysWith: { a, _ in a })
+        let lit = lights.filter { $0.state.on && $0.kind.hasBrightness }.map { ($0.id, $0.state.brightness) }
+            + homeLights.filter { $0.isOn && $0.dimmable }.map { ($0.id, $0.brightness) }
+        let all = ids + homeIDs
+        let spread = Set(lit.map(\.1)).count > 1
+        guard all.count > 1, spread || dragStart != nil else {
+            return Dictionary(all.map { ($0, LightChange.brightness(level)) }, uniquingKeysWith: { a, _ in a })
         }
         if dragStart == nil {
             // Anchored on the brightest, so the slider moves it exactly and every other light keeps
             // its share below it (never pushed past 100%, so dragging back returns each exactly).
-            dragStart = (max(1, anchorLevel), Dictionary(lit.map { ($0.id, $0.state.brightness) }, uniquingKeysWith: { a, _ in a }))
+            dragStart = (max(1, anchorLevel), Dictionary(lit, uniquingKeysWith: { a, _ in a }))
         }
         guard let start = dragStart else { return [:] }
-        return LightsModel.roomLevels(ids: ids, startLevels: start.levels, lead: start.lead, level: level).mapValues { .brightness($0) }
+        return LightsModel.roomLevels(ids: all, startLevels: start.levels, lead: start.lead, level: level).mapValues { .brightness($0) }
+    }
+
+    /// Wi-Fi lights get the change as it's dragged; Apple Home lights once, when the drag ends.
+    private func commitLevels(_ level: Int) {
+        let changes = levels(level)
+        let home = Set(homeIDs)
+        model.commit(changes.filter { !home.contains($0.key) })
+        let homeLevels = changes.compactMapValues { change -> Int? in
+            if case .brightness(let value) = change { return value } else { return nil }
+        }.filter { home.contains($0.key) }
+        model.applyToHomeLights(.brightness(level), ids: Array(homeLevels.keys), levels: homeLevels)
     }
 
     private var tabs: [ControlTab] {
         var tabs: [ControlTab] = []
-        if kinds.contains(where: \.hasWhiteTuning) { tabs.append(.white) }
-        if kinds.contains(where: \.hasColour) { tabs.append(.colour) }
+        if kinds.contains(where: \.hasWhiteTuning) || homeLights.contains(\.warmth) { tabs.append(.white) }
+        if kinds.contains(where: \.hasColour) || homeLights.contains(\.colour) { tabs.append(.colour) }
         if kinds.contains(where: \.hasScenes) { tabs.append(.scenes) }
         return tabs
     }
@@ -75,15 +97,15 @@ struct LightControlSheet: View {
             ScrollView {
                 VStack(spacing: 22) {
                     header
-                    if kinds.contains(where: \.hasBrightness) {
+                    if kinds.contains(where: \.hasBrightness) || homeLights.contains(\.dimmable) {
                         BrightnessSlider(
                             value: anchorLevel,
                             isOn: isOn,
                             colors: state.displayColors,
                             darkFill: state.isDarkColour,
                             lowest: lowestBrightness,
-                            onChange: { model.preview(levels($0)) },
-                            onCommit: { model.commit(levels($0)); dragStart = nil }
+                            onChange: { let home = Set(homeIDs); model.preview(levels($0).filter { !home.contains($0.key) }) },
+                            onCommit: { commitLevels($0); dragStart = nil }
                         )
                     }
                     if tabs.count > 1 {
@@ -97,13 +119,13 @@ struct LightControlSheet: View {
                     Group {
                         switch tab {
                         case .white: whiteControls
-                        case .colour: ColourControls(ids: ids, state: state)
+                        case .colour: ColourControls(ids: ids, homeIDs: homeIDs, state: state)
                         case .scenes: ScenePicker(ids: ids, kinds: kinds, state: sceneState)
                         }
                     }
                     .transition(.opacity)
                     }
-                    if ids.count > 1 { membersList }
+                    if ids.count + homeIDs.count > 1 { membersList }
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 30)
@@ -150,7 +172,10 @@ struct LightControlSheet: View {
                     .contentTransition(.opacity)
             }
             Spacer()
-            Toggle("Power", isOn: Binding(get: { isOn }, set: { model.apply(.power($0), to: ids) }))
+            Toggle("Power", isOn: Binding(get: { isOn }, set: {
+                model.apply(.power($0), to: ids)
+                model.applyToHomeLights(.power($0), ids: homeIDs)
+            }))
                 .labelsHidden()
                 .controlSize(.large)
                 .sensoryFeedback(.impact(weight: .medium), trigger: isOn)
@@ -159,10 +184,11 @@ struct LightControlSheet: View {
     }
 
     private var subtitle: String {
-        if lights.allSatisfy({ !$0.reachable }) { return "Not responding" }
+        if lights.allSatisfy({ !$0.reachable }) && homeLights.isEmpty { return "Not responding" }
         if !isOn { return "Off" }
-        let onCount = lights.filter { $0.state.on }.count
-        let prefix = ids.count > 1 ? "\(onCount) of \(lights.count) on · " : ""
+        let onCount = lights.filter { $0.state.on }.count + homeLights.filter(\.isOn).count
+        let total = lights.count + homeLights.count
+        let prefix = total > 1 ? "\(onCount) of \(total) on · " : ""
         return prefix + state.summary
     }
 
@@ -187,13 +213,18 @@ struct LightControlSheet: View {
                 range: kelvinRange,
                 isActive: currentKelvin != nil && isOn,
                 onChange: { model.preview(.mode(.white(kelvin: $0)), to: ids) },
-                onCommit: { model.commit(.mode(.white(kelvin: $0)), to: ids) }
+                onCommit: {
+                    model.commit(.mode(.white(kelvin: $0)), to: ids)
+                    model.applyToHomeLights(.mode(.white(kelvin: $0)), ids: homeIDs)
+                }
             )
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 14) {
                 ForEach(WhitePreset.allCases.filter { kelvinRange.contains($0.kelvin) || $0 == .candle || $0 == .cool }) { preset in
                     let selected = currentKelvin.map { abs($0 - preset.kelvin) < 150 } ?? false
                     Button {
-                        model.apply(.mode(.white(kelvin: min(kelvinRange.upperBound, max(kelvinRange.lowerBound, preset.kelvin)))), to: ids)
+                        let change = LightChange.mode(.white(kelvin: min(kelvinRange.upperBound, max(kelvinRange.lowerBound, preset.kelvin))))
+                        model.apply(change, to: ids)
+                        model.applyToHomeLights(change, ids: homeIDs)
                     } label: {
                         VStack(spacing: 8) {
                             Circle()
@@ -238,7 +269,27 @@ struct LightControlSheet: View {
                     }
                     .padding(.vertical, 10)
                     .padding(.horizontal, 14)
-                    if bulb.id != lights.last?.id { Divider().padding(.leading, 56) }
+                    if bulb.id != lights.last?.id || !homeLights.isEmpty { Divider().padding(.leading, 56) }
+                }
+                ForEach(homeLights) { light in
+                    HStack(spacing: 12) {
+                        Circle()
+                            .fill(light.isOn ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(Color.secondary.opacity(0.2)))
+                            .frame(width: 30, height: 30)
+                            .overlay(Image(systemName: light.isPlug ? "powerplug.fill" : "lightbulb.fill").font(.caption.weight(.bold)).foregroundStyle(light.isOn ? Color.black.opacity(0.7) : .secondary))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(light.name).font(.body)
+                            Text(light.isOn ? (light.dimmable ? "\(light.brightness)%" : "On") : "Off")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle(light.name, isOn: Binding(get: { light.isOn }, set: { hub.setPower(light.id, on: $0) }))
+                            .labelsHidden()
+                    }
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 14)
+                    if light.id != homeLights.last?.id { Divider().padding(.leading, 56) }
                 }
             }
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
