@@ -219,7 +219,15 @@ final class LightsModel {
     /// Whether an Apple Home twin can make this change (switching and saved looks always can).
     static func twin(_ twin: HomeHub.Light, canTake change: LightChange) -> Bool {
         switch change {
-        case .power, .state: return true
+        case .power: return true
+        // A saved look: its colour or white must be one the twin can make (switching off always can).
+        case .state(let look):
+            guard look.on else { return true }
+            switch look.mode {
+            case .white: return twin.warmth || !twin.colour
+            case .colour: return twin.colour
+            case .scene: return false
+            }
         case .brightness: return twin.dimmable
         case .mode(.white): return twin.warmth
         case .mode(.colour): return twin.colour
@@ -941,6 +949,8 @@ final class LightsModel {
         }
         let frozen = tickets
         let wanted = intended
+        // How each light really was before (not a drag's look shown meanwhile), for a refusal to go back to.
+        let pre = confirmed.filter { changes[$0.key] != nil }
         Task {
             let (updated, _) = await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen) { id, result in
                 Task { @MainActor in
@@ -948,7 +958,7 @@ final class LightsModel {
                         LightsModel.shared.needsFullLook.insert(id)
                     }
                     LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id],
-                                              before: snapshot.bulbs.first { $0.id == id }?.state)
+                                              before: pre[id] ?? snapshot.bulbs.first { $0.id == id }?.state)
                 }
             }
             for bulb in updated.bulbs where changes[bulb.id] != nil {
