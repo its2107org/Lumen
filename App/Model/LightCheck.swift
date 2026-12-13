@@ -194,6 +194,7 @@ final class LightCheck {
     nonisolated static func checkGovee(_ bulb: Bulb) async -> LightResult {
         var result = LightResult(id: bulb.id, name: bulb.name, address: bulb.address, signal: nil)
         result.model = bulb.model
+        let userTicket = Sequencer.latest(for: bulb.id)
         var start = Date()
         let pilot = await GoveeLink.getPilot(bulb.address, schedule: WizLink.patientSchedule)
         result.steps.append(Step(label: "Read", outcome: pilot == nil ? "no answer" : "answered", milliseconds: pilot == nil ? nil : elapsed(since: start)))
@@ -202,6 +203,12 @@ final class LightCheck {
             return result
         }
         let isOn = pilot["state"] as? Bool ?? true
+        // Changed from Lumen meanwhile: not sent "as it was" over that.
+        guard Sequencer.latest(for: bulb.id) == userTicket else {
+            result.steps.append(Step(label: "Change", outcome: "skipped: the light was changed during the check", milliseconds: nil))
+            result.verdict = .works
+            return result
+        }
         start = Date()
         let outcome = await GoveeLink.setPilot(["state": isOn], on: bulb.address, key: "check-" + bulb.id, schedule: WizLink.patientSchedule)
         let changeTime = elapsed(since: start)
@@ -217,7 +224,8 @@ final class LightCheck {
         // The light's own changes (taps, widgets) win: once one is made during the check, the check stops
         // sending "on/off as it was", which would undo it.
         let userTicket = Sequencer.latest(for: light.id)
-        func userChanged() -> Bool { Sequencer.latest(for: light.id) != userTicket }
+        let lightID = light.id
+        let userChanged: @Sendable () -> Bool = { Sequencer.latest(for: lightID) != userTicket }
 
         // 1. Read it.
         var start = Date()
@@ -264,7 +272,7 @@ final class LightCheck {
             return result
         }
         let unsigned = await WizLink.send("setPilot", params: ["state": isOn], to: address, schedule: WizLink.patientSchedule,
-                                          key: "check-" + light.id, signed: false)
+                                          key: "check-" + light.id, signed: false, stopIf: userChanged)
         let unsignedTime = elapsed(since: start)
         result.steps.append(Step(label: "Change, unsigned", outcome: describe(unsigned), milliseconds: unsigned.answered ? unsignedTime : nil))
 
@@ -274,7 +282,7 @@ final class LightCheck {
         if WizKey.isSet && !userChanged() {
             start = Date()
             let outcome = await WizLink.send("setPilot", params: ["state": isOn], to: address, schedule: WizLink.patientSchedule,
-                                             key: "check-" + light.id, signed: true)
+                                             key: "check-" + light.id, signed: true, stopIf: userChanged)
             signedTime = elapsed(since: start)
             signed = outcome
             result.steps.append(Step(label: "Change, signed", outcome: describe(outcome), milliseconds: outcome.answered ? signedTime : nil))
@@ -285,13 +293,13 @@ final class LightCheck {
         if isOn, kind.hasBrightness, let dimming = pilot["dimming"] as? Int, !userChanged() {
             start = Date()
             let bright = await WizLink.send("setPilot", params: ["state": true, "dimming": dimming], to: address,
-                                            schedule: WizLink.patientSchedule, key: "check-" + light.id)
+                                            schedule: WizLink.patientSchedule, key: "check-" + light.id, stopIf: userChanged)
             result.steps.append(Step(label: "Brightness tap (app)", outcome: describe(bright), milliseconds: bright.answered ? elapsed(since: start) : nil))
         }
         var widgetTimes: [String] = []
         for _ in 0..<3 where !userChanged() {
             start = Date()
-            let tap = await WizLink.send("setPilot", params: ["state": isOn], to: address, schedule: WizLink.quickSchedule, key: "check-" + light.id)
+            let tap = await WizLink.send("setPilot", params: ["state": isOn], to: address, schedule: WizLink.quickSchedule, key: "check-" + light.id, stopIf: userChanged)
             widgetTimes.append(tap.succeeded ? "\(elapsed(since: start))" : "missed")
             try? await Task.sleep(for: .milliseconds(200))
         }

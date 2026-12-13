@@ -169,12 +169,22 @@ final class HomeHub: NSObject {
 
     typealias Outcome = LightControl.HomeOutcome
 
+    /// For changes sent through Apple Home on WiZ bulbs' behalf (away): forget earlier failures of these
+    /// lights, and later ask which of them failed or are still waiting.
+    func clearFailures(_ ids: [String]) { failedIDs.subtract(ids) }
+    func failedOrPending(_ ids: [String]) -> Set<String> { Set(ids.filter { failedIDs.contains($0) || pending(for: $0) }) }
+
     /// Sends, waits for Apple Home to take it all, and says which lights didn't.
     private func outcome(for ids: [String], _ send: () -> Void) async -> Outcome {
-        let ids = ids.filter { light($0) != nil }
+        await outcome(for: ids) { () -> [String]? in send(); return nil }
+    }
+
+    /// `send` may say which lights it really sent something to (others, that couldn't take it, aren't counted).
+    private func outcome(for ids: [String], _ send: () -> [String]?) async -> Outcome {
+        var ids = ids.filter { light($0) != nil }
         guard !ids.isEmpty else { return Outcome() }
         failedIDs.subtract(ids)
-        send()
+        if let sent = send() { ids = ids.filter { sent.contains($0) } }
         await waitForWrites()
         let failed = ids.filter { failedIDs.contains($0) || pending(for: $0) }.compactMap { light($0)?.name }
         return Outcome(sent: ids.count, failed: failed)
@@ -197,14 +207,15 @@ final class HomeHub: NSObject {
         if Demo.isDemo { return Outcome() }
         await ensureReady()
         let ids = homeOnlyLights.filter { room == nil || $0.room.lowercased() == room!.lowercased() }.map(\.id)
-        return await outcome(for: ids) { LightsModel.shared.applyToHomeLights(change, ids: ids) }
+        return await outcome(for: ids) { () -> [String]? in LightsModel.shared.applyToHomeLights(change, ids: ids) }
     }
 
     /// For widgets' Dimmer, Brighter and room switch: the Apple Home lights shown in a room, read fresh.
-    func shownSnapshot(inRoom room: String) async -> [LightControl.ShownLight] {
+    /// (nil: every one, as "All lights" does.)
+    func shownSnapshot(inRoom room: String?) async -> [LightControl.ShownLight] {
         if Demo.isDemo { return [] }
         await ensureReady()
-        let lights = homeOnlyLights.filter { $0.room.lowercased() == room.lowercased() }
+        let lights = homeOnlyLights.filter { room == nil || $0.room.lowercased() == room!.lowercased() }
         for light in lights { await readFresh(light.id) }
         return lights.compactMap { light($0.id) }.map { .init(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
     }
@@ -442,7 +453,7 @@ final class HomeHub: NSObject {
     }
 
     /// Connects if needed and waits (briefly) for Apple Home to answer.
-    private func ensureReady() async {
+    func ensureReady() async {
         if Demo.isDemo { return }
         if manager == nil { start() }
         let deadline = Date().addingTimeInterval(5)

@@ -58,7 +58,7 @@ enum WizLink {
     ///   signed whenever a WiZ key is set up.
     static func send(_ method: String, params: [String: Any] = [:], to address: String,
                      schedule: [TimeInterval] = quickSchedule, key: String? = nil, ticket: Int? = nil,
-                     signed: Bool? = nil) async -> Outcome {
+                     signed: Bool? = nil, stopIf: (@Sendable () -> Bool)? = nil) async -> Outcome {
         if offline { return .timedOut }
         let isChange = method == "setPilot"
         let signingKey = (signed ?? isChange) ? WizKey.current : nil
@@ -72,7 +72,7 @@ enum WizLink {
             // threads can run out when many are waiting at once (a search, status checks, a light check),
             // leaving a tap queued behind them for tens of seconds.
             Blocking.run(qos: isChange ? .userInteractive : .utility) {
-                continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket.map { (lineKey, $0) }))
+                continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket.map { (lineKey, $0) }, stopIf: stopIf))
             }
         }
     }
@@ -192,16 +192,18 @@ enum WizLink {
     }
 
     private static func exchange(_ payload: Data, method: String, address: String,
-                                 schedule: [TimeInterval], ticket: (String, Int)?) -> Outcome {
+                                 schedule: [TimeInterval], ticket: (String, Int)?, stopIf: (@Sendable () -> Bool)? = nil) -> Outcome {
         guard let socket = UDPSocket() else { return .timedOut }
         for (round, wait) in schedule.enumerated() {
             if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
+            if let stopIf, stopIf() { return .superseded }
             // A change goes out twice at once the first time: some bulbs lose a third of what they're sent,
             // and a lost first message is what makes one light switch a beat after the others.
             if round == 0, method == "setPilot", socket.send(payload, to: address, port: port) {
                 Thread.sleep(forTimeInterval: 0.004)
                 // A newer change may have been made in those 4 ms: don't send this older one again over it.
                 if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
+                if let stopIf, stopIf() { return .superseded }
             }
             // A send can fail for a moment (e.g. while Wi-Fi wakes up); wait briefly and try the next round.
             if !socket.send(payload, to: address, port: port) {

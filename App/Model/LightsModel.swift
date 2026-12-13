@@ -62,8 +62,16 @@ final class LightsModel {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { path in
             let local = path.status == .satisfied && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+            // The router(s) the phone goes through: a different one means a different network, even when
+            // the phone happens to get the same address there.
+            let gateways = path.gateways.map { "\($0)" }.sorted().joined(separator: ",")
             Task { @MainActor in
                 let model = LightsModel.shared
+                if gateways != model.lastGateways {
+                    model.lastGateways = gateways
+                    AddressProof.reset()
+                    model.answeredOnThisNetwork = false
+                }
                 let changed = model.onHomeNetwork != local
                 model.onHomeNetwork = local
                 if changed || path.status != .satisfied { model.answeredOnThisNetwork = false; model.allMissedInARow = 0 }
@@ -114,6 +122,7 @@ final class LightsModel {
     /// Once any light answers on the current Wi-Fi, this is home until the Wi-Fi changes.
     @ObservationIgnored private var answeredOnThisNetwork = false
     @ObservationIgnored private var lastOwnAddress: String?
+    @ObservationIgnored private var lastGateways: String?
     /// Lights whose last look change was replaced before it arrived (see `apply`).
     @ObservationIgnored fileprivate var needsFullLook: Set<String> = []
     /// The change that marked each light in `needsFullLook` (cleared when that one, or a later one, lands).
@@ -141,12 +150,12 @@ final class LightsModel {
 
     /// Sends changes through Apple Home and returns the ones it couldn't take.
     private func sendThroughHome(_ changes: [String: LightChange], showOnly: Bool = false) -> [String: LightChange] {
-        guard isAway || !goveeViaHome.isEmpty, !Demo.isDemo else { return changes }
+        guard isAway || forceHome || !goveeViaHome.isEmpty, !Demo.isDemo else { return changes }
         var rest = changes
         let hub = HomeHub.shared
         for index in home.bulbs.indices {
             let bulb = home.bulbs[index]
-            guard isAway || goveeViaHome.contains(bulb.id) else { continue }
+            guard isAway || forceHome || goveeViaHome.contains(bulb.id) else { continue }
             guard let change = changes[bulb.id], let twin = twin(bulb) else { continue }
             rest[bulb.id] = nil
             // Apple Home has no WiZ scenes: away, a scene isn't sent and isn't shown as if it were.
@@ -177,38 +186,60 @@ final class LightsModel {
 
     /// Widgets, Control Centre and Siri while away: their change goes through Apple Home as the app's
     /// own would. Returns each light's new look, and which lights couldn't be reached that way.
-    func applyAway(_ changes: [String: LightChange]) -> (states: [String: LightState], unreached: Set<String>) {
+    /// `force`: send this way even though the phone isn't known to be away (a widget at cold launch whose
+    /// lights didn't answer directly and no light has answered on this Wi-Fi yet).
+    func applyAway(_ changes: [String: LightChange], force: Bool = false) -> (states: [String: LightState], unreached: Set<String>, twins: [String: String]) {
+        updateNetworkProblem()
         let expanded = home.playable(home.withPartners(changes))
+        if force { forceHome = true }
         let rest = sendThroughHome(expanded)
+        forceHome = false
         var states: [String: LightState] = [:]
-        for id in expanded.keys where rest[id] == nil { states[id] = bulb(id)?.state }
-        return (states, Set(rest.keys))
+        var twins: [String: String] = [:]
+        for id in expanded.keys where rest[id] == nil {
+            // A scene isn't sent this way (Apple Home has none): not counted as done.
+            if case .mode(.scene) = expanded[id] { continue }
+            guard let bulb = bulb(id), let twin = twin(bulb) else { continue }
+            states[id] = bulb.state
+            twins[id] = twin.id
+        }
+        return (states, Set(expanded.keys).subtracting(states.keys), twins)
     }
+
+    @ObservationIgnored private var forceHome = false
 
     /// A room's controls change the Apple Home lights in that room too, the way they change the room's
     /// Wi-Fi lights (a brightness or colour switches an off light on; Apple Home's remembered on/off can
     /// be stale just after launch). Brightness is a level per light, so a room keeps its proportions.
-    func applyToHomeLights(_ change: LightChange, ids: [String], levels: [String: Int] = [:]) {
-        guard !Demo.isDemo, !ids.isEmpty else { return }
+    /// Returns the lights actually sent something (a light that can't do the change, such as brightness on
+    /// an on/off-only lamp, is left alone, not switched on at full).
+    @discardableResult
+    func applyToHomeLights(_ change: LightChange, ids: [String], levels: [String: Int] = [:]) -> [String] {
+        guard !Demo.isDemo, !ids.isEmpty else { return [] }
         let hub = HomeHub.shared
+        var sent: [String] = []
         for id in ids {
             guard let light = hub.light(id) else { continue }
             switch change {
             case .power(let on): hub.setPower(id, on: on)
             case .brightness(let level):
-                if light.dimmable { hub.setBrightness(id, levels[id] ?? level) } else { hub.setPower(id, on: true) }
+                guard light.dimmable else { continue }
+                hub.setBrightness(id, levels[id] ?? level)
             case .mode(let mode):
                 switch mode {
                 case .white(let kelvin) where light.warmth: hub.setWarmth(id, kelvin: kelvin)
                 case .colour(let red, let green, let blue) where light.colour:
                     let point = Color.hueSaturation(red: red, green: green, blue: blue)
                     hub.setColour(id, hue: point.hue * 360, saturation: point.saturation * 100)
-                default: break
+                default: continue
                 }
             case .state(let state):
-                if !state.on { hub.setPower(id, on: false) }
+                guard !state.on else { continue }
+                hub.setPower(id, on: false)
             }
+            sent.append(id)
         }
+        return sent
     }
 
     /// Govee lamps whose Wi-Fi is napping: until they answer again, they're switched through Apple Home
@@ -929,8 +960,8 @@ final class LightsModel {
         switch result {
         case .done:
             if lowRepairTries[id] != nil { lowRepaired.insert(id) }
-            // The whole look has landed (this change carried it, or came after the one that did).
-            if let marked = lookTicket[id], ticket >= marked, latest { needsFullLook.remove(id); lookTicket[id] = nil }
+            // The whole look has landed (only the change that carried it clears the mark; switching off doesn't).
+            if let marked = lookTicket[id], ticket == marked { needsFullLook.remove(id); lookTicket[id] = nil }
             if latest {
                 holdLook[id] = Date().addingTimeInterval(6)
                 confirmed[id] = nil
@@ -1208,7 +1239,8 @@ final class LightsModel {
     /// Combines a bulb into another (e.g. two bulbs in one lamp): one tile, one switch, one brightness.
     /// The added bulb takes the other's room and its look straight away.
     func combine(_ bulbID: String, into leadID: String) {
-        guard bulbID != leadID, let lead = bulb(leadID), lead.joinedTo == nil, bulb(bulbID) != nil else { return }
+        guard bulbID != leadID, let lead = bulb(leadID), lead.joinedTo == nil, lead.kind != .plug,
+              let added = bulb(bulbID), added.kind != .plug else { return }
         update { home in
             for other in home.bulbs.indices where home.bulbs[other].id == bulbID || home.bulbs[other].joinedTo == bulbID {
                 // Anything already combined into the added bulb comes along.

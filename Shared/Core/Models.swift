@@ -377,12 +377,13 @@ struct HomeSetup: Codable, Hashable {
     /// The same lights plus every bulb combined into them, so combined bulbs always move together.
     func withPartners(_ ids: [String]) -> [String] {
         let wanted = Set(ids)
-        return ids + bulbs.filter { bulb in bulb.joinedTo.map { wanted.contains($0) } == true && !wanted.contains(bulb.id) }.map(\.id)
+        return ids + bulbs.filter { bulb in bulb.kind != .plug && bulb.joinedTo.map { wanted.contains($0) } == true && !wanted.contains(bulb.id) }.map(\.id)
     }
 
     func withPartners(_ changes: [String: LightChange]) -> [String: LightChange] {
         var all = changes
-        for bulb in bulbs where all[bulb.id] == nil {
+        // A plug never goes along with a lamp (it can't be combined any more; one combined before is left alone).
+        for bulb in bulbs where all[bulb.id] == nil && bulb.kind != .plug {
             if let lead = bulb.joinedTo, let change = changes[lead] { all[bulb.id] = change }
         }
         return all

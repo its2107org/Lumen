@@ -56,6 +56,24 @@ enum HomeStore {
     /// Waits for any background saves to finish.
     static func finishSaving() { saveQueue.sync {} }
 
+    /// Reads the latest saved home, changes it and saves it, in one go on the save queue (no other save can
+    /// land in between). Nothing is saved if the home can't be read just now.
+    @discardableResult
+    static func merge(refreshWidgets: Bool = true, _ change: @escaping (inout HomeSetup) -> Void) -> HomeSetup? {
+        if var home = demoHome {
+            change(&home)
+            demoHome = home
+            if refreshWidgets { refreshSystemSurfaces() }
+            return home
+        }
+        return saveQueue.sync {
+            guard var latest = loadChecked() else { return nil }
+            change(&latest)
+            write(latest, refreshWidgets: refreshWidgets)
+            return latest
+        }
+    }
+
     /// Set while the app is showing a stand-in because the saved home couldn't be read; nothing is
     /// saved until a read works, so the stand-in can't replace the real rooms.
     private static let holdLock = NSLock()
@@ -202,6 +220,8 @@ enum LightControl {
         /// Apple Home lights and plugs also set, and the names of any that didn't take it.
         var homeCount = 0
         var homeFailed: [String] = []
+        /// The lights this change was sent to, with the ticket each was sent under.
+        var tickets: [String: Int] = [:]
 
         mutating func add(_ home: HomeOutcome) {
             homeCount += home.sent
@@ -255,11 +275,12 @@ enum LightControl {
         if showFirst {
             // Widgets and Control Centre show the change straight away; the final save afterwards
             // puts back any light that didn't do it.
-            var shown = home
-            for index in shown.bulbs.indices {
-                if let change = changes[shown.bulbs[index].id] { shown.bulbs[index].state = change.applied(to: shown.bulbs[index]) }
+            // Only these lights' looks are written, into the latest saved home (nothing else is touched).
+            var looks: [String: LightState] = [:]
+            for bulb in targets { if let change = changes[bulb.id] { looks[bulb.id] = change.applied(to: bulb) } }
+            HomeStore.merge { latest in
+                for index in latest.bulbs.indices { if let look = looks[latest.bulbs[index].id] { latest.bulbs[index].state = look } }
             }
-            HomeStore.saveInBackground(shown)
         }
         for bulb in targets { report.names[bulb.id] = bulb.name }
         // Each light's message is worked out once and reused for any resend.
@@ -273,6 +294,7 @@ enum LightControl {
         var tickets = tickets
         for bulb in targets where tickets[bulb.id] == nil { tickets[bulb.id] = Sequencer.next(for: bulb.id) }
         let frozenTickets = tickets
+        report.tickets = frozenTickets
 
         // Each light is reported the moment it answers, so one silent light can't hold up the rest.
         let first = await send(planned, to: targets, home: &home, patient: patient, tickets: frozenTickets, relay: true, onAnswer: onResult)
@@ -597,7 +619,7 @@ enum LightControl {
 
     /// Loads the saved home, changes it, saves it, and lets the open app know. One at a time.
     @discardableResult
-    static func changeStore(waitingForWiFi seconds: Double = 5, _ job: @escaping @Sendable (HomeSetup) async -> HomeSetup) async -> HomeSetup {
+    static func changeStore(waitingForWiFi seconds: Double = 5, _ job: @escaping @Sendable (HomeSetup) async -> (HomeSetup, [String: Int])) async -> HomeSetup {
         // Wait for Wi-Fi before queueing, so one wait can't hold up other taps.
         if !WizLink.offline { await LocalNetwork.waitForWiFi(upTo: seconds) }
         #if LUMEN_APP
@@ -608,21 +630,24 @@ enum LightControl {
             HomeStore.finishSaving()
             // If the saved home can't be read just now, don't touch anything (saving would wipe the rooms).
             guard let saved = HomeStore.loadChecked() else { return HomeSetup() }
-            let changed = await job(saved)
+            let (changed, sent) = await job(saved)
+            guard !sent.isEmpty else { return HomeStore.loadChecked() ?? saved }
             // The job took a while (lights answering): anything saved meanwhile (a mood, a room, a rename)
-            // is kept. Only what the job changed on each light (its look and whereabouts) goes on top.
-            var latest = HomeStore.loadChecked() ?? saved
-            let before = Dictionary(saved.bulbs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            for bulb in changed.bulbs {
-                guard let index = latest.bulbs.firstIndex(where: { $0.id == bulb.id }), let old = before[bulb.id] else { continue }
-                if bulb.state != old.state { latest.bulbs[index].state = bulb.state }
-                if bulb.reachable != old.reachable { latest.bulbs[index].reachable = bulb.reachable }
-                if bulb.address != old.address { latest.bulbs[index].address = bulb.address }
-                if bulb.issue != old.issue { latest.bulbs[index].issue = bulb.issue }
-                if bulb.lowFloor != old.lowFloor { latest.bulbs[index].lowFloor = bulb.lowFloor }
-            }
-            HomeStore.save(latest)
-            return latest
+            // is kept. Each light this change was sent to gets its outcome written as is (a light that said
+            // no goes back to how it was, over the look shown first), unless a newer change to it was made.
+            let outcome = Dictionary(changed.bulbs.filter { sent[$0.id] != nil }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            return HomeStore.merge { latest in
+                for index in latest.bulbs.indices {
+                    let id = latest.bulbs[index].id
+                    guard let bulb = outcome[id], let ticket = sent[id] else { continue }
+                    guard ticket == 0 || Sequencer.latest(for: id) == ticket else { continue }
+                    latest.bulbs[index].state = bulb.state
+                    latest.bulbs[index].reachable = bulb.reachable
+                    latest.bulbs[index].address = bulb.address
+                    latest.bulbs[index].issue = bulb.issue
+                    latest.bulbs[index].lowFloor = bulb.lowFloor
+                }
+            } ?? changed
         }
         #if LUMEN_APP
         await MainActor.run { LightsModel.shared.adoptLightStates(from: updated) }
@@ -666,29 +691,55 @@ enum LightControl {
     }
 
     /// For widgets, Control Centre and Siri: sends directly at home; away, through Apple Home (as the app does).
+    /// Just after launch, before any light has answered on this Wi-Fi, lights that don't answer directly
+    /// are tried through Apple Home too (it may be a Wi-Fi away from home not yet noticed).
     private static func applyFromWidget(_ changes: [String: LightChange], in home: HomeSetup) async -> (HomeSetup, Report) {
         #if LUMEN_APP
-        let away = await MainActor.run { LightsModel.shared.isAway }
-        if away && !changes.isEmpty {
-            let (states, unreached) = await MainActor.run { LightsModel.shared.applyAway(changes) }
-            await HomeHub.shared.waitForWrites()
-            var home = home
-            var report = Report()
-            for index in home.bulbs.indices {
-                let id = home.bulbs[index].id
-                report.names[id] = home.bulbs[index].name
-                if let state = states[id] {
-                    home.bulbs[index].state = state
-                    report.results[id] = .done
-                } else if unreached.contains(id) {
-                    report.results[id] = .noAnswer
-                }
-            }
-            return (home, report)
+        let (away, home_) = await MainActor.run { (LightsModel.shared.isAway, LightsModel.shared.isHome) }
+        if away && !changes.isEmpty { return await sendAway(changes, in: home, force: false) }
+        var (updated, report) = await applyReporting(changes, in: home, showFirst: true)
+        let missed = report.results.filter { $0.value == .noAnswer }.map(\.key)
+        if !home_ && !missed.isEmpty && missed.count == report.results.count {
+            let (viaHome, homeReport) = await sendAway(changes.filter { missed.contains($0.key) }, in: updated, force: true)
+            updated = viaHome
+            for (id, result) in homeReport.results { report.results[id] = result }
+            for (id, ticket) in homeReport.tickets { report.tickets[id] = ticket }
         }
-        #endif
+        return (updated, report)
+        #else
         return await applyReporting(changes, in: home, showFirst: true)
+        #endif
     }
+
+    #if LUMEN_APP
+    /// Through Apple Home, with each light's real outcome (a twin that didn't take it, or a change Apple Home
+    /// can't make, like a scene, is reported as not done).
+    private static func sendAway(_ changes: [String: LightChange], in home: HomeSetup, force: Bool) async -> (HomeSetup, Report) {
+        let hub = await HomeHub.shared
+        await hub.ensureReady()
+        let (states, unreached, twins) = await MainActor.run { () -> ([String: LightState], Set<String>, [String: String]) in
+            HomeHub.shared.clearFailures(HomeHub.shared.lights.map(\.id))
+            return LightsModel.shared.applyAway(changes, force: force)
+        }
+        await hub.waitForWrites()
+        let failedTwins = await MainActor.run { HomeHub.shared.failedOrPending(Array(twins.values)) }
+        var home = home
+        var report = Report()
+        for index in home.bulbs.indices {
+            let id = home.bulbs[index].id
+            guard states[id] != nil || unreached.contains(id) else { continue }
+            report.names[id] = home.bulbs[index].name
+            report.tickets[id] = 0
+            if let state = states[id], let twin = twins[id], !failedTwins.contains(twin) {
+                home.bulbs[index].state = state
+                report.results[id] = .done
+            } else {
+                report.results[id] = .noAnswer
+            }
+        }
+        return (home, report)
+    }
+    #endif
 
     /// Makes a room brighter or dimmer by a step, its Apple Home lights included. Brighter switches it on
     /// if it's all off; Dimmer at the bottom switches it off. Each light steps from its own level.
@@ -714,7 +765,7 @@ enum LightControl {
             }
             if lit.isEmpty && homeLit.isEmpty {
                 // All off: Brighter switches the room on (Dimmer leaves it).
-                guard step > 0 else { return home }
+                guard step > 0 else { return (home, [:]) }
                 for id in ids { changes[id] = .power(true) }
                 for light in shown { homeChanges[light.id] = .power(true) }
             } else if step < 0 && dimmable.allSatisfy({ $0.state.brightness <= 10 }) && homeDimmable.allSatisfy({ $0.brightness <= 10 }) {
@@ -737,7 +788,7 @@ enum LightControl {
             var (updated, report) = await applyFromWidget(changes, in: home)
             report.add(await homeSent)
             box.value = report
-            return updated
+            return (updated, report.tickets)
         }
         return box.value
     }
@@ -763,10 +814,10 @@ enum LightControl {
         return HomeOutcome()
     }
 
-    /// The Apple Home lights shown in a room, read fresh (none for "everywhere" or picked lights).
+    /// The Apple Home lights shown in a room (all of them for "everywhere"), read fresh; none for picked lights.
     private static func shownSnapshot(_ roomID: String, in home: HomeSetup) async -> [ShownLight] {
         #if LUMEN_APP
-        guard case .some(.some(let roomName)) = shownRoom(roomID, in: home) else { return [] }
+        guard case .some(let roomName) = shownRoom(roomID, in: home) else { return [] }
         return await HomeHub.shared.shownSnapshot(inRoom: roomName)
         #else
         return []
@@ -801,7 +852,7 @@ enum LightControl {
             var (updated, report) = await applyFromWidget(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home)
             report.add(await shown)
             box.value = report
-            return updated
+            return (updated, report.tickets)
         }
         return box.value
     }
@@ -819,7 +870,7 @@ enum LightControl {
             var (updated, report) = await applyFromWidget(Dictionary(ids.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }), in: home)
             report.add(await shown)
             box.value = (turnOn, report)
-            return updated
+            return (updated, report.tickets)
         }
         return box.value
     }
@@ -828,14 +879,14 @@ enum LightControl {
     static func applyMood(_ moodID: String) async -> Report {
         let box = Box(Report())
         await changeStore { home in
-            guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return home }
+            guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return (home, [:]) }
             let looks = mood.homeLooks ?? [:]
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
             async let homeSent: HomeOutcome = sendHomeLooks(looks)
             var (updated, report) = await applyFromWidget(mood.settings.mapValues { LightChange.state($0) }, in: home)
             report.add(await homeSent)
             box.value = report
-            return updated
+            return (updated, report.tickets)
         }
         return box.value
     }
@@ -857,6 +908,12 @@ enum AddressProof {
         lock.lock(); defer { lock.unlock() }
         sync()
         return proven[id] == address
+    }
+
+    /// The phone moved to another network: every light proves itself again.
+    static func reset() {
+        lock.lock(); defer { lock.unlock() }
+        proven = [:]
     }
 
     static func record(_ id: String, at address: String) {
