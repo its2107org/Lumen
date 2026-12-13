@@ -10,8 +10,6 @@ enum WizLink {
     static let port: UInt16 = 38899
     /// Changes you make go on a fast lane; status checks and searches on a slower one, so a search
     /// can never hold up a tap.
-    private static let commandQueue = DispatchQueue(label: "lumen.wiz.command", qos: .userInteractive, attributes: .concurrent)
-    private static let backgroundQueue = DispatchQueue(label: "lumen.wiz.background", qos: .utility, attributes: .concurrent)
 
     /// Set in demo mode and screenshots: nothing is sent.
     nonisolated(unsafe) static var offline = false
@@ -69,9 +67,11 @@ enum WizLink {
         guard let payload else { return .timedOut }
         let lineKey = key ?? address
         let ticket = isChange ? (ticket ?? Sequencer.next(for: lineKey)) : nil
-        let lane = isChange ? commandQueue : backgroundQueue
         return await withCheckedContinuation { continuation in
-            lane.async {
+            // Its own thread: each exchange waits on the network for up to seconds, and a shared pool of
+            // threads can run out when many are waiting at once (a search, status checks, a light check),
+            // leaving a tap queued behind them for tens of seconds.
+            Blocking.run(qos: isChange ? .userInteractive : .utility) {
                 continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket.map { (lineKey, $0) }))
             }
         }
@@ -140,7 +140,7 @@ enum WizLink {
             }
             let cancelled = Flag()
             continuation.onTermination = { _ in cancelled.set() }
-            backgroundQueue.async {
+            Blocking.run(qos: .utility) {
                 sweep(payload, targets: targets, rounds: rounds, minimumDuration: minimumDuration, cancelled: cancelled) {
                     continuation.yield($0)
                 }
@@ -594,5 +594,16 @@ enum LocalNetwork {
 
     static func format(_ value: UInt32) -> String {
         "\(value >> 24 & 0xFF).\(value >> 16 & 0xFF).\(value >> 8 & 0xFF).\(value & 0xFF)"
+    }
+}
+
+/// Runs network work that blocks (waiting for a light's answer) on a thread of its own, never on a
+/// shared pool that can run out of threads.
+enum Blocking {
+    static func run(qos: QualityOfService, _ work: @escaping @Sendable () -> Void) {
+        let thread = Thread(block: work)
+        thread.qualityOfService = qos
+        thread.stackSize = 256 * 1024
+        thread.start()
     }
 }

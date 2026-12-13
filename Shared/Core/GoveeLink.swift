@@ -132,7 +132,7 @@ enum GoveeLink {
     static func getPilot(_ address: String, schedule: [TimeInterval] = WizLink.readSchedule) async -> [String: Any]? {
         if WizLink.offline { return nil }
         return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async { continuation.resume(returning: status(address, schedule: schedule)) }
+            Blocking.run(qos: .utility) { continuation.resume(returning: status(address, schedule: schedule)) }
         }
     }
 
@@ -144,7 +144,7 @@ enum GoveeLink {
         let commands = self.commands(for: params)
         let wantOn = params["state"] as? Bool
         return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInteractive).async {
+            Blocking.run(qos: .userInteractive) {
                 for wait in schedule {
                     guard Sequencer.isCurrent(ticket, for: key) else { continuation.resume(returning: .superseded); return }
                     for command in commands { send(command, to: address, port: commandPort) }
