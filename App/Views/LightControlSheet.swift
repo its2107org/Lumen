@@ -63,8 +63,15 @@ struct LightControlSheet: View {
         for id in ids {
             // Lights that were off join at the slider's level.
             guard let from = start.levels[id] else { changes[id] = .brightness(level); continue }
-            let scaled = Int((Double(from) * Double(level) / Double(start.lead)).rounded())
-            changes[id] = .brightness(min(100, max(1, scaled)))
+            // Down: each keeps its share. Up: each closes the gap to 100% at the same pace, so at the top
+            // every light is at 100% (not left behind at its old share).
+            let scaled: Double
+            if level <= start.lead || start.lead >= 100 {
+                scaled = Double(from) * Double(level) / Double(start.lead)
+            } else {
+                scaled = Double(from) + Double(100 - from) * Double(level - start.lead) / Double(100 - start.lead)
+            }
+            changes[id] = .brightness(min(100, max(1, Int(scaled.rounded()))))
         }
         return changes
     }
