@@ -897,6 +897,25 @@ final class LightsModel {
         preview(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }))
     }
 
+    /// A room's slider at `level`, when its lights started at `startLevels` (lit lights) and the slider at
+    /// `lead` (the brightest). Down: each keeps its share. Up: each closes its gap to 100% at the same
+    /// pace, so at the top every light is at 100%. Lights that were off join at the slider's level.
+    nonisolated static func roomLevels(ids: [String], startLevels: [String: Int], lead: Int, level: Int) -> [String: Int] {
+        var levels: [String: Int] = [:]
+        let lead = max(1, lead)
+        for id in ids {
+            guard let from = startLevels[id] else { levels[id] = level; continue }
+            let scaled: Double
+            if level <= lead || lead >= 100 {
+                scaled = Double(from) * Double(level) / Double(lead)
+            } else {
+                scaled = Double(from) + Double(100 - from) * Double(level - lead) / Double(100 - lead)
+            }
+            levels[id] = min(100, max(1, Int(scaled.rounded())))
+        }
+        return levels
+    }
+
     /// The same, with a different change for each light (a room dimmed in proportion).
     func preview(_ changes: [String: LightChange]) {
         quietUntil = Date().addingTimeInterval(3)

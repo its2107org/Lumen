@@ -163,6 +163,13 @@ enum SelfTest {
         let oneRead = LightState(pilot: ["state": true, "dimming": 1, "temp": 2200, "sceneId": 0])
         if oneRead.brightness != 1 { problems.append("1% (as Apple Home sets it) read as \(oneRead.brightness)%") }
         if LightChange.brightness(5).applied(to: .default, kind: .dimmable).brightness != 10 { problems.append("white-only bulb went below 10%") }
+        // A room's slider: down keeps each light's share; up to the top brings every light to 100%.
+        let down = LightsModel.roomLevels(ids: ["a", "b", "c"], startLevels: ["a": 100, "b": 50], lead: 100, level: 50)
+        if down != ["a": 50, "b": 25, "c": 50] { problems.append("room slider down wrong: \(down)") }
+        let top = LightsModel.roomLevels(ids: ["a", "b"], startLevels: ["a": 70, "b": 35], lead: 70, level: 100)
+        if top != ["a": 100, "b": 100] { problems.append("room slider to the top left a light behind: \(top)") }
+        let back = LightsModel.roomLevels(ids: ["a", "b"], startLevels: ["a": 70, "b": 35], lead: 70, level: 70)
+        if back != ["a": 70, "b": 35] { problems.append("room slider back to start not exact: \(back)") }
         let lowLamp = LightChange.brightness(3).applied(to: .default, kind: .lamp).pilotParams(for: .lamp)
         if lowLamp["dimming"] as? Int != 3 { problems.append("lamp 3% message wrong: \(lowLamp)") }
         let lowScene = LightChange.brightness(5).applied(to: LightState(on: true, brightness: 50, mode: .scene(id: 6, speed: 100)), kind: .colour)
@@ -710,6 +717,20 @@ enum SelfTest {
 /// said. Writes Documents/realcheck.txt.
 @MainActor
 enum RealCheck {
+    /// "-LumenOnlyRoom <name>": light-changing tests touch only that room's lights (e.g. while people
+    /// sleep in another room).
+    static var onlyRoom: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-LumenOnlyRoom"), index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
+
+    /// Whether a light-changing test may touch this light.
+    static func mayChange(_ bulb: Bulb) -> Bool {
+        guard let onlyRoom else { return true }
+        return LightsModel.shared.home.room(bulb.roomID)?.name.lowercased() == onlyRoom.lowercased()
+    }
+
     static func run() async {
         let model = LightsModel.shared
         var lines: [String] = []
@@ -742,7 +763,8 @@ enum RealCheck {
         lines.append("== Quick brightness runs (as a finger drag then lift, then a tap off and on)")
         let skipped = model.bulbs.filter { $0.kind.hasBrightness && (!$0.state.on || !$0.reachable) }
         if !skipped.isEmpty { lines.append("Skipped (off or not answering; nothing is switched on): " + skipped.map(\.name).joined(separator: ", ")) }
-        for bulb in model.bulbs where bulb.kind.hasBrightness && bulb.state.on && bulb.reachable {
+        if let onlyRoom { lines.append("Light-changing tests: \(onlyRoom) only") }
+        for bulb in model.bulbs where bulb.kind.hasBrightness && bulb.state.on && bulb.reachable && mayChange(bulb) {
             // Exactly how the light was, read fresh, so it can be put back to the letter.
             var before: [String: Any]?
             for _ in 0..<5 where before == nil { before = await LightLink.getPilot(id: bulb.id, address: bulb.address) }
@@ -794,6 +816,10 @@ enum RealCheck {
         lines += await pressureTest()
         lines.append("")
         lines += await lowLightTest()
+        if ProcessInfo.processInfo.arguments.contains("-LumenFeatureSweep"), let onlyRoom {
+            lines.append("")
+            lines += await featureSweep(roomName: onlyRoom)
+        }
         let text = lines.joined(separator: "\n")
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("realcheck.txt")
         try? text.write(to: url, atomically: true, encoding: .utf8)
@@ -801,6 +827,168 @@ enum RealCheck {
     }
 
     private static let compared = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId", "speed"]
+
+    /// Every feature, driven the way the app, widgets and Siri drive it, on one room's lights; each light is
+    /// read back after every step (on the light itself, and compared with the screen). Everything is put
+    /// back exactly at the end. Switches lights on and to full brightness, so only for a room that's free.
+    static func featureSweep(roomName: String) async -> [String] {
+        let model = LightsModel.shared
+        let hub = HomeHub.shared
+        var lines = ["== Feature sweep (\(roomName) only; every light read back after every step; all put back)"]
+        guard let room = model.rooms.first(where: { $0.name.lowercased() == roomName.lowercased() }) else {
+            return lines + ["Skipped: no room called \(roomName)"]
+        }
+        let bulbs = model.home.bulbs(inRoomID: room.id).filter { !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.reachable }
+        guard bulbs.count >= 2 else { return lines + ["Skipped: needs two answering lights in \(roomName)"] }
+        let ids = bulbs.map(\.id)
+        let roomID = room.id.uuidString
+        let originals = await readAll(bulbs)
+        guard originals.count == bulbs.count else { return lines + ["Skipped: not every light answered"] }
+        var failures = 0
+        var createdMood: Mood?
+
+        func summary(_ raw: [String: [String: Any]]) -> String {
+            bulbs.map { bulb in
+                guard let pilot = raw[bulb.id] else { return "\(bulb.name) no answer" }
+                let keys = ["state", "dimming", "temp", "r", "g", "b", "c", "w", "sceneId"]
+                return "\(bulb.name) " + keys.compactMap { key in pilot[key].map { "\(key) \($0)" } }.joined(separator: " ")
+            }.joined(separator: " | ")
+        }
+        /// Waits, reads every light, and runs the step's own test plus "the screen matches the light".
+        func expect(_ label: String, wait: Double = 3, _ test: ([String: LightState]) -> String?) async {
+            try? await Task.sleep(for: .seconds(wait))
+            var raw = await readAll(bulbs)
+            for _ in 0..<3 where raw.count < bulbs.count {
+                for (id, pilot) in await readAll(bulbs.filter { raw[$0.id] == nil }) { raw[id] = pilot }
+            }
+            let states = raw.mapValues { LightState(pilot: $0) }
+            var problems: [String] = []
+            if raw.count < bulbs.count { problems.append("no answer from " + bulbs.filter { raw[$0.id] == nil }.map(\.name).joined(separator: ", ")) }
+            if let problem = test(states) { problems.append(problem) }
+            for bulb in bulbs {
+                guard let now = states[bulb.id], let screen = model.bulb(bulb.id)?.state else { continue }
+                if !LightControl.matches(now, screen, change: .state(screen), kind: bulb.kind) {
+                    problems.append("\(bulb.name) screen shows \(screen.on ? "\(screen.summary) \(screen.brightness)%" : "off") but the light is \(now.on ? "\(now.summary) \(now.brightness)%" : "off")")
+                }
+            }
+            if problems.isEmpty {
+                lines.append("OK   \(label) · \(summary(raw))")
+            } else {
+                failures += 1
+                lines.append("FAIL \(label): \(problems.joined(separator: "; ")) · \(summary(raw))")
+            }
+        }
+        func all(_ states: [String: LightState], _ label: String, _ ok: (LightState) -> Bool) -> String? {
+            let wrong = bulbs.filter { states[$0.id].map(ok) == false }.map(\.name)
+            return wrong.isEmpty ? nil : "\(label): " + wrong.joined(separator: ", ")
+        }
+        let a = bulbs[0], b = bulbs[1]
+
+        // In the app.
+        model.apply(.power(true), to: ids)
+        await expect("Room on (app)") { all($0, "not on") { $0.on } }
+        model.commit(.brightness(40), to: ids)
+        await expect("Room brightness 40% (app)") { all($0, "not 40%") { abs($0.brightness - 40) <= 1 } }
+        model.commit([a.id: .brightness(20), b.id: .brightness(40)])
+        await expect("Two levels: \(a.name) 20%, \(b.name) 40%") { s in
+            abs((s[a.id]?.brightness ?? 0) - 20) <= 1 && abs((s[b.id]?.brightness ?? 0) - 40) <= 1 ? nil : "levels wrong"
+        }
+        // The room slider, as a finger drags it: down keeps each light's share...
+        let startDown = [a.id: 20, b.id: 40]
+        for level in [35, 30, 25] { model.preview(LightsModel.roomLevels(ids: ids, startLevels: startDown, lead: 40, level: level).mapValues { .brightness($0) }); try? await Task.sleep(for: .milliseconds(60)) }
+        let downLevels = LightsModel.roomLevels(ids: ids, startLevels: startDown, lead: 40, level: 20)
+        model.commit(downLevels.mapValues { .brightness($0) })
+        await expect("Room slider down to 20% (\(a.name) \(downLevels[a.id] ?? 0)%, \(b.name) \(downLevels[b.id] ?? 0)%)") { s in
+            bulbs.allSatisfy { abs((s[$0.id]?.brightness ?? -9) - (downLevels[$0.id] ?? -99)) <= 1 } ? nil : "levels wrong"
+        }
+        // ...and up to the top brings every light to 100% (Ian's report: bedroom to 100 left two behind).
+        let startUp = downLevels
+        let lead = startUp.values.max() ?? 20
+        for level in [40, 60, 80] { model.preview(LightsModel.roomLevels(ids: ids, startLevels: startUp, lead: lead, level: level).mapValues { .brightness($0) }); try? await Task.sleep(for: .milliseconds(60)) }
+        model.commit(LightsModel.roomLevels(ids: ids, startLevels: startUp, lead: lead, level: 100).mapValues { .brightness($0) })
+        await expect("Room slider up to 100%: every light at 100%") { all($0, "not 100%") { $0.brightness >= 99 } }
+        model.commit(.brightness(50), to: ids)
+        model.apply(.mode(.white(kelvin: 2700)), to: ids)
+        await expect("Warm white (app)") { all($0, "not warm white") { if case .white(let k) = $0.mode { return abs(k - 2700) <= 200 } else { return false } } }
+        model.apply(.mode(.white(kelvin: 5000)), to: ids)
+        await expect("Cool white (app)") { all($0, "not cool white") { if case .white(let k) = $0.mode { return abs(k - 5000) <= 200 } else { return false } } }
+        model.apply(.mode(.colour(red: 255, green: 0, blue: 0)), to: ids)
+        await expect("Red (app)") { all($0, "not red") { if case .colour(let r, let g, let b) = $0.mode { return r > 200 && g < 60 && b < 60 } else { return false } } }
+        model.apply(.mode(.scene(id: 6, speed: 100)), to: ids)
+        await expect("Scene Cozy (app)") { all($0, "not on scene 6") { if case .scene(let id, _) = $0.mode { return id == 6 } else { return false } } }
+
+        // Moods and Undo.
+        model.apply(.mode(.white(kelvin: 2700)), to: ids)
+        model.commit(.brightness(45), to: ids)
+        try? await Task.sleep(for: .seconds(3))
+        let mood = model.saveMood(name: "Lumen test \(Int(Date().timeIntervalSince1970) % 10000)", symbol: "sparkles", lightIDs: ids)
+        createdMood = mood
+        model.apply(.mode(.colour(red: 0, green: 0, blue: 255)), to: ids)
+        await expect("Blue before the mood") { all($0, "not blue") { if case .colour(_, _, let b) = $0.mode { return b > 200 } else { return false } } }
+        model.applyMood(mood)
+        await expect("Mood (app): back to warm white 45%") { all($0, "not the mood") { s in
+            if case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 45) <= 1 } else { return false } } }
+        model.undoLastAllOff()
+        await expect("Undo after the mood: blue again") { all($0, "not blue") { if case .colour(_, _, let b) = $0.mode { return b > 200 } else { return false } } }
+        model.toggle(ids)
+        await expect("Room off (app)") { all($0, "not off") { !$0.on } }
+        model.undoLastAllOff()
+        await expect("Undo after room off: on again") { all($0, "not on") { $0.on } }
+
+        // As widgets, Control Centre and Siri do it (through the saved home).
+        model.saveWaitingNow()
+        _ = await LightControl.setRoom(roomID, .brightness(30))
+        await expect("Room 30% (widget/Siri)") { all($0, "not 30%") { abs($0.brightness - 30) <= 1 } }
+        _ = await LightControl.toggleRoom(roomID)
+        await expect("Room toggle off (widget/Siri)") { all($0, "not off") { !$0.on } }
+        _ = await LightControl.toggleRoom(roomID)
+        await expect("Room toggle on (widget/Siri)") { all($0, "not on") { $0.on } }
+        _ = await LightControl.applyMood(mood.id.uuidString)
+        await expect("Mood (widget/Siri)") { all($0, "not the mood") { s in
+            if case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 45) <= 1 } else { return false } } }
+        _ = await LightControl.stepRoom(roomID, by: -10)
+        await expect("Dimmer step (widget)") { all($0, "not about 40%") { abs($0.brightness - 40) <= 1 } }
+
+        // The plug in this room (Apple Home), switched and put back.
+        if let plug = hub.plugs.first(where: { $0.room.lowercased() == roomName.lowercased() }) {
+            let was = await hub.readNow(plug.id)?.isOn ?? plug.isOn
+            hub.setPower(plug.id, on: !was)
+            try? await Task.sleep(for: .seconds(3))
+            let flipped = await hub.readNow(plug.id)?.isOn
+            hub.setPower(plug.id, on: was)
+            try? await Task.sleep(for: .seconds(3))
+            let back = await hub.readNow(plug.id)?.isOn
+            let ok = flipped == !was && back == was
+            if !ok { failures += 1 }
+            lines.append("\(ok ? "OK  " : "FAIL") Plug \(plug.name): \(was ? "on" : "off") → \(flipped.map { $0 ? "on" : "off" } ?? "no answer") → \(back.map { $0 ? "on" : "off" } ?? "no answer")")
+        } else {
+            lines.append("     Plug: none in \(roomName)")
+        }
+
+        // Put everything back exactly.
+        if let createdMood { model.deleteMood(createdMood) }
+        for bulb in bulbs {
+            guard let before = originals[bulb.id] else { continue }
+            model.commit(.state(LightState(pilot: before, fallback: bulb.state)), to: [bulb.id])
+        }
+        try? await Task.sleep(for: .seconds(3))
+        for bulb in bulbs {
+            guard let before = originals[bulb.id] else { continue }
+            var after = await read(bulb)
+            var differs = compared.filter { key in before[key].map { "\($0)" } != after?[key].map { "\($0)" } }
+            if !differs.isEmpty {
+                // The exact reading, sent back as it was.
+                await WizLink.setPilot(restoreParams(before), on: bulb.address, key: bulb.id, schedule: WizLink.patientSchedule)
+                try? await Task.sleep(for: .seconds(2))
+                after = await read(bulb)
+                differs = compared.filter { key in before[key].map { "\($0)" } != after?[key].map { "\($0)" } }
+            }
+            if !differs.isEmpty { failures += 1 }
+            lines.append(differs.isEmpty ? "     \(bulb.name) put back exactly" : "FAIL \(bulb.name) put back differs: " + differs.joined(separator: ", "))
+        }
+        lines.append(failures == 0 ? "Feature sweep: ALL PASSED" : "Feature sweep: \(failures) FAILED")
+        return lines
+    }
 
     /// Below 10%, on one lit colour bulb (only ever dimmer than it was, then put back exactly):
     /// Lumen's 5% (the dimmer itself, look unchanged) and Apple Home's 1%, with what the bulb reports for each.
@@ -812,7 +1000,7 @@ enum RealCheck {
             if case .scene = bulb.state.mode { return false }
             // Not a combined bulb either: a change would reach its partner too, and only this one is read back.
             if bulb.joinedTo != nil || !model.home.partners(of: bulb.id).isEmpty { return false }
-            return bulb.kind == .colour && bulb.state.on && bulb.reachable && bulb.state.brightness >= 10 && !LightLink.isGovee(bulb.id)
+            return bulb.kind == .colour && bulb.state.on && bulb.reachable && bulb.state.brightness >= 10 && !LightLink.isGovee(bulb.id) && mayChange(bulb)
         }),
               let before = await read(bulb) else { lines.append("Skipped: no lit colour bulb"); return lines }
         let original = bulb.state
@@ -894,7 +1082,7 @@ enum RealCheck {
     static func pressureTest() async -> [String] {
         let model = LightsModel.shared
         var lines = ["== Pressure test (lit lights only; nothing that was off is switched on)"]
-        let lit = model.bulbs.filter { !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.state.on && $0.reachable }
+        let lit = model.bulbs.filter { !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.state.on && $0.reachable && mayChange($0) }
         guard !lit.isEmpty else { lines.append("Skipped: no lit lights"); return lines }
         let ids = lit.map(\.id)
         var start: [String: [String: Any]] = [:]
