@@ -161,6 +161,35 @@ final class HomeHub: NSObject {
         for light in chosen { setPower(light.id, on: on) }
     }
 
+    /// How a light or plug looks now, for saving in a mood.
+    func look(_ id: String) -> HomeLook? {
+        guard let light = light(id) else { return nil }
+        if light.isPlug || !light.isOn { return HomeLook(on: light.isOn) }
+        return HomeLook(on: true, brightness: light.dimmable ? light.brightness : nil,
+                        hue: light.showsColour ? light.hue : nil, saturation: light.showsColour ? light.saturation : nil,
+                        mireds: !light.showsColour && light.warmth ? light.mireds : nil)
+    }
+
+    /// Sets lights and plugs as a mood saved them.
+    func apply(_ looks: [String: HomeLook]) {
+        for (id, look) in looks where light(id) != nil {
+            guard look.on else { setPower(id, on: false); continue }
+            if let hue = look.hue, let saturation = look.saturation {
+                setColour(id, hue: hue, saturation: saturation)
+            } else if let mireds = look.mireds {
+                setWarmth(id, kelvin: 1_000_000 / max(1, mireds))
+            }
+            if let level = look.brightness { setBrightness(id, level) } else { setPower(id, on: true) }
+        }
+    }
+
+    /// For Siri, widgets and Control Centre: connects first if needed.
+    func applyWhenReady(_ looks: [String: HomeLook]) async {
+        if Demo.isDemo || looks.isEmpty { return }
+        await ensureReady()
+        apply(looks)
+    }
+
     func setBrightness(_ id: String, _ level: Int) {
         writesSent += 1
         let level = min(100, max(1, level))

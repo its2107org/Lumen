@@ -683,6 +683,9 @@ enum LightControl {
         let box = Box(Report())
         await changeStore { home in
             guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return home }
+            #if LUMEN_APP
+            if let looks = mood.homeLooks { await HomeHub.shared.applyWhenReady(looks) }
+            #endif
             let (updated, report) = await applyReporting(mood.settings.mapValues { LightChange.state($0) }, in: home, showFirst: true)
             box.value = report
             return updated

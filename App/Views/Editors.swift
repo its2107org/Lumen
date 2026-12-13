@@ -165,7 +165,12 @@ struct MoodEditor: View {
     @State private var name = ""
     @State private var symbol = "sparkles"
     @State private var included: Set<String> = []
+    @State private var includedHome: Set<String> = []
+    @State private var hub = HomeHub.shared
     @Environment(\.dismiss) private var dismiss
+
+    /// Apple Home lights and plugs shown on the home screen.
+    private var homeLights: [HomeHub.Light] { hub.homeOnlyLights + hub.plugs }
 
     var body: some View {
         NavigationStack {
@@ -218,6 +223,31 @@ struct MoodEditor: View {
                         }
                     }
                 }
+                if !homeLights.isEmpty {
+                    Section("From Apple Home") {
+                        ForEach(homeLights) { light in
+                            Button {
+                                if includedHome.contains(light.id) { includedHome.remove(light.id) } else { includedHome.insert(light.id) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Circle()
+                                        .fill(light.isOn ? AnyShapeStyle(light.displayColor.gradient) : AnyShapeStyle(Color.secondary.opacity(0.2)))
+                                        .frame(width: 26, height: 26)
+                                    VStack(alignment: .leading) {
+                                        Text(light.name).foregroundStyle(.primary)
+                                        Text(light.isOn ? (light.isPlug || !light.dimmable ? "on" : "\(light.brightness)%") : "off")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: includedHome.contains(light.id) ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(includedHome.contains(light.id) ? Color.accentColor : Color.secondary)
+                                        .font(.title3)
+                                }
+                            }
+                        }
+                    }
+                }
                 if let existing {
                     Section {
                         Button("Rename only") {
@@ -237,10 +267,11 @@ struct MoodEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(existing == nil ? "Save" : "Update") {
-                        model.saveMood(name: name, symbol: symbol, lightIDs: model.home.withPartners(Array(included)), replacing: existing)
+                        model.saveMood(name: name, symbol: symbol, lightIDs: model.home.withPartners(Array(included)),
+                                       homeLightIDs: Array(includedHome), replacing: existing)
                         dismiss()
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || included.isEmpty)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (included.isEmpty && includedHome.isEmpty))
                 }
             }
             .onAppear {
@@ -250,6 +281,7 @@ struct MoodEditor: View {
                     // Only lights with their own tile (a combined bulb follows the one it's combined with).
                     let shown = Set(model.home.shownBulbs.map(\.id))
                     included = Set(existing.settings.keys).intersection(shown)
+                    includedHome = Set(existing.homeLooks?.keys.map { $0 } ?? [])
                 } else {
                     included = Set(model.home.shownBulbs.map(\.id))
                 }

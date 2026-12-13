@@ -298,6 +298,17 @@ struct Room: Codable, Identifiable, Hashable {
     var symbol: String
 }
 
+/// How an Apple Home light or plug looks, for moods.
+struct HomeLook: Codable, Hashable {
+    var on: Bool
+    var brightness: Int?
+    /// Colour, when it shows one (hue 0-360, saturation 0-100).
+    var hue: Double?
+    var saturation: Double?
+    /// White warmth in Apple's mireds, when it shows white.
+    var mireds: Int?
+}
+
 /// A saved look for some or all lights, e.g. "Dinner" or "Film night".
 struct Mood: Codable, Identifiable, Hashable {
     var id: UUID
@@ -305,6 +316,8 @@ struct Mood: Codable, Identifiable, Hashable {
     var symbol: String
     /// Light id to how it should look. Lights not listed are left alone.
     var settings: [String: LightState]
+    /// Lights and plugs reached through Apple Home (by Apple Home's id), and how they should look.
+    var homeLooks: [String: HomeLook]? = nil
 
     var previewColors: [Color] {
         let lit = settings.values.filter(\.on)

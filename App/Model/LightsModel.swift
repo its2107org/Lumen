@@ -1018,7 +1018,8 @@ final class LightsModel {
     func applyMood(_ mood: Mood) {
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         offerUndo(mood.name, for: Array(mood.settings.keys))
-        apply(mood.settings.mapValues { LightChange.state($0) })
+        if !mood.settings.isEmpty { apply(mood.settings.mapValues { LightChange.state($0) }) }
+        if let looks = mood.homeLooks { HomeHub.shared.apply(looks) }
     }
 
     /// Flashes a light twice so you can tell which one it is.
@@ -1188,10 +1189,13 @@ final class LightsModel {
 
     /// Saves how the chosen lights look right now as a mood.
     @discardableResult
-    func saveMood(name: String, symbol: String, lightIDs: [String], replacing existing: Mood? = nil) -> Mood {
+    func saveMood(name: String, symbol: String, lightIDs: [String], homeLightIDs: [String] = [], replacing existing: Mood? = nil) -> Mood {
         var settings: [String: LightState] = [:]
         for bulb in bulbs(lightIDs) { settings[bulb.id] = bulb.state }
-        let mood = Mood(id: existing?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines), symbol: symbol, settings: settings)
+        var looks: [String: HomeLook] = [:]
+        for id in homeLightIDs { looks[id] = HomeHub.shared.look(id) }
+        var mood = Mood(id: existing?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines), symbol: symbol, settings: settings)
+        mood.homeLooks = looks.isEmpty ? nil : looks
         update { home in
             if let index = home.moods.firstIndex(where: { $0.id == mood.id }) {
                 home.moods[index] = mood
