@@ -849,7 +849,7 @@ enum AddressProof {
     nonisolated(unsafe) private static var proven: [String: String] = [:]
 
     private static func sync() {
-        let now = WizLink.ownAddress()
+        let now = LocalNetwork.ownAddress()
         if now != network { network = now; proven = [:] }
     }
 
