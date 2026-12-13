@@ -21,7 +21,7 @@ enum WizLink {
     /// Changes from the app: patient, like Home Assistant. A light dozing on Wi-Fi can take a second
     /// or more to wake, so Lumen keeps resending, quickly at first and then further apart, for about
     /// eleven seconds before saying it didn't answer.
-    static let patientSchedule: [TimeInterval] = [0.1, 0.1, 0.15, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5]
+    static let patientSchedule: [TimeInterval] = [0.06, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5]
     /// Changes from widgets, Control Centre and Siri: many quick resends for about three and a half seconds, then an honest answer.
     static let quickSchedule: [TimeInterval] = [0.06, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7]
     /// For a light already known not to be answering, so it can't hold the others up.
