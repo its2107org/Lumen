@@ -296,7 +296,8 @@ enum WizLink {
         // next round; after about 20 seconds the phone forgets the refusal, so a thorough search runs
         // past that to catch devices that were dozing the first time.
         var round = 0
-        while !cancelled.isSet {
+        // (A broken socket ends the search rather than spinning until its time is up.)
+        while !cancelled.isSet && !socket.broken {
             round += 1
             for (index, target) in targets.enumerated() where found[target] == nil && !unnamed.contains(target) && !hubs.contains(target) && !ignored.contains(target) {
                 if cancelled.isSet { break }
@@ -611,14 +612,20 @@ enum Blocking {
     /// At most this many at once (far more than a home ever needs); beyond it, work waits its turn.
     private static let slots = DispatchSemaphore(value: 48)
 
+    /// Hands out slots in order without blocking the caller.
+    private static let gate = DispatchQueue(label: "lumen.blocking.gate", qos: .userInteractive)
+
     static func run(qos: QualityOfService, _ work: @escaping @Sendable () -> Void) {
-        let thread = Thread {
+        // The slot is taken before the thread is made, so threads never pile up waiting.
+        gate.async {
             slots.wait()
-            defer { slots.signal() }
-            work()
+            let thread = Thread {
+                defer { slots.signal() }
+                work()
+            }
+            thread.qualityOfService = qos
+            thread.stackSize = 512 * 1024
+            thread.start()
         }
-        thread.qualityOfService = qos
-        thread.stackSize = 512 * 1024
-        thread.start()
     }
 }

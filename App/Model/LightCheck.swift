@@ -170,6 +170,8 @@ final class LightCheck {
             results.append(await Self.checkGovee(bulb))
         }
         model.takeCheckResults(results)
+        // The light tests are done: status checks resume, so the snapshot reads the lights afresh.
+        LightsModel.shared.checkRunning = false
         snapshot = await Self.takeSnapshot()
         finishedAt = Date()
         UINotificationFeedbackGenerator().notificationOccurred(results.allSatisfy { $0.verdict?.isGood == true } ? .success : .warning)

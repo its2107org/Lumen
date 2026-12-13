@@ -435,7 +435,7 @@ final class LightsModel {
     /// Searches the Wi-Fi thoroughly (several rounds, about six seconds), listing each light as it answers.
     /// Lights already in Lumen get their address brought up to date on the way.
     func search(quietly: Bool = false, extraAddress: String? = nil) async {
-        if isSearching || (quietly && relocating) { return }
+        if isSearching || (quietly && (relocating || checkRunning)) { return }
         isSearching = true
         // A full search also finds lights that moved, so the separate look-for-missing waits its turn.
         lastRelocate = Date()
