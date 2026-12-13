@@ -299,7 +299,16 @@ enum LightControl {
             try? await Task.sleep(for: .milliseconds(350))
             let wrong = await mismatched(accepted, comparedWith: changes)
             let stillCurrent = home.bulbs.filter { wrong.contains($0.id) && Sequencer.isCurrent(frozenTickets[$0.id] ?? -1, for: $0.id) }
-            if !stillCurrent.isEmpty { _ = await send(planned, to: stillCurrent, home: &home, patient: false, tickets: frozenTickets) }
+            if !stillCurrent.isEmpty {
+                let resent = await send(planned, to: stillCurrent, home: &home, patient: false, tickets: frozenTickets)
+                // A light that refused the second try is reported, not left showing as done. (A missed
+                // reply isn't: it already said yes once, and some bulbs report their old look for a few seconds.)
+                for bulb in stillCurrent where Sequencer.isCurrent(frozenTickets[bulb.id] ?? -1, for: bulb.id) {
+                    guard let result = resent[bulb.id], case .refused = result else { continue }
+                    report.results[bulb.id] = result
+                    onResult?(bulb.id, result)
+                }
+            }
         }
         return (home, report)
     }
