@@ -727,7 +727,8 @@ enum LightControl {
         let hub = await HomeHub.shared
         // Each light's place in line (a newer change from the app or another widget wins over this one).
         var tickets = given ?? [:]
-        for id in home.withPartners(Array(changes.keys)) where tickets[id] == nil { tickets[id] = Sequencer.next(for: id) }
+        // Only lights this change really goes to take a place in line (not a plug that can't take it).
+        for id in home.playable(home.withPartners(changes)).keys where tickets[id] == nil { tickets[id] = Sequencer.next(for: id) }
         await hub.ensureReady()
         let current = changes.filter { id, _ in tickets[id].map { Sequencer.isCurrent($0, for: id) } ?? true }
         guard !current.isEmpty else { return (home, Report()) }

@@ -319,6 +319,8 @@ final class LightCheck {
         // Stopped because the light was changed from Lumen meanwhile: it answered the read, so it works.
         if case .superseded = unsigned { result.verdict = .works; return result }
         if case .superseded? = signed { result.verdict = .works; return result }
+        // Signed step skipped because the light was changed meanwhile: an unsigned refusal alone proves nothing.
+        if signed == nil, !unsigned.succeeded, userChanged() { result.verdict = .works; return result }
         switch (unsigned, signed) {
         case (.succeeded, _):
             result.verdict = slowest > 1500 ? .slow : .works

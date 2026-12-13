@@ -160,6 +160,9 @@ final class LightsModel {
             rest[bulb.id] = nil
             // Apple Home has no WiZ scenes: away, a scene isn't sent and isn't shown as if it were.
             if case .mode(.scene) = change { continue }
+            if case .state(let look) = change, look.on, case .scene = look.mode { continue }
+            // Brightness on a twin that only switches would switch it on at full: left alone.
+            if case .brightness = change, !twin.dimmable { continue }
             home.bulbs[index].state = change.applied(to: bulb)
             if case .scene = home.bulbs[index].state.mode { home.bulbs[index].state.mode = bulb.state.mode }
             // Apple Home takes a moment to report it back: keep showing what was asked meanwhile.
@@ -203,6 +206,7 @@ final class LightsModel {
             if case .mode(.scene) = expanded[id] { continue }
             if case .state(let look) = expanded[id], case .scene = look.mode, look.on { continue }
             guard let bulb = bulb(id), let twin = twin(bulb) else { continue }
+            if case .brightness = expanded[id], !twin.dimmable { continue }
             states[id] = bulb.state
             twins[id] = twin.id
         }
