@@ -157,7 +157,7 @@ struct HomeLightSheet: View {
     }
 
     private func white(_ light: HomeHub.Light) -> some View {
-        let range = (1_000_000 / light.miredRange.upperBound)...(1_000_000 / light.miredRange.lowerBound)
+        let range = (1_000_000 / max(1, light.miredRange.upperBound))...(1_000_000 / max(1, light.miredRange.lowerBound))
         return VStack(spacing: 20) {
             KelvinSlider(value: light.kelvin, range: range, isActive: light.isOn && !light.showsColour,
                          onChange: { hub.setWarmth(id, kelvin: $0) }, onCommit: { hub.setWarmth(id, kelvin: $0) })

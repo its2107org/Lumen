@@ -180,10 +180,14 @@ struct WizKeySection: View {
             }
             let read = WizKey.readExport(data)
             WizKey.saveInventory(read.devices)
-            if let key = read.key, WizKey.save(key) {
-                isSet = true
-                model.keyChanged()
-                message = "Key added."
+            if let key = read.key {
+                if WizKey.save(key) {
+                    isSet = true
+                    model.keyChanged()
+                    message = "Key added."
+                } else {
+                    message = "Couldn't save the key. Unlock your phone and try again."
+                }
             } else {
                 message = "No WiZ key in that file."
             }
@@ -198,7 +202,7 @@ struct WizKeySection: View {
                     model.keyChanged()
                     message = "Key added."
                 } else {
-                    message = "Not a valid key."
+                    message = WizKey.clean(pasted) == nil ? "Not a valid key." : "Couldn't save the key. Try again."
                 }
                 pasted = ""
             }

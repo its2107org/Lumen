@@ -31,7 +31,7 @@ struct LightControlSheet: View {
     /// The light whose settings the controls show (the first one that's on).
     private var lead: Bulb? { lights.first { $0.state.on } ?? lights.first }
     private var state: LightState { lead?.state ?? .default }
-    private var isOn: Bool { lights.contains { $0.state.on } || homeLights.contains(\.isOn) }
+    private var isOn: Bool { lights.contains { $0.state.on } || homeLights.contains(where: \.isOn) }
     /// For the scenes list: a light that plays scenes (not the Govee lamp or a plug), so the current one shows.
     private var sceneState: LightState { (lights.first { $0.state.on && $0.kind.hasScenes } ?? lead)?.state ?? .default }
     /// Below 10% where any of these lights can go there (scenes stop at 10).
@@ -86,8 +86,8 @@ struct LightControlSheet: View {
 
     private var tabs: [ControlTab] {
         var tabs: [ControlTab] = []
-        if kinds.contains(where: \.hasWhiteTuning) || homeLights.contains(\.warmth) { tabs.append(.white) }
-        if kinds.contains(where: \.hasColour) || homeLights.contains(\.colour) { tabs.append(.colour) }
+        if kinds.contains(where: \.hasWhiteTuning) || homeLights.contains(where: \.warmth) { tabs.append(.white) }
+        if kinds.contains(where: \.hasColour) || homeLights.contains(where: \.colour) { tabs.append(.colour) }
         if kinds.contains(where: \.hasScenes) { tabs.append(.scenes) }
         return tabs
     }
@@ -97,7 +97,7 @@ struct LightControlSheet: View {
             ScrollView {
                 VStack(spacing: 22) {
                     header
-                    if kinds.contains(where: \.hasBrightness) || homeLights.contains(\.dimmable) {
+                    if kinds.contains(where: \.hasBrightness) || homeLights.contains(where: \.dimmable) {
                         BrightnessSlider(
                             value: anchorLevel,
                             isOn: isOn,
@@ -313,6 +313,8 @@ struct BrightnessSlider: View {
 
     @State private var dragValue: Double?
     @State private var startValue: Double = 0
+    /// Cleared however a drag ends, including when scrolling takes the touch over (onEnded isn't called then).
+    @GestureState private var touching = false
 
     private var shown: Double { dragValue ?? Double(value) }
 
@@ -343,6 +345,7 @@ struct BrightnessSlider: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($touching) { _, state, _ in state = true }
                     .onChanged { drag in
                         // An off light starts from its dimmest, so touching the slider at night never
                         // flashes it on at its old (often full) brightness.
@@ -362,6 +365,10 @@ struct BrightnessSlider: View {
             )
         }
         .frame(height: 68)
+        // A drag cut short still sends where it got to, and the slider doesn't stay stuck there.
+        .onChange(of: touching) { _, now in
+            if !now, let dragValue { onCommit(Int(dragValue.rounded())); self.dragValue = nil }
+        }
         // A light tick every 10 per cent, like a physical dimmer.
         .sensoryFeedback(.selection, trigger: dragValue.map { Int($0.rounded()) / 10 } ?? -1)
         .accessibilityElement()
@@ -386,6 +393,7 @@ struct KelvinSlider: View {
     let onCommit: (Int) -> Void
 
     @State private var dragValue: Double?
+    @GestureState private var touching = false
 
     private var shown: Double { dragValue ?? Double(min(range.upperBound, max(range.lowerBound, value))) }
 
@@ -409,6 +417,7 @@ struct KelvinSlider: View {
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($touching) { _, state, _ in state = true }
                         .onChanged { drag in
                             let position = min(1, max(0, (drag.location.x - 22) / (width - 44)))
                             let kelvin = Double(range.lowerBound) + position * span
@@ -424,6 +433,9 @@ struct KelvinSlider: View {
             }
             .frame(height: 44)
             .sensoryFeedback(.selection, trigger: dragValue.map { Int($0) / 500 } ?? -1)
+            .onChange(of: touching) { _, now in
+                if !now, let dragValue { onCommit(Int(dragValue)); self.dragValue = nil }
+            }
             HStack {
                 Text("Warm")
                 Spacer()

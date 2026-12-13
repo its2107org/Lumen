@@ -147,7 +147,10 @@ final class LightsModel {
             guard isAway || goveeViaHome.contains(bulb.id) else { continue }
             guard let change = changes[bulb.id], let twin = twin(bulb) else { continue }
             rest[bulb.id] = nil
+            // Apple Home has no WiZ scenes: away, a scene isn't sent and isn't shown as if it were.
+            if case .mode(.scene) = change { continue }
             home.bulbs[index].state = change.applied(to: bulb)
+            if case .scene = home.bulbs[index].state.mode { home.bulbs[index].state.mode = bulb.state.mode }
             // Apple Home takes a moment to report it back: keep showing what was asked meanwhile.
             holdLook[bulb.id] = Date().addingTimeInterval(6)
             let state = home.bulbs[index].state
@@ -210,6 +213,18 @@ final class LightsModel {
             if let until = holdLook[merged.bulbs[index].id], Date() < until { continue }
             merged.bulbs[index].state.on = twin.isOn
             if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(merged.bulbs[index].lowestBrightness, twin.brightness); merged.bulbs[index].state.mix = nil }
+            // Its colour or white too, so a change made in Apple Home while away shows here.
+            if twin.isOn {
+                let kind = merged.bulbs[index].kind
+                if twin.colour && twin.showsColour && kind.hasColour {
+                    let rgb = Color.rgb(hue: twin.hue / 360, saturation: twin.saturation / 100)
+                    merged.bulbs[index].state.mode = .colour(red: rgb.red, green: rgb.green, blue: rgb.blue)
+                    merged.bulbs[index].state.mix = nil
+                } else if twin.warmth, twin.mireds != nil, kind.hasWhiteTuning {
+                    merged.bulbs[index].state.mode = .white(kelvin: twin.kelvin)
+                    merged.bulbs[index].state.mix = nil
+                }
+            }
             merged.bulbs[index].reachable = true
             merged.bulbs[index].issue = nil
         }
@@ -398,7 +413,11 @@ final class LightsModel {
     func takeCheckResults(_ results: [LightCheck.LightResult]) {
         for result in results {
             guard let index = home.bulbs.firstIndex(where: { $0.id == result.id }), let verdict = result.verdict else { continue }
-            if !result.model.isEmpty { home.bulbs[index].model = result.model }
+            if !result.model.isEmpty {
+                home.bulbs[index].model = result.model
+                // What the light can do follows its model (a light first saved without one was taken for colour).
+                if !LightLink.isGovee(result.id) { home.bulbs[index].kind = LightKind(moduleName: result.model) }
+            }
             switch verdict {
             case .works, .slow, .worksWithKey:
                 home.bulbs[index].issue = nil
@@ -823,9 +842,12 @@ final class LightsModel {
         guard !changes.isEmpty else { return }
         // A light whose last brightness or colour change never reached it (a newer tap replaced it in
         // flight) gets its whole look when switched on, not just "on", so it can't come back as it was before.
-        for (id, change) in changes where change == .power(true) && needsFullLook.contains(id) {
+        // The same goes for a brightness change straight after a colour one (dragging right after picking
+        // a colour): it carries the whole look, so the colour isn't lost.
+        for (id, change) in changes where needsFullLook.contains(id) && change != .power(false) {
+            if case .state = change { needsFullLook.remove(id); continue }
             if let bulb = bulb(id) {
-                var look = bulb.state
+                var look = change.applied(to: bulb)
                 look.on = true
                 changes[id] = .state(look)
             }

@@ -28,11 +28,12 @@ enum WizKey {
 
     static var isSet: Bool { current != nil }
 
-    /// Saves a key typed or pasted in. Returns false if it isn't a 32-character key.
+    /// Saves a key typed or pasted in. Returns false if it isn't a 32-character key or couldn't be kept.
     @discardableResult
     static func save(_ text: String) -> Bool {
         guard let hex = clean(text), let key = decodeHex(hex) else { return false }
-        SharedVault.write(Data(hex.utf8), service: service, account: keyAccount, thisDeviceOnly: true)
+        // Not kept (a locked phone, say): say so, rather than seem saved and lose it on the next launch.
+        guard SharedVault.write(Data(hex.utf8), service: service, account: keyAccount, thisDeviceOnly: true) else { return false }
         lock.lock(); cached = (true, key); lock.unlock()
         return true
     }

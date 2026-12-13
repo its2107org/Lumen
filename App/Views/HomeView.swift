@@ -117,6 +117,18 @@ struct HomeView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .overlay(alignment: .top) {
+                if let name = hub.lastFailure {
+                    Label("\(name) didn't respond", systemImage: "exclamationmark.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.snappy, value: hub.lastFailure)
             .animation(.snappy, value: model.undoAllOff != nil)
             .navigationTitle("Lumen")
             .task {

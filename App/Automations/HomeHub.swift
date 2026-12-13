@@ -178,13 +178,29 @@ final class HomeHub: NSObject {
         await waitForWrites()
     }
 
+    /// For Siri, widgets and Control Centre: a room's brightness, white or colour reaches the Apple Home
+    /// lights shown in that room too (the ones that are on).
+    func setShownLook(inRoom room: String?, _ change: LightChange) async {
+        if Demo.isDemo { return }
+        await ensureReady()
+        let ids = homeOnlyLights.filter { room == nil || $0.room.lowercased() == room!.lowercased() }.map(\.id)
+        guard !ids.isEmpty else { return }
+        LightsModel.shared.applyToHomeLights(change, ids: ids)
+        await waitForWrites()
+    }
+
     /// How a light or plug looks now, for saving in a mood.
     func look(_ id: String) -> HomeLook? {
         guard let light = light(id) else { return nil }
         if light.isPlug || !light.isOn { return HomeLook(on: light.isOn) }
         return HomeLook(on: true, brightness: light.dimmable ? light.brightness : nil,
-                        hue: light.showsColour ? light.hue : nil, saturation: light.showsColour ? light.saturation : nil,
-                        mireds: !light.showsColour && light.warmth ? light.mireds : nil)
+                        hue: keepsColour(light) ? light.hue : nil, saturation: keepsColour(light) ? light.saturation : nil,
+                        mireds: !keepsColour(light) && light.warmth ? light.mireds : nil)
+    }
+
+    /// A pale colour counts as a colour (kept in a mood) unless the light can do white warmth instead.
+    private func keepsColour(_ light: Light) -> Bool {
+        light.colour && (light.showsColour || (!light.warmth && light.saturation > 0))
     }
 
     /// Sets lights and plugs as a mood saved them.
@@ -257,6 +273,9 @@ final class HomeHub: NSObject {
     @ObservationIgnored private var writing: Set<String> = []
     @ObservationIgnored private var waiting: [String: NSNumber] = [:]
 
+    /// The last Apple Home light that didn't take a change (shown for a few seconds on the home screen).
+    var lastFailure: String?
+
     private func write(_ id: String, _ type: String, _ value: NSNumber, failed: ((Bool) -> Void)? = nil) {
         if Demo.isDemo { return }
         guard let target = characteristic(id, type) else { return }
@@ -268,6 +287,13 @@ final class HomeHub: NSObject {
                 guard let self else { return }
                 self.writing.remove(key)
                 failed?(error != nil)
+                // Didn't take: show what the light really is now, not what was asked.
+                if error != nil {
+                    let name = self.light(id)?.name ?? "A light"
+                    self.lastFailure = name
+                    Task { try? await Task.sleep(for: .seconds(5)); if self.lastFailure == name { self.lastFailure = nil } }
+                    if self.waiting[key] == nil { Task { _ = await self.readNow(id) } }
+                }
                 if let next = self.waiting.removeValue(forKey: key) { self.write(id, type, next) }
             }
         }

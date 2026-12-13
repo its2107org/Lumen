@@ -656,12 +656,16 @@ enum LightControl {
 
     @discardableResult
     /// Lights shown from Apple Home (same room name, or all of them for "everywhere") switch with the room.
-    private static func switchShownLights(_ roomID: String, on: Bool?, in home: HomeSetup) async {
+    private static func switchShownLights(_ roomID: String, on: Bool?, look: LightChange? = nil, in home: HomeSetup) async {
         #if LUMEN_APP
-        guard let on, !roomID.hasPrefix(lightsPrefix) else { return }
+        guard !roomID.hasPrefix(lightsPrefix) else { return }
         let roomName = roomID == RoomEntity.everywhereID ? nil : home.rooms.first { $0.id.uuidString == roomID }?.name
         guard roomID == RoomEntity.everywhereID || roomName != nil else { return }
-        await HomeHub.shared.setShownPower(inRoom: roomName, on: on)
+        if let on {
+            await HomeHub.shared.setShownPower(inRoom: roomName, on: on)
+        } else if let look {
+            await HomeHub.shared.setShownLook(inRoom: roomName, look)
+        }
         #endif
     }
 
@@ -681,7 +685,7 @@ enum LightControl {
             let ids = ids(forRoom: roomID, in: home)
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
             let power: Bool? = { if case .power(let on) = change { return on } else { return nil } }()
-            async let shown: Void = switchShownLights(roomID, on: power, in: home)
+            async let shown: Void = switchShownLights(roomID, on: power, look: power == nil ? change : nil, in: home)
             let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home, showFirst: true)
             await shown
             box.value = report
