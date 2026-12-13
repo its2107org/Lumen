@@ -600,11 +600,13 @@ final class LightsModel {
     /// Lights already repaired (once each per launch, so a light that keeps reading this way can't loop).
     @ObservationIgnored private var lowRepaired: Set<String> = []
     @ObservationIgnored private var lowRepairs: [String: LightChange] = [:]
+    /// Tries per light (at most 3 per launch); a light counts as repaired once it says yes.
+    @ObservationIgnored private var lowRepairTries: [String: Int] = [:]
 
     /// A colour bulb saved below 10% that reads as the previous version left it: on, dimmer at 10, a
     /// colour-and-white mix no stronger than the saved level allows.
     private func needsLowRepair(saved: Bulb, read: Bulb) -> Bool {
-        guard saved.kind == .colour, !lowRepaired.contains(saved.id), saved.state.on, read.state.on,
+        guard saved.kind == .colour, (lowRepairTries[saved.id] ?? 0) < 3, !lowRepaired.contains(saved.id), read.state.on,
               saved.state.brightness < 10, saved.lowestBrightness < 10, read.state.brightness == 10,
               let mix = read.state.mix, mix.count == 5 else { return false }
         if case .scene = saved.state.mode { return false }
@@ -614,6 +616,11 @@ final class LightsModel {
 
     private func refreshIfQuiet() async {
         // Keeps going during a search: a search can take 20 seconds, and the screen must show the truth sooner.
+        // Opened before the saved home could be read (e.g. at login): keep trying until it can.
+        if HomeStore.holdSaves, let saved = HomeStore.loadChecked() {
+            HomeStore.holdSaves = false
+            if saved != home { home = saved }
+        }
         guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
@@ -679,8 +686,11 @@ final class LightsModel {
             if needsLowRepair(saved: merged.bulbs[index], read: bulb) {
                 // Set below 10% by the previous version (dimmer 10, channels turned down): sent its saved
                 // look again the new way instead of taking the turned-down channels as its colour.
-                lowRepaired.insert(bulb.id)
-                lowRepairs[bulb.id] = .state(merged.bulbs[index].state)
+                // (Also a light switched on from outside Lumen: it's on now, with its saved look.)
+                lowRepairTries[bulb.id, default: 0] += 1
+                var look = merged.bulbs[index].state
+                look.on = true
+                lowRepairs[bulb.id] = .state(look)
                 continue
             }
             let old = merged.bulbs[index]
@@ -850,6 +860,7 @@ final class LightsModel {
         }
         switch result {
         case .done:
+            if lowRepairTries[id] != nil { lowRepaired.insert(id) }
             if latest {
                 holdLook[id] = Date().addingTimeInterval(6)
                 confirmed[id] = nil
@@ -889,6 +900,10 @@ final class LightsModel {
         quietUntil = Date().addingTimeInterval(3)
         changeCounter += 1
         let changes = sendThroughHome(home.withPartners(changes), showOnly: true)
+        // Streaming while dragging only goes to lights answering at an address no other answering light
+        // claims (the final value on letting go is checked properly, light by light).
+        var claims: [String: Int] = [:]
+        for bulb in home.bulbs where bulb.reachable { claims[bulb.address, default: 0] += 1 }
         for index in home.bulbs.indices {
             let bulb = home.bulbs[index]
             guard let change = changes[bulb.id] else { continue }
@@ -896,6 +911,7 @@ final class LightsModel {
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
             home.bulbs[index].state = next
             holdLook[bulb.id] = Date().addingTimeInterval(6)
+            guard bulb.reachable, claims[bulb.address] == 1 else { continue }
             pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next))
         }
         if flushTask == nil {
@@ -1041,7 +1057,11 @@ final class LightsModel {
         HomeStore.saveInBackground(home)
         // Siri knows a new or renamed room or mood straight away ("Turn on Kitchen").
         if names != (home.rooms.map(\.name), home.moods.map(\.name)) {
-            Task(priority: .utility) { LumenShortcuts.updateAppShortcutParameters() }
+            Task.detached(priority: .utility) {
+                // After the save lands, so Siri reads the new names.
+                HomeStore.finishSaving()
+                LumenShortcuts.updateAppShortcutParameters()
+            }
         }
     }
 

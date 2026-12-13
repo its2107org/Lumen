@@ -42,6 +42,11 @@ struct LightControlSheet: View {
     /// others stay dimmer, and dragging back up returns them to exactly where they were.
     @State private var dragStart: (lead: Int, levels: [String: Int])?
 
+    /// What the slider shows: the brightest lit light that dims (not a plug), or the lead's level.
+    private var anchorLevel: Int {
+        lights.filter { $0.state.on && $0.kind.hasBrightness }.map(\.state.brightness).max() ?? state.brightness
+    }
+
     private func levels(_ level: Int) -> [String: LightChange] {
         let lit = lights.filter { $0.state.on && $0.kind.hasBrightness }
         let spread = Set(lit.map(\.state.brightness)).count > 1
@@ -49,7 +54,9 @@ struct LightControlSheet: View {
             return Dictionary(ids.map { ($0, LightChange.brightness(level)) }, uniquingKeysWith: { a, _ in a })
         }
         if dragStart == nil {
-            dragStart = (max(1, state.brightness), Dictionary(lit.map { ($0.id, $0.state.brightness) }, uniquingKeysWith: { a, _ in a }))
+            // Anchored on the brightest, so the slider moves it exactly and every other light keeps
+            // its share below it (never pushed past 100%, so dragging back returns each exactly).
+            dragStart = (max(1, anchorLevel), Dictionary(lit.map { ($0.id, $0.state.brightness) }, uniquingKeysWith: { a, _ in a }))
         }
         guard let start = dragStart else { return [:] }
         var changes: [String: LightChange] = [:]
@@ -77,7 +84,7 @@ struct LightControlSheet: View {
                     header
                     if kinds.contains(where: \.hasBrightness) {
                         BrightnessSlider(
-                            value: state.brightness,
+                            value: anchorLevel,
                             isOn: isOn,
                             colors: state.displayColors,
                             darkFill: state.isDarkColour,
@@ -118,6 +125,8 @@ struct LightControlSheet: View {
             }
         }
         .presentationDragIndicator(.visible)
+        // A drag cut short (sheet closed mid-drag) never commits; don't carry its starting levels over.
+        .onDisappear { dragStart = nil }
         .onAppear {
             if let initialTab, tabs.contains(initialTab) {
                 tab = initialTab
