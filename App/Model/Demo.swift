@@ -725,8 +725,21 @@ enum RealCheck {
         return arguments[index + 1]
     }
 
+    /// "-LumenOnlyLights 159,164": light-changing tests touch only these lights, named by the last part of
+    /// their address or by their id (whatever room they're in). Wins over -LumenOnlyRoom.
+    static var onlyLights: Set<String>? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-LumenOnlyLights"), index + 1 < arguments.count else { return nil }
+        let picked = Set(arguments[index + 1].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
+        return picked.isEmpty ? nil : picked
+    }
+
     /// Whether a light-changing test may touch this light.
     static func mayChange(_ bulb: Bulb) -> Bool {
+        if let onlyLights {
+            let lastPart = bulb.address.split(separator: ".").last.map(String.init) ?? ""
+            return onlyLights.contains(lastPart) || onlyLights.contains(bulb.address) || onlyLights.contains(bulb.id.lowercased())
+        }
         guard let onlyRoom else { return true }
         return LightsModel.shared.home.room(bulb.roomID)?.name.lowercased() == onlyRoom.lowercased()
     }
@@ -763,7 +776,8 @@ enum RealCheck {
         lines.append("== Quick brightness runs (as a finger drag then lift, then a tap off and on)")
         let skipped = model.bulbs.filter { $0.kind.hasBrightness && (!$0.state.on || !$0.reachable) }
         if !skipped.isEmpty { lines.append("Skipped (off or not answering; nothing is switched on): " + skipped.map(\.name).joined(separator: ", ")) }
-        if let onlyRoom { lines.append("Light-changing tests: \(onlyRoom) only") }
+        if let onlyLights { lines.append("Light-changing tests: lights " + onlyLights.sorted().joined(separator: ", ") + " only") }
+        else if let onlyRoom { lines.append("Light-changing tests: \(onlyRoom) only") }
         for bulb in model.bulbs where bulb.kind.hasBrightness && bulb.state.on && bulb.reachable && mayChange(bulb) {
             // Exactly how the light was, read fresh, so it can be put back to the letter.
             var before: [String: Any]?
@@ -816,11 +830,11 @@ enum RealCheck {
         lines += await pressureTest()
         lines.append("")
         lines += await lowLightTest()
-        if ProcessInfo.processInfo.arguments.contains("-LumenFeatureSweep"), let onlyRoom {
+        if ProcessInfo.processInfo.arguments.contains("-LumenFeatureSweep"), onlyLights != nil || onlyRoom != nil {
             lines.append("")
-            lines += await featureSweep(roomName: onlyRoom)
+            lines += await featureSweep(roomName: onlyRoom ?? "")
         }
-        let text = lines.joined(separator: "\n")
+        let text = lines.joined(separator: "\n") + "\n"
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("realcheck.txt")
         try? text.write(to: url, atomically: true, encoding: .utf8)
         print(text)
@@ -828,20 +842,27 @@ enum RealCheck {
 
     private static let compared = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId", "speed"]
 
-    /// Every feature, driven the way the app, widgets and Siri drive it, on one room's lights; each light is
-    /// read back after every step (on the light itself, and compared with the screen). Everything is put
-    /// back exactly at the end. Switches lights on and to full brightness, so only for a room that's free.
+    /// Every feature, driven the way the app, widgets and Siri drive it, on one room's lights (or the lights
+    /// picked with -LumenOnlyLights); each light is read back after every step (on the light itself, and
+    /// compared with the screen). Kept at 30% or dimmer. Everything is put back exactly at the end.
     static func featureSweep(roomName: String) async -> [String] {
         let model = LightsModel.shared
-        var lines = ["== Feature sweep (\(roomName) only; every light read back after every step; all put back)"]
-        guard let room = model.rooms.first(where: { $0.name.lowercased() == roomName.lowercased() }) else {
-            return lines + ["Skipped: no room called \(roomName)"]
+        let scope = onlyLights != nil ? "picked lights" : roomName
+        var lines = ["== Feature sweep (\(scope) only; every light read back after every step; all put back)"]
+        let candidates: [Bulb]
+        if onlyLights != nil {
+            candidates = model.home.bulbs.filter(mayChange)
+        } else {
+            guard let room = model.rooms.first(where: { $0.name.lowercased() == roomName.lowercased() }) else {
+                return lines + ["Skipped: no room called \(roomName)"]
+            }
+            candidates = model.home.bulbs(inRoomID: room.id)
         }
         // Not combined bulbs: a change would reach a partner this test doesn't read back or put back.
-        let bulbs = model.home.bulbs(inRoomID: room.id).filter {
+        let bulbs = candidates.filter {
             !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.reachable && $0.joinedTo == nil && model.home.partners(of: $0.id).isEmpty
         }
-        guard bulbs.count >= 2 else { return lines + ["Skipped: needs two answering lights in \(roomName)"] }
+        guard bulbs.count >= 2 else { return lines + ["Skipped: needs two answering lights in \(scope)"] }
         let ids = bulbs.map(\.id)
         // Widget and Siri paths are driven on exactly these lights (picked lights, as a widget can be set
         // up), so nothing else in the room (a plug, an Apple Home lamp, a Govee lamp) is ever touched.
