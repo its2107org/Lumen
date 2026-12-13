@@ -211,7 +211,10 @@ enum WizLink {
             }
             let deadline = Date().addingTimeInterval(wait)
             while Date() < deadline {
-                guard let (data, from) = socket.receive(timeout: deadline.timeIntervalSinceNow) else { break }
+                guard let (data, from) = socket.receive(timeout: deadline.timeIntervalSinceNow) else {
+                    if socket.broken { return .timedOut }
+                    break
+                }
                 // Only trust an answer from the light we asked, to the question we asked.
                 guard from == address, let object = decode(data) else { continue }
                 if let replyMethod = object["method"] as? String, replyMethod != method { continue }
@@ -441,7 +444,8 @@ final class UDPSocket {
         let sent = data.withUnsafeBytes { buffer in
             withUnsafePointer(to: &target) { pointer in
                 pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    sendto(descriptor, buffer.baseAddress, buffer.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    // Never waits: a send that can't go now fails at once (and is retried), so it can't hold a thread.
+                    sendto(descriptor, buffer.baseAddress, buffer.count, MSG_DONTWAIT, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
         }
@@ -463,7 +467,11 @@ final class UDPSocket {
     func receiveWithPort(timeout: TimeInterval) -> (Data, String, UInt16)? {
         let micro = max(1000, Int(timeout * 1_000_000))
         var wait = timeval(tv_sec: micro / 1_000_000, tv_usec: Int32(micro % 1_000_000))
-        setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+        // Without its time limit a read could wait for ever: treat that as a broken socket.
+        if setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size)) != 0 {
+            broken = true
+            return nil
+        }
 
         let capacity = 4096
         var buffer = [UInt8](repeating: 0, count: capacity)
@@ -600,10 +608,17 @@ enum LocalNetwork {
 /// Runs network work that blocks (waiting for a light's answer) on a thread of its own, never on a
 /// shared pool that can run out of threads.
 enum Blocking {
+    /// At most this many at once (far more than a home ever needs); beyond it, work waits its turn.
+    private static let slots = DispatchSemaphore(value: 48)
+
     static func run(qos: QualityOfService, _ work: @escaping @Sendable () -> Void) {
-        let thread = Thread(block: work)
+        let thread = Thread {
+            slots.wait()
+            defer { slots.signal() }
+            work()
+        }
         thread.qualityOfService = qos
-        thread.stackSize = 256 * 1024
+        thread.stackSize = 512 * 1024
         thread.start()
     }
 }

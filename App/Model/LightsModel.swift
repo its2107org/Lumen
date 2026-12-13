@@ -119,7 +119,9 @@ final class LightsModel {
     /// Until when each light's screen look is kept as sent, whatever a status check says (see `refreshIfQuiet`).
     @ObservationIgnored private var holdLook: [String: Date] = [:]
     /// True while nothing has been changed for a few seconds (for background jobs that mustn't get in the way).
-    var isIdle: Bool { Date() > quietUntil && sending.isEmpty }
+    var isIdle: Bool { Date() > quietUntil && sending.isEmpty && !checkRunning }
+    /// While Check my lights runs, status checks and background searches pause so they don't skew its timings.
+    @ObservationIgnored var checkRunning = false
 
     /// The same light in Apple Home, if it's there under the same name.
     private func twin(_ bulb: Bulb) -> HomeHub.Light? {
@@ -575,7 +577,7 @@ final class LightsModel {
         let missing = Set(home.bulbs.filter { !$0.reachable && !LightLink.isGovee($0.id) }.map(\.id))
         if !missing.isSubset(of: relocateMissing) { relocateGap = 30 }
         relocateMissing = missing
-        guard !relocating, !isSearching, onHomeNetwork, !isAway, Date().timeIntervalSince(lastRelocate) > relocateGap else { return }
+        guard !relocating, !isSearching, !checkRunning, onHomeNetwork, !isAway, Date().timeIntervalSince(lastRelocate) > relocateGap else { return }
         relocating = true
         lastRelocate = Date()
         Task {
@@ -621,7 +623,7 @@ final class LightsModel {
             HomeStore.holdSaves = false
             if saved != home { home = saved }
         }
-        guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline, !refreshing else { return }
+        guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline, !refreshing, !checkRunning else { return }
         refreshing = true
         defer { refreshing = false }
         let before = home

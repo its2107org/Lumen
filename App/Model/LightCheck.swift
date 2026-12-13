@@ -66,6 +66,8 @@ final class LightCheck {
     }
 
     private(set) var isRunning = false
+    /// Lumen was left or the phone locked during the last check, so its timings include frozen time.
+    private(set) var interrupted = false
     private(set) var results: [LightResult] = []
     private(set) var finishedAt: Date?
     private(set) var unknownFound: [WizLink.Found] = []
@@ -101,7 +103,20 @@ final class LightCheck {
     func run() async {
         guard !isRunning else { return }
         isRunning = true
-        defer { isRunning = false }
+        // Keeps the screen on for the check, and notes if Lumen is left or the phone locks anyway
+        // (time spent frozen would otherwise show up as a light being slow).
+        interrupted = false
+        UIApplication.shared.isIdleTimerDisabled = true
+        let watcher = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { LightCheck.shared.interrupted = true }
+        }
+        LightsModel.shared.checkRunning = true
+        defer {
+            isRunning = false
+            UIApplication.shared.isIdleTimerDisabled = false
+            NotificationCenter.default.removeObserver(watcher)
+            LightsModel.shared.checkRunning = false
+        }
         let model = LightsModel.shared
         unknownFound = []
         knownButMissing = []
@@ -418,6 +433,7 @@ final class LightCheck {
         // The WiZ key is only mentioned when one is set up (lights that work without it don't need it).
         lines.append("App \(version) (\(build))\(WizKey.isSet ? " · WiZ key set up" : "") · \(ProcessInfo.processInfo.isMacCatalystApp ? "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)" : "iOS \(UIDevice.current.systemVersion)")")
         lines.append(summary)
+        if interrupted { lines.append("NOTE: the phone locked or Lumen was left during this check, so some times include that pause. Run it again with Lumen open for true timings.") }
         lines.append("Search: \(searchSummary)")
         lines.append("")
         for result in results {
