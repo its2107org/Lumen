@@ -181,8 +181,9 @@ final class HomeHub: NSObject {
                 setWarmth(id, kelvin: 1_000_000 / max(1, mireds))
             }
             if let level = look.brightness { setBrightness(id, level) }
-            // Always says "on" too: the remembered state can be stale just after launch.
-            setPower(id, on: true)
+            // Says "on" too unless a colour or warmth change above already did (brightness only does
+            // when it thinks the light is off, and that can be stale just after launch).
+            if look.hue == nil && look.mireds == nil { setPower(id, on: true) }
         }
     }
 
@@ -194,11 +195,14 @@ final class HomeHub: NSObject {
     }
 
     /// For Siri, widgets and Control Centre: connects first if needed.
-    func applyWhenReady(_ looks: [String: HomeLook]) async {
-        if Demo.isDemo || looks.isEmpty { return }
+    @discardableResult
+    func applyWhenReady(_ looks: [String: HomeLook]) async -> Int {
+        if Demo.isDemo || looks.isEmpty { return 0 }
         await ensureReady()
+        let sent = looks.keys.filter { light($0) != nil }.count
         apply(looks)
         await waitForWrites()
+        return sent
     }
 
     func setBrightness(_ id: String, _ level: Int) {

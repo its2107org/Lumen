@@ -985,7 +985,7 @@ final class LightsModel {
         var looks: [String: HomeLook] = [:]
         for id in homeLights { looks[id] = HomeHub.shared.look(id) }
         // Nothing to put back: no Undo.
-        guard !saved.isEmpty || !looks.isEmpty else { undoAllOff = nil; return }
+        guard !saved.isEmpty || !looks.isEmpty else { undoTask?.cancel(); undoAllOff = nil; return }
         undoAllOff = saved
         undoHomeLooks = looks
         undoLabel = label

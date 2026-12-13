@@ -653,12 +653,26 @@ enum LightControl {
         #endif
     }
 
+    /// Sets a mood's Apple Home lights; how many it could send to.
+    private static func sendHomeLooks(_ looks: [String: HomeLook]) async -> Int {
+        #if LUMEN_APP
+        if looks.isEmpty { return 0 }
+        return await HomeHub.shared.applyWhenReady(looks)
+        #else
+        return 0
+        #endif
+    }
+
     static func setRoom(_ roomID: String, _ change: LightChange) async -> Report {
         let box = Box(Report())
         await changeStore { home in
             let ids = ids(forRoom: roomID, in: home)
-            if case .power(let on) = change { await switchShownLights(roomID, on: on, in: home) }
+            // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
+            var power: Bool?
+            if case .power(let on) = change { power = on }
+            async let shown: Void = { if let power { await switchShownLights(roomID, on: power, in: home) } }()
             let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home, showFirst: true)
+            await shown
             box.value = report
             return updated
         }
@@ -672,8 +686,9 @@ enum LightControl {
         await changeStore { home in
             let turnOn = !isOn(roomID: roomID, in: home)
             let ids = ids(forRoom: roomID, in: home)
-            await switchShownLights(roomID, on: turnOn, in: home)
+            async let shown: Void = switchShownLights(roomID, on: turnOn, in: home)
             let (updated, report) = await applyReporting(Dictionary(ids.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }), in: home, showFirst: true)
+            await shown
             box.value = (turnOn, report)
             return updated
         }
@@ -685,11 +700,11 @@ enum LightControl {
         let box = Box(Report())
         await changeStore { home in
             guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return home }
-            #if LUMEN_APP
-            if let looks = mood.homeLooks { await HomeHub.shared.applyWhenReady(looks) }
-            #endif
+            let looks = mood.homeLooks ?? [:]
+            // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
+            async let homeSent: Int = sendHomeLooks(looks)
             var (updated, report) = await applyReporting(mood.settings.mapValues { LightChange.state($0) }, in: home, showFirst: true)
-            report.homeCount = mood.homeLooks?.count ?? 0
+            report.homeCount = await homeSent
             box.value = report
             return updated
         }
