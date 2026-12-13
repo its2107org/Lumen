@@ -31,7 +31,15 @@ enum HomeStore {
             guard let backup = try? Data(contentsOf: url) else { return nil }
             data = backup
         }
-        return try? JSONDecoder().decode(HomeSetup.self, from: data)
+        guard var home = try? JSONDecoder().decode(HomeSetup.self, from: data) else { return nil }
+        // Plugs can't be combined with a lamp any more: one combined before is separated again.
+        let plugs = Set(home.bulbs.filter { $0.kind == .plug }.map(\.id))
+        for index in home.bulbs.indices {
+            if let lead = home.bulbs[index].joinedTo, plugs.contains(lead) || plugs.contains(home.bulbs[index].id) {
+                home.bulbs[index].joinedTo = nil
+            }
+        }
+        return home
     }
 
     /// Every save goes through one queue, in order, so an older save can never land on top of a newer one.
@@ -696,14 +704,14 @@ enum LightControl {
     private static func applyFromWidget(_ changes: [String: LightChange], in home: HomeSetup) async -> (HomeSetup, Report) {
         #if LUMEN_APP
         let (away, home_) = await MainActor.run { (LightsModel.shared.isAway, LightsModel.shared.isHome) }
-        if away && !changes.isEmpty { return await sendAway(changes, in: home, force: false) }
+        if away && !changes.isEmpty { return await sendAway(changes, in: home, force: false, tickets: nil) }
         var (updated, report) = await applyReporting(changes, in: home, showFirst: true)
         let missed = report.results.filter { $0.value == .noAnswer }.map(\.key)
         if !home_ && !missed.isEmpty && missed.count == report.results.count {
-            let (viaHome, homeReport) = await sendAway(changes.filter { missed.contains($0.key) }, in: updated, force: true)
+            // Under the same tickets: a light changed again since (a newer tap) is left to that change.
+            let (viaHome, homeReport) = await sendAway(changes.filter { missed.contains($0.key) }, in: updated, force: true, tickets: report.tickets)
             updated = viaHome
             for (id, result) in homeReport.results { report.results[id] = result }
-            for (id, ticket) in homeReport.tickets { report.tickets[id] = ticket }
         }
         return (updated, report)
         #else
@@ -714,12 +722,17 @@ enum LightControl {
     #if LUMEN_APP
     /// Through Apple Home, with each light's real outcome (a twin that didn't take it, or a change Apple Home
     /// can't make, like a scene, is reported as not done).
-    private static func sendAway(_ changes: [String: LightChange], in home: HomeSetup, force: Bool) async -> (HomeSetup, Report) {
+    private static func sendAway(_ changes: [String: LightChange], in home: HomeSetup, force: Bool,
+                                 tickets given: [String: Int]?) async -> (HomeSetup, Report) {
         let hub = await HomeHub.shared
+        // Each light's place in line (a newer change from the app or another widget wins over this one).
+        var tickets = given ?? [:]
+        for id in home.withPartners(Array(changes.keys)) where tickets[id] == nil { tickets[id] = Sequencer.next(for: id) }
         await hub.ensureReady()
+        let current = changes.filter { id, _ in tickets[id].map { Sequencer.isCurrent($0, for: id) } ?? true }
+        guard !current.isEmpty else { return (home, Report()) }
         let (states, unreached, twins) = await MainActor.run { () -> ([String: LightState], Set<String>, [String: String]) in
-            HomeHub.shared.clearFailures(HomeHub.shared.lights.map(\.id))
-            return LightsModel.shared.applyAway(changes, force: force)
+            LightsModel.shared.applyAway(current, force: force)
         }
         await hub.waitForWrites()
         let failedTwins = await MainActor.run { HomeHub.shared.failedOrPending(Array(twins.values)) }
@@ -729,9 +742,11 @@ enum LightControl {
             let id = home.bulbs[index].id
             guard states[id] != nil || unreached.contains(id) else { continue }
             report.names[id] = home.bulbs[index].name
-            report.tickets[id] = 0
+            report.tickets[id] = tickets[id] ?? 0
             if let state = states[id], let twin = twins[id], !failedTwins.contains(twin) {
                 home.bulbs[index].state = state
+                home.bulbs[index].reachable = true
+                home.bulbs[index].issue = nil
                 report.results[id] = .done
             } else {
                 report.results[id] = .noAnswer

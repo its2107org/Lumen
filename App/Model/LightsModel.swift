@@ -191,14 +191,17 @@ final class LightsModel {
     func applyAway(_ changes: [String: LightChange], force: Bool = false) -> (states: [String: LightState], unreached: Set<String>, twins: [String: String]) {
         updateNetworkProblem()
         let expanded = home.playable(home.withPartners(changes))
+        // Only these lights' earlier Apple Home failures are forgotten (others may be being tracked).
+        HomeHub.shared.clearFailures(expanded.keys.compactMap { id in bulb(id).flatMap { twin($0) }?.id })
         if force { forceHome = true }
         let rest = sendThroughHome(expanded)
         forceHome = false
         var states: [String: LightState] = [:]
         var twins: [String: String] = [:]
         for id in expanded.keys where rest[id] == nil {
-            // A scene isn't sent this way (Apple Home has none): not counted as done.
+            // A scene isn't sent this way (Apple Home has none): not counted as done (a mood's scene included).
             if case .mode(.scene) = expanded[id] { continue }
+            if case .state(let look) = expanded[id], case .scene = look.mode, look.on { continue }
             guard let bulb = bulb(id), let twin = twin(bulb) else { continue }
             states[id] = bulb.state
             twins[id] = twin.id

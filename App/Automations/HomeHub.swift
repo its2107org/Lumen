@@ -176,11 +176,11 @@ final class HomeHub: NSObject {
 
     /// Sends, waits for Apple Home to take it all, and says which lights didn't.
     private func outcome(for ids: [String], _ send: () -> Void) async -> Outcome {
-        await outcome(for: ids) { () -> [String]? in send(); return nil }
+        await outcomeCounting(for: ids) { () -> [String]? in send(); return nil }
     }
 
     /// `send` may say which lights it really sent something to (others, that couldn't take it, aren't counted).
-    private func outcome(for ids: [String], _ send: () -> [String]?) async -> Outcome {
+    private func outcomeCounting(for ids: [String], _ send: () -> [String]?) async -> Outcome {
         var ids = ids.filter { light($0) != nil }
         guard !ids.isEmpty else { return Outcome() }
         failedIDs.subtract(ids)
@@ -207,7 +207,7 @@ final class HomeHub: NSObject {
         if Demo.isDemo { return Outcome() }
         await ensureReady()
         let ids = homeOnlyLights.filter { room == nil || $0.room.lowercased() == room!.lowercased() }.map(\.id)
-        return await outcome(for: ids) { () -> [String]? in LightsModel.shared.applyToHomeLights(change, ids: ids) }
+        return await outcomeCounting(for: ids) { () -> [String]? in LightsModel.shared.applyToHomeLights(change, ids: ids) }
     }
 
     /// For widgets' Dimmer, Brighter and room switch: the Apple Home lights shown in a room, read fresh.
@@ -215,7 +215,9 @@ final class HomeHub: NSObject {
     func shownSnapshot(inRoom room: String?) async -> [LightControl.ShownLight] {
         if Demo.isDemo { return [] }
         await ensureReady()
-        let lights = homeOnlyLights.filter { room == nil || $0.room.lowercased() == room!.lowercased() }
+        // "All lights" also counts the plugs it switches (those chosen for All off), as setShownPower does.
+        let lights = room.map { name in homeOnlyLights.filter { $0.room.lowercased() == name.lowercased() } }
+            ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
         for light in lights { await readFresh(light.id) }
         return lights.compactMap { light($0.id) }.map { .init(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
     }
@@ -224,8 +226,8 @@ final class HomeHub: NSObject {
     func sendShown(_ changes: [String: LightChange]) async -> Outcome {
         if Demo.isDemo || changes.isEmpty { return Outcome() }
         await ensureReady()
-        return await outcome(for: Array(changes.keys)) {
-            for (id, change) in changes { LightsModel.shared.applyToHomeLights(change, ids: [id]) }
+        return await outcomeCounting(for: Array(changes.keys)) { () -> [String]? in
+            changes.flatMap { id, change in LightsModel.shared.applyToHomeLights(change, ids: [id]) }
         }
     }
 

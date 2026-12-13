@@ -210,7 +210,10 @@ final class LightCheck {
             return result
         }
         start = Date()
-        let outcome = await GoveeLink.setPilot(["state": isOn], on: bulb.address, key: "check-" + bulb.id, schedule: WizLink.patientSchedule)
+        let bulbID = bulb.id
+        let outcome = await GoveeLink.setPilot(["state": isOn], on: bulb.address, key: "check-" + bulb.id, schedule: WizLink.patientSchedule,
+                                               stopIf: { Sequencer.latest(for: bulbID) != userTicket })
+        if case .superseded = outcome { result.verdict = .works; return result }
         let changeTime = elapsed(since: start)
         result.steps.append(Step(label: "Change (stays \(isOn ? "on" : "off"))", outcome: describe(outcome), milliseconds: outcome.answered ? changeTime : nil))
         if case .succeeded = outcome { result.verdict = changeTime > 1500 ? .slow : .works } else { result.verdict = .notReachable }
@@ -313,6 +316,9 @@ final class LightCheck {
 
         // Verdict.
         let slowest = max(readTime, unsignedTime, signedTime)
+        // Stopped because the light was changed from Lumen meanwhile: it answered the read, so it works.
+        if case .superseded = unsigned { result.verdict = .works; return result }
+        if case .superseded? = signed { result.verdict = .works; return result }
         switch (unsigned, signed) {
         case (.succeeded, _):
             result.verdict = slowest > 1500 ? .slow : .works

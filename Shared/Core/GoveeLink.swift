@@ -138,7 +138,7 @@ enum GoveeLink {
 
     /// Makes a change described the WiZ way (state, dimming, temp, r/g/b), then checks the light took it.
     static func setPilot(_ params: [String: Any], on address: String, key: String,
-                         schedule: [TimeInterval], ticket: Int? = nil) async -> WizLink.Outcome {
+                         schedule: [TimeInterval], ticket: Int? = nil, stopIf: (@Sendable () -> Bool)? = nil) async -> WizLink.Outcome {
         if WizLink.offline { return .timedOut }
         let ticket = ticket ?? Sequencer.next(for: key)
         let commands = self.commands(for: params)
@@ -146,7 +146,7 @@ enum GoveeLink {
         return await withCheckedContinuation { continuation in
             Blocking.run(qos: .userInteractive) {
                 for wait in schedule {
-                    guard Sequencer.isCurrent(ticket, for: key) else { continuation.resume(returning: .superseded); return }
+                    guard Sequencer.isCurrent(ticket, for: key), !(stopIf?() ?? false) else { continuation.resume(returning: .superseded); return }
                     for command in commands { send(command, to: address, port: commandPort) }
                     Thread.sleep(forTimeInterval: 0.06)
                     if let pilot = status(address, schedule: [max(0.15, wait)]) {
