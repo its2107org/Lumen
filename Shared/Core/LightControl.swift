@@ -276,6 +276,7 @@ enum LightControl {
                                onResult: (@Sendable (String, LightResult) -> Void)? = nil) async -> (HomeSetup, Report) {
         var home = home
         var report = Report()
+        let before = Dictionary(home.bulbs.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         // Bulbs combined into one light always get the same change (a scene only where it can play).
         let changes = home.playable(home.withPartners(changes))
         let targets = home.bulbs.filter { changes[$0.id] != nil }
@@ -355,6 +356,8 @@ enum LightControl {
                 // reply isn't: it already said yes once, and some bulbs report their old look for a few seconds.)
                 for bulb in stillCurrent where Sequencer.isCurrent(frozenTickets[bulb.id] ?? -1, for: bulb.id) {
                     guard let result = resent[bulb.id], case .refused = result else { continue }
+                    // It said no: saved as it was before this change, not as asked.
+                    if let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }), let was = before[bulb.id] { home.bulbs[index].state = was }
                     report.results[bulb.id] = result
                     onResult?(bulb.id, result)
                 }
@@ -730,10 +733,12 @@ enum LightControl {
         // Only lights this change really goes to take a place in line (not a plug that can't take it).
         for id in home.playable(home.withPartners(changes)).keys where tickets[id] == nil { tickets[id] = Sequencer.next(for: id) }
         await hub.ensureReady()
-        let current = changes.filter { id, _ in tickets[id].map { Sequencer.isCurrent($0, for: id) } ?? true }
-        guard !current.isEmpty else { return (home, Report()) }
+        let frozen = tickets
         let (states, unreached, twins) = await MainActor.run { () -> ([String: LightState], Set<String>, [String: String]) in
-            LightsModel.shared.applyAway(current, force: force)
+            // Checked right before sending (on the same thread as the app's taps), so a newer tap wins.
+            let current = changes.filter { id, _ in frozen[id].map { Sequencer.isCurrent($0, for: id) } ?? true }
+            guard !current.isEmpty else { return ([:], [], [:]) }
+            return LightsModel.shared.applyAway(current, force: force)
         }
         await hub.waitForWrites()
         let failedTwins = await MainActor.run { HomeHub.shared.failedOrPending(Array(twins.values)) }

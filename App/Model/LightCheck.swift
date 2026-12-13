@@ -282,7 +282,9 @@ final class LightCheck {
         // 4. The same, signed, if there's a key.
         var signed: WizLink.Outcome?
         var signedTime = 0
-        if WizKey.isSet && !userChanged() {
+        // With a key, the signed try decides whether a refusal means "needs permission"; skipped for a tap.
+        let skippedForUser = WizKey.isSet && userChanged()
+        if WizKey.isSet && !skippedForUser {
             start = Date()
             let outcome = await WizLink.send("setPilot", params: ["state": isOn], to: address, schedule: WizLink.patientSchedule,
                                              key: "check-" + light.id, signed: true, stopIf: userChanged)
@@ -320,7 +322,7 @@ final class LightCheck {
         if case .superseded = unsigned { result.verdict = .works; return result }
         if case .superseded? = signed { result.verdict = .works; return result }
         // Signed step skipped because the light was changed meanwhile: an unsigned refusal alone proves nothing.
-        if signed == nil, !unsigned.succeeded, userChanged() { result.verdict = .works; return result }
+        if skippedForUser, case .rejected = unsigned { result.verdict = .works; return result }
         switch (unsigned, signed) {
         case (.succeeded, _):
             result.verdict = slowest > 1500 ? .slow : .works

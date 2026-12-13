@@ -161,8 +161,9 @@ final class LightsModel {
             // Apple Home has no WiZ scenes: away, a scene isn't sent and isn't shown as if it were.
             if case .mode(.scene) = change { continue }
             if case .state(let look) = change, look.on, case .scene = look.mode { continue }
-            // Brightness on a twin that only switches would switch it on at full: left alone.
-            if case .brightness = change, !twin.dimmable { continue }
+            // A change the twin can't make (brightness on one that only switches, colour on a white one)
+            // would just switch it on: left alone.
+            guard Self.twin(twin, canTake: change) else { continue }
             home.bulbs[index].state = change.applied(to: bulb)
             if case .scene = home.bulbs[index].state.mode { home.bulbs[index].state.mode = bulb.state.mode }
             // Apple Home takes a moment to report it back: keep showing what was asked meanwhile.
@@ -206,7 +207,7 @@ final class LightsModel {
             if case .mode(.scene) = expanded[id] { continue }
             if case .state(let look) = expanded[id], case .scene = look.mode, look.on { continue }
             guard let bulb = bulb(id), let twin = twin(bulb) else { continue }
-            if case .brightness = expanded[id], !twin.dimmable { continue }
+            if let change = expanded[id], !Self.twin(twin, canTake: change) { continue }
             states[id] = bulb.state
             twins[id] = twin.id
         }
@@ -214,6 +215,17 @@ final class LightsModel {
     }
 
     @ObservationIgnored private var forceHome = false
+
+    /// Whether an Apple Home twin can make this change (switching and saved looks always can).
+    static func twin(_ twin: HomeHub.Light, canTake change: LightChange) -> Bool {
+        switch change {
+        case .power, .state: return true
+        case .brightness: return twin.dimmable
+        case .mode(.white): return twin.warmth
+        case .mode(.colour): return twin.colour
+        case .mode(.scene): return false
+        }
+    }
 
     /// A room's controls change the Apple Home lights in that room too, the way they change the room's
     /// Wi-Fi lights (a brightness or colour switches an off light on; Apple Home's remembered on/off can
@@ -935,7 +947,8 @@ final class LightsModel {
                     if case .superseded = result, let change = changes[id], !change.isPowerOnly {
                         LightsModel.shared.needsFullLook.insert(id)
                     }
-                    LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id])
+                    LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id],
+                                              before: snapshot.bulbs.first { $0.id == id }?.state)
                 }
             }
             for bulb in updated.bulbs where changes[bulb.id] != nil {
@@ -956,7 +969,7 @@ final class LightsModel {
 
     /// Records how a change went for one light. Only the newest change to a light gets to update
     /// what's shown, so a slow answer to an older tap can never undo a newer one.
-    private func settle(_ id: String, _ result: LightControl.LightResult, ticket: Int, intended: LightState?) {
+    private func settle(_ id: String, _ result: LightControl.LightResult, ticket: Int, intended: LightState?, before original: LightState? = nil) {
         guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { return }
         let latest = Sequencer.isCurrent(ticket, for: id)
         // The "sending" mark goes once the change it belongs to is settled, whichever way.
@@ -981,7 +994,9 @@ final class LightsModel {
         case .refused(let issue):
             guard latest else { return }
             // It said no, so it still looks as it did (and the next reading shows it, not held for 6 s).
-            if let before = confirmed[id] { home.bulbs[index].state = before }
+            // (A refusal of the double-check's second try comes after the first yes cleared that: the look
+            // from before this change is used, so the screen goes back at once.)
+            if let before = confirmed[id] ?? original { home.bulbs[index].state = before }
             holdLook[id] = nil
             confirmed[id] = nil
             home.bulbs[index].issue = issue
