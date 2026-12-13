@@ -40,8 +40,10 @@ final class HomeHub: NSObject {
         var isWiZ: Bool { let name = maker.lowercased(); return name.contains("wiz") || name.contains("signify") }
         /// Govee lights report their maker as Govee or as its parent company, Shenzhen Qianyan Technology.
         var isGovee: Bool { let name = maker.lowercased(); return name.contains("govee") || name.contains("qianyan") }
+        /// Which was changed last, colour or white warmth (nil until seen), so a pale colour isn't taken for white.
+        var colourActive: Bool?
         /// True when the light is showing a colour rather than white.
-        var showsColour: Bool { colour && saturation > 20 }
+        var showsColour: Bool { colour && saturation > 0 && (colourActive ?? (saturation > 20)) }
     }
 
     /// Plugs and switches in Apple Home. WiZ plugs set up through Matter only answer through Apple Home,
@@ -53,8 +55,7 @@ final class HomeHub: NSObject {
     /// a long-press on the plug's tile changes it.
     func inAllOff(_ plug: Light) -> Bool {
         if let chosen = allOffChoices[plug.id] { return chosen }
-        let name = plug.name.lowercased()
-        return ["lamp", "light", "lantern"].contains { name.contains($0) }
+        return AllOff.soundsLikeALight(plug.name)
     }
 
     func setInAllOff(_ plug: Light, _ included: Bool) {
@@ -162,31 +163,59 @@ final class HomeHub: NSObject {
         guard characteristic(id, HMCharacteristicTypePowerState) != nil else { return }
         update(id) { $0.isOn = on }
         write(id, HMCharacteristicTypePowerState, on as NSNumber) { [weak self] failed in
-            if failed { self?.update(id) { $0.isOn = !on } }
+            if failed { self?.update(id, asked: false) { $0.isOn = !on } }
         }
     }
 
+    typealias Outcome = LightControl.HomeOutcome
+
+    /// Sends, waits for Apple Home to take it all, and says which lights didn't.
+    private func outcome(for ids: [String], _ send: () -> Void) async -> Outcome {
+        let ids = ids.filter { light($0) != nil }
+        guard !ids.isEmpty else { return Outcome() }
+        failedIDs.subtract(ids)
+        send()
+        await waitForWrites()
+        let failed = ids.filter { failedIDs.contains($0) || pending(for: $0) }.compactMap { light($0)?.name }
+        return Outcome(sent: ids.count, failed: failed)
+    }
+
     /// For Siri, widgets and Control Centre: switches the Apple Home lights Lumen shows (those in a room
-    /// of this name, or all of them, plugs included, when nil) on or off.
-    func setShownPower(inRoom room: String?, on: Bool) async {
-        if Demo.isDemo { return }
+    /// of this name, or all of them plus the plugs chosen for All off, when nil) on or off.
+    func setShownPower(inRoom room: String?, on: Bool) async -> Outcome {
+        if Demo.isDemo { return Outcome() }
         await ensureReady()
         let chosen = room.map { name in homeOnlyLights.filter { $0.room.lowercased() == name.lowercased() } }
-            ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && (on || inAllOff($0)) })
+            ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
         // Sent to each whatever it last showed: just after launch Apple Home's remembered state can be stale.
-        for light in chosen { setPower(light.id, on: on) }
-        await waitForWrites()
+        return await outcome(for: chosen.map(\.id)) { for light in chosen { setPower(light.id, on: on) } }
     }
 
     /// For Siri, widgets and Control Centre: a room's brightness, white or colour reaches the Apple Home
-    /// lights shown in that room too (the ones that are on).
-    func setShownLook(inRoom room: String?, _ change: LightChange) async {
-        if Demo.isDemo { return }
+    /// lights shown in that room too.
+    func setShownLook(inRoom room: String?, _ change: LightChange) async -> Outcome {
+        if Demo.isDemo { return Outcome() }
         await ensureReady()
         let ids = homeOnlyLights.filter { room == nil || $0.room.lowercased() == room!.lowercased() }.map(\.id)
-        guard !ids.isEmpty else { return }
-        LightsModel.shared.applyToHomeLights(change, ids: ids)
-        await waitForWrites()
+        return await outcome(for: ids) { LightsModel.shared.applyToHomeLights(change, ids: ids) }
+    }
+
+    /// For widgets' Dimmer, Brighter and room switch: the Apple Home lights shown in a room, read fresh.
+    func shownSnapshot(inRoom room: String) async -> [LightControl.ShownLight] {
+        if Demo.isDemo { return [] }
+        await ensureReady()
+        let lights = homeOnlyLights.filter { $0.room.lowercased() == room.lowercased() }
+        for light in lights { await readFresh(light.id) }
+        return lights.compactMap { light($0.id) }.map { .init(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
+    }
+
+    /// Sends each Apple Home light its own change (worked out by the widget's step), and says how it went.
+    func sendShown(_ changes: [String: LightChange]) async -> Outcome {
+        if Demo.isDemo || changes.isEmpty { return Outcome() }
+        await ensureReady()
+        return await outcome(for: Array(changes.keys)) {
+            for (id, change) in changes { LightsModel.shared.applyToHomeLights(change, ids: [id]) }
+        }
     }
 
     /// How a light or plug looks now, for saving in a mood.
@@ -200,7 +229,7 @@ final class HomeHub: NSObject {
 
     /// A pale colour counts as a colour (kept in a mood) unless the light can do white warmth instead.
     private func keepsColour(_ light: Light) -> Bool {
-        light.colour && (light.showsColour || (!light.warmth && light.saturation > 0))
+        light.showsColour || (light.colour && !light.warmth && light.saturation > 0)
     }
 
     /// Sets lights and plugs as a mood saved them.
@@ -228,13 +257,10 @@ final class HomeHub: NSObject {
 
     /// For Siri, widgets and Control Centre: connects first if needed.
     @discardableResult
-    func applyWhenReady(_ looks: [String: HomeLook]) async -> Int {
-        if Demo.isDemo || looks.isEmpty { return 0 }
+    func applyWhenReady(_ looks: [String: HomeLook]) async -> Outcome {
+        if Demo.isDemo || looks.isEmpty { return Outcome() }
         await ensureReady()
-        let sent = looks.keys.filter { light($0) != nil }.count
-        apply(looks)
-        await waitForWrites()
-        return sent
+        return await outcome(for: Array(looks.keys)) { apply(looks) }
     }
 
     func setBrightness(_ id: String, _ level: Int) {
@@ -248,7 +274,7 @@ final class HomeHub: NSObject {
 
     func setColour(_ id: String, hue: Double, saturation: Double) {
         writesSent += 1
-        update(id) { $0.hue = hue; $0.saturation = saturation; $0.isOn = true }
+        update(id) { $0.hue = hue; $0.saturation = saturation; $0.colourActive = true; $0.isOn = true }
         write(id, HMCharacteristicTypeHue, hue as NSNumber)
         write(id, HMCharacteristicTypeSaturation, saturation as NSNumber)
         write(id, HMCharacteristicTypePowerState, true as NSNumber)
@@ -258,27 +284,37 @@ final class HomeHub: NSObject {
         writesSent += 1
         guard let current = light(id) else { return }
         let mireds = min(current.miredRange.upperBound, max(current.miredRange.lowerBound, 1_000_000 / max(1000, kelvin)))
-        update(id) { $0.mireds = mireds; $0.saturation = 0; $0.isOn = true }
+        update(id) { $0.mireds = mireds; $0.saturation = 0; $0.colourActive = false; $0.isOn = true }
         write(id, HMCharacteristicTypeColorTemperature, mireds as NSNumber)
         write(id, HMCharacteristicTypePowerState, true as NSNumber)
     }
 
-    private func update(_ id: String, _ change: (inout Light) -> Void) {
+    private func update(_ id: String, asked: Bool = true, _ change: (inout Light) -> Void) {
         guard let index = lights.firstIndex(where: { $0.id == id }) else { return }
+        // How it looked before the changes now on their way, to go back to if they fail and it can't be read.
+        if asked && lastGood[id] == nil { lastGood[id] = lights[index] }
         change(&lights[index])
     }
+
+    @ObservationIgnored private var lastGood: [String: Light] = [:]
 
     /// Writes go one at a time per setting; while one is on its way, only the newest value waits, so a
     /// slider never builds up a queue.
     @ObservationIgnored private var writing: Set<String> = []
+    /// Lights whose last write to Apple Home failed (cleared when a Siri or widget change starts).
+    @ObservationIgnored private var failedIDs: Set<String> = []
+    /// Still writing to this light (Apple Home hasn't answered within the wait).
+    private func pending(for id: String) -> Bool { writing.contains { $0.hasPrefix(id) } }
     @ObservationIgnored private var waiting: [String: NSNumber] = [:]
 
     /// The last Apple Home light that didn't take a change (shown for a few seconds on the home screen).
     var lastFailure: String?
 
     private func write(_ id: String, _ type: String, _ value: NSNumber, failed: ((Bool) -> Void)? = nil) {
-        if Demo.isDemo { return }
-        guard let target = characteristic(id, type) else { return }
+        guard !Demo.isDemo, let target = characteristic(id, type) else {
+            if !pending(for: id) { lastGood[id] = nil }
+            return
+        }
         let key = id + type
         if writing.contains(key) { waiting[key] = value; return }
         writing.insert(key)
@@ -289,10 +325,21 @@ final class HomeHub: NSObject {
                 failed?(error != nil)
                 // Didn't take: show what the light really is now, not what was asked.
                 if error != nil {
+                    self.failedIDs.insert(id)
                     let name = self.light(id)?.name ?? "A light"
                     self.lastFailure = name
                     Task { try? await Task.sleep(for: .seconds(5)); if self.lastFailure == name { self.lastFailure = nil } }
-                    if self.waiting[key] == nil { Task { _ = await self.readNow(id) } }
+                    if self.waiting[key] == nil {
+                        Task {
+                            // Not readable either: back to how it was before (not left showing what was asked).
+                            if await !self.readFresh(id), let before = self.lastGood[id] {
+                                self.update(id, asked: false) { $0 = before }
+                            }
+                            if !self.pending(for: id) { self.lastGood[id] = nil }
+                        }
+                    }
+                } else if self.waiting[key] == nil && !self.pending(for: id) {
+                    self.lastGood[id] = nil
                 }
                 if let next = self.waiting.removeValue(forKey: key) { self.write(id, type, next) }
             }
@@ -301,14 +348,22 @@ final class HomeHub: NSObject {
 
     /// Reads one light's power and brightness from Apple Home now (not a remembered value).
     func readNow(_ id: String) async -> Light? {
-        guard let service = services[id] else { return light(id) }
+        await readFresh(id)
+        return light(id)
+    }
+
+    /// Reads one light from Apple Home; false if nothing could be read (it isn't answering).
+    @discardableResult
+    private func readFresh(_ id: String) async -> Bool {
+        guard let service = services[id] else { return false }
+        var any = false
         for characteristic in service.characteristics where Self.watched.contains(characteristic.characteristicType) {
             let ok: Bool = await withCheckedContinuation { continuation in
                 characteristic.readValue { error in continuation.resume(returning: error == nil) }
             }
-            if ok { apply(characteristic, to: id) }
+            if ok { apply(characteristic, to: id); any = true }
         }
-        return light(id)
+        return any
     }
 
     /// Reads plugs' and lights' current state from Apple Home.
@@ -331,13 +386,17 @@ final class HomeHub: NSObject {
         // While a change of ours is on its way, the newest tap wins over an older reading.
         guard !writing.contains(id + characteristic.characteristicType) else { return }
         let number = characteristic.value as? NSNumber
-        update(id) { light in
+        if !pending(for: id) { lastGood[id] = nil }
+        update(id, asked: false) { light in
             switch characteristic.characteristicType {
             case HMCharacteristicTypePowerState: light.isOn = number?.boolValue ?? light.isOn
             case HMCharacteristicTypeBrightness: light.brightness = number?.intValue ?? light.brightness
-            case HMCharacteristicTypeHue: light.hue = number?.doubleValue ?? light.hue
-            case HMCharacteristicTypeSaturation: light.saturation = number?.doubleValue ?? light.saturation
-            case HMCharacteristicTypeColorTemperature: light.mireds = number?.intValue ?? light.mireds
+            case HMCharacteristicTypeHue:
+                if let value = number?.doubleValue, value != light.hue { light.hue = value; light.colourActive = true }
+            case HMCharacteristicTypeSaturation:
+                if let value = number?.doubleValue, value != light.saturation { light.saturation = value; light.colourActive = value > 0 }
+            case HMCharacteristicTypeColorTemperature:
+                if let value = number?.intValue, value != light.mireds { light.mireds = value; light.colourActive = false }
             default: break
             }
         }
@@ -454,6 +513,7 @@ final class HomeHub: NSObject {
                     light.hue = old?.hue ?? number(HMCharacteristicTypeHue)?.doubleValue ?? light.hue
                     light.saturation = old?.saturation ?? number(HMCharacteristicTypeSaturation)?.doubleValue ?? light.saturation
                     light.mireds = old?.mireds ?? number(HMCharacteristicTypeColorTemperature)?.intValue
+                    light.colourActive = old?.colourActive
                     found.append(light)
                 }
                 // Hear about changes made elsewhere (Home app, Siri, a wall switch) straight away.

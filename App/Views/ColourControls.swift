@@ -74,6 +74,8 @@ struct ColourWheel: View {
     let onCommit: (RGB) -> Void
 
     @State private var dragPoint: (hue: Double, saturation: Double)?
+    /// Cleared however a drag ends, including when scrolling takes the touch over (onEnded isn't called then).
+    @GestureState private var touching = false
 
     private var point: (hue: Double, saturation: Double)? {
         if let dragPoint { return dragPoint }
@@ -110,6 +112,7 @@ struct ColourWheel: View {
             .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($touching) { _, state, _ in state = true }
                     .onChanged { drag in
                         let dx = Double(drag.location.x - radius)
                         let dy = Double(drag.location.y - radius)
@@ -131,6 +134,13 @@ struct ColourWheel: View {
             )
         }
         .aspectRatio(1, contentMode: .fit)
+        // A drag cut short still sends where it got to, and the marker doesn't stay stuck there.
+        .onChange(of: touching) { _, now in
+            if !now, let dragPoint {
+                onCommit(Color.rgb(hue: dragPoint.hue, saturation: dragPoint.saturation))
+                self.dragPoint = nil
+            }
+        }
         .accessibilityElement()
         .accessibilityLabel("Colour wheel")
         .accessibilityValue(selection.map { ColourNamer.name(red: $0.red, green: $0.green, blue: $0.blue) } ?? "No colour")

@@ -60,10 +60,11 @@ struct LightControlSheet: View {
         let lit = lights.filter { $0.state.on && $0.kind.hasBrightness }.map { ($0.id, $0.state.brightness) }
             + homeLights.filter { $0.isOn && $0.dimmable }.map { ($0.id, $0.brightness) }
         let all = ids + homeIDs
-        let spread = Set(lit.map(\.1)).count > 1
-        guard all.count > 1, spread || dragStart != nil else {
+        guard all.count > 1 else {
             return Dictionary(all.map { ($0, LightChange.brightness(level)) }, uniquingKeysWith: { a, _ in a })
         }
+        // Taken on the drag's first move, before anything changes (Apple Home lights only change on letting
+        // go, so levels read mid-drag would be mixed).
         if dragStart == nil {
             // Anchored on the brightest, so the slider moves it exactly and every other light keeps
             // its share below it (never pushed past 100%, so dragging back returns each exactly).
@@ -139,6 +140,7 @@ struct LightControlSheet: View {
                 }
             }
         }
+        .homeFailureNotice()
         .presentationDragIndicator(.visible)
         // A drag cut short (sheet closed mid-drag) never commits; don't carry its starting levels over.
         .onDisappear { dragStart = nil }

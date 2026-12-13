@@ -152,6 +152,7 @@ struct HomeLightSheet: View {
                 }
             }
         }
+        .homeFailureNotice()
         .presentationDragIndicator(.visible)
         .onAppear { showColour = hub.light(id)?.showsColour ?? false }
     }
@@ -206,4 +207,30 @@ struct HomeLightSheet: View {
         let point = Color.hueSaturation(red: rgb.red, green: rgb.green, blue: rgb.blue)
         hub.setColour(id, hue: point.hue * 360, saturation: point.saturation * 100)
     }
+}
+
+/// "Lamp didn't respond", shown for a few seconds when Apple Home doesn't take a change (on the home
+/// screen and on top of a light's controls).
+struct HomeFailureNotice: ViewModifier {
+    @State private var hub = HomeHub.shared
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                if let name = hub.lastFailure {
+                    Label("\(name) didn't respond", systemImage: "exclamationmark.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.snappy, value: hub.lastFailure)
+    }
+}
+
+extension View {
+    func homeFailureNotice() -> some View { modifier(HomeFailureNotice()) }
 }

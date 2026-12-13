@@ -270,6 +270,10 @@ struct Bulb: Codable, Identifiable, Hashable {
     /// Set to 10 if this light once refused a level below 10% (firmware that doesn't take it); it then
     /// stops at 10 like white-only bulbs.
     var lowFloor: Int? = nil
+    /// For a plug: whether All off (and "all lights" on/off) switches it. Unset = only if it's named like a lamp.
+    var inAllOff: Bool? = nil
+    /// Every light is in All off; a plug only if chosen (a plug could be running anything).
+    var includedInAllOff: Bool { kind != .plug || (inAllOff ?? AllOff.soundsLikeALight(name)) }
 
     /// The dimmest this light goes.
     var lowestBrightness: Int { max(kind.lowestBrightness, lowFloor ?? 0) }
@@ -531,5 +535,13 @@ enum ColourNamer {
         default: "Red"
         }
         return saturation < 0.5 ? "Soft \(base.lowercased())" : base
+    }
+}
+
+/// Which plugs All off switches. One rule for WiZ plugs and Apple Home plugs, both ways.
+enum AllOff {
+    static func soundsLikeALight(_ name: String) -> Bool {
+        let name = name.lowercased()
+        return ["lamp", "light", "lantern"].contains { name.contains($0) }
     }
 }

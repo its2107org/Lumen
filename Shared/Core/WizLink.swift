@@ -376,6 +376,12 @@ enum Sequencer {
         return counter
     }
 
+    /// The newest ticket handed out for this light (nil if none yet).
+    static func latest(for address: String) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        return latest[address]
+    }
+
     static func isCurrent(_ ticket: Int, for address: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return latest[address] == ticket

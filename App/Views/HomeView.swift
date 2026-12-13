@@ -117,18 +117,7 @@ struct HomeView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .overlay(alignment: .top) {
-                if let name = hub.lastFailure {
-                    Label("\(name) didn't respond", systemImage: "exclamationmark.circle")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(.regularMaterial, in: Capsule())
-                        .padding(.top, 6)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-            .animation(.snappy, value: hub.lastFailure)
+            .homeFailureNotice()
             .animation(.snappy, value: model.undoAllOff != nil)
             .navigationTitle("Lumen")
             .task {
@@ -641,6 +630,9 @@ struct LightTile: View {
                 Label(bulb.state.on ? "Turn off" : "Turn on", systemImage: "power")
             }
             QuickLooks(ids: [bulb.id], kinds: [bulb.kind])
+            if bulb.kind == .plug {
+                Toggle("Include in All off", isOn: Binding(get: { bulb.includedInAllOff }, set: { model.setInAllOff(bulb.id, $0) }))
+            }
             Button { model.identify(bulb) } label: { Label("Flash to find it", systemImage: "light.max") }
             Button { newName = bulb.name; renaming = true } label: { Label("Rename", systemImage: "pencil") }
             Menu {

@@ -214,6 +214,10 @@ final class LightCheck {
         var result = light
         let address = light.address
         let refusedBefore = LinkHealth.refusals(for: address)
+        // The light's own changes (taps, widgets) win: once one is made during the check, the check stops
+        // sending "on/off as it was", which would undo it.
+        let userTicket = Sequencer.latest(for: light.id)
+        func userChanged() -> Bool { Sequencer.latest(for: light.id) != userTicket }
 
         // 1. Read it.
         var start = Date()
@@ -254,6 +258,11 @@ final class LightCheck {
 
         // 3. A change that changes nothing, unsigned.
         start = Date()
+        guard !userChanged() else {
+            result.steps.append(Step(label: "Changes", outcome: "skipped: the light was changed during the check", milliseconds: nil))
+            result.verdict = .works
+            return result
+        }
         let unsigned = await WizLink.send("setPilot", params: ["state": isOn], to: address, schedule: WizLink.patientSchedule,
                                           key: "check-" + light.id, signed: false)
         let unsignedTime = elapsed(since: start)
@@ -262,7 +271,7 @@ final class LightCheck {
         // 4. The same, signed, if there's a key.
         var signed: WizLink.Outcome?
         var signedTime = 0
-        if WizKey.isSet {
+        if WizKey.isSet && !userChanged() {
             start = Date()
             let outcome = await WizLink.send("setPilot", params: ["state": isOn], to: address, schedule: WizLink.patientSchedule,
                                              key: "check-" + light.id, signed: true)
@@ -273,14 +282,14 @@ final class LightCheck {
 
         // 5. How quickly a tap lands: a brightness change that keeps today's level, as the app sends it and
         // as a widget sends it (quicker resends, no double-check).
-        if isOn, kind.hasBrightness, let dimming = pilot["dimming"] as? Int {
+        if isOn, kind.hasBrightness, let dimming = pilot["dimming"] as? Int, !userChanged() {
             start = Date()
             let bright = await WizLink.send("setPilot", params: ["state": true, "dimming": dimming], to: address,
                                             schedule: WizLink.patientSchedule, key: "check-" + light.id)
             result.steps.append(Step(label: "Brightness tap (app)", outcome: describe(bright), milliseconds: bright.answered ? elapsed(since: start) : nil))
         }
         var widgetTimes: [String] = []
-        for _ in 0..<3 {
+        for _ in 0..<3 where !userChanged() {
             start = Date()
             let tap = await WizLink.send("setPilot", params: ["state": isOn], to: address, schedule: WizLink.quickSchedule, key: "check-" + light.id)
             widgetTimes.append(tap.succeeded ? "\(elapsed(since: start))" : "missed")

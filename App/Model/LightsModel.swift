@@ -116,6 +116,8 @@ final class LightsModel {
     @ObservationIgnored private var lastOwnAddress: String?
     /// Lights whose last look change was replaced before it arrived (see `apply`).
     @ObservationIgnored fileprivate var needsFullLook: Set<String> = []
+    /// The change that marked each light in `needsFullLook` (cleared when that one, or a later one, lands).
+    @ObservationIgnored private var lookTicket: [String: Int] = [:]
     /// Until when each light's screen look is kept as sent, whatever a status check says (see `refreshIfQuiet`).
     @ObservationIgnored private var holdLook: [String: Date] = [:]
     /// True while nothing has been changed for a few seconds (for background jobs that mustn't get in the way).
@@ -173,8 +175,19 @@ final class LightsModel {
         return rest
     }
 
-    /// A room's controls change the Apple Home lights in that room too (only the ones that are on,
-    /// except for power). Brightness is a level per light, so a room keeps its proportions.
+    /// Widgets, Control Centre and Siri while away: their change goes through Apple Home as the app's
+    /// own would. Returns each light's new look, and which lights couldn't be reached that way.
+    func applyAway(_ changes: [String: LightChange]) -> (states: [String: LightState], unreached: Set<String>) {
+        let expanded = home.playable(home.withPartners(changes))
+        let rest = sendThroughHome(expanded)
+        var states: [String: LightState] = [:]
+        for id in expanded.keys where rest[id] == nil { states[id] = bulb(id)?.state }
+        return (states, Set(rest.keys))
+    }
+
+    /// A room's controls change the Apple Home lights in that room too, the way they change the room's
+    /// Wi-Fi lights (a brightness or colour switches an off light on; Apple Home's remembered on/off can
+    /// be stale just after launch). Brightness is a level per light, so a room keeps its proportions.
     func applyToHomeLights(_ change: LightChange, ids: [String], levels: [String: Int] = [:]) {
         guard !Demo.isDemo, !ids.isEmpty else { return }
         let hub = HomeHub.shared
@@ -183,10 +196,8 @@ final class LightsModel {
             switch change {
             case .power(let on): hub.setPower(id, on: on)
             case .brightness(let level):
-                guard light.isOn, light.dimmable else { continue }
-                hub.setBrightness(id, levels[id] ?? level)
+                if light.dimmable { hub.setBrightness(id, levels[id] ?? level) } else { hub.setPower(id, on: true) }
             case .mode(let mode):
-                guard light.isOn else { continue }
                 switch mode {
                 case .white(let kelvin) where light.warmth: hub.setWarmth(id, kelvin: kelvin)
                 case .colour(let red, let green, let blue) where light.colour:
@@ -871,6 +882,12 @@ final class LightsModel {
             tickets[bulb.id] = ticket
             sendingTicket[bulb.id] = ticket
             sending.insert(bulb.id)
+            // A look change is marked straight away, until the light confirms it: a quick brightness change
+            // after it (before it lands) then carries the whole look, so the colour can't be lost.
+            switch change {
+            case .mode, .state: needsFullLook.insert(bulb.id); lookTicket[bulb.id] = ticket
+            default: break
+            }
         }
         let frozen = tickets
         let wanted = intended
@@ -912,6 +929,8 @@ final class LightsModel {
         switch result {
         case .done:
             if lowRepairTries[id] != nil { lowRepaired.insert(id) }
+            // The whole look has landed (this change carried it, or came after the one that did).
+            if let marked = lookTicket[id], ticket >= marked, latest { needsFullLook.remove(id); lookTicket[id] = nil }
             if latest {
                 holdLook[id] = Date().addingTimeInterval(6)
                 confirmed[id] = nil
@@ -923,8 +942,9 @@ final class LightsModel {
             }
         case .refused(let issue):
             guard latest else { return }
-            // It said no, so it still looks as it did.
+            // It said no, so it still looks as it did (and the next reading shows it, not held for 6 s).
             if let before = confirmed[id] { home.bulbs[index].state = before }
+            holdLook[id] = nil
             confirmed[id] = nil
             home.bulbs[index].issue = issue
             home.bulbs[index].reachable = true
@@ -971,7 +991,7 @@ final class LightsModel {
     func preview(_ changes: [String: LightChange]) {
         quietUntil = Date().addingTimeInterval(3)
         changeCounter += 1
-        let changes = sendThroughHome(home.withPartners(changes), showOnly: true)
+        let changes = sendThroughHome(home.playable(home.withPartners(changes)), showOnly: true)
         // Streaming while dragging only goes to lights answering at an address no other answering light
         // claims (the final value on letting go is checked properly, light by light).
         var claims: [String: Int] = [:]
@@ -983,7 +1003,9 @@ final class LightsModel {
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
             home.bulbs[index].state = next
             holdLook[bulb.id] = Date().addingTimeInterval(6)
-            guard bulb.reachable, claims[bulb.address] == 1 else { continue }
+            // Govee lamps aren't proven by address (they're found by their own search).
+            guard bulb.reachable, claims[bulb.address] == 1,
+                  LightLink.isGovee(bulb.id) || AddressProof.proven(bulb.id, at: bulb.address) else { continue }
             pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next))
         }
         if flushTask == nil {
@@ -1073,10 +1095,12 @@ final class LightsModel {
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
         let hub = HomeHub.shared
         // Lights shown from Apple Home go off too (and plugs chosen for All off), and come back with Undo.
-        let homeLit = (hub.homeOnlyLights + hub.plugs.filter { hub.inAllOff($0) }).filter(\.isOn).map(\.id)
-        offerUndo("All off", for: home.bulbs.filter(\.state.on).map(\.id), homeLights: homeLit)
-        apply(.power(false), to: home.bulbs.map(\.id))
-        for id in homeLit { hub.setPower(id, on: false) }
+        let included = home.bulbs.filter(\.includedInAllOff)
+        let homeIncluded = hub.homeOnlyLights + hub.plugs.filter { hub.inAllOff($0) }
+        offerUndo("All off", for: included.filter(\.state.on).map(\.id), homeLights: homeIncluded.filter(\.isOn).map(\.id))
+        apply(.power(false), to: included.map(\.id))
+        // Sent to each, whatever it last showed: just after launch Apple Home's remembered state can be stale.
+        for light in homeIncluded { hub.setPower(light.id, on: false) }
     }
 
     func undoLastAllOff() {
@@ -1200,6 +1224,13 @@ final class LightsModel {
     func separate(_ bulbID: String) {
         update { home in
             if let index = home.bulbs.firstIndex(where: { $0.id == bulbID }) { home.bulbs[index].joinedTo = nil }
+        }
+    }
+
+    /// Chooses whether All off switches this plug.
+    func setInAllOff(_ bulbID: String, _ included: Bool) {
+        update { home in
+            if let index = home.bulbs.firstIndex(where: { $0.id == bulbID }) { home.bulbs[index].inAllOff = included }
         }
     }
 

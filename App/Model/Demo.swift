@@ -833,15 +833,19 @@ enum RealCheck {
     /// back exactly at the end. Switches lights on and to full brightness, so only for a room that's free.
     static func featureSweep(roomName: String) async -> [String] {
         let model = LightsModel.shared
-        let hub = HomeHub.shared
         var lines = ["== Feature sweep (\(roomName) only; every light read back after every step; all put back)"]
         guard let room = model.rooms.first(where: { $0.name.lowercased() == roomName.lowercased() }) else {
             return lines + ["Skipped: no room called \(roomName)"]
         }
-        let bulbs = model.home.bulbs(inRoomID: room.id).filter { !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.reachable }
+        // Not combined bulbs: a change would reach a partner this test doesn't read back or put back.
+        let bulbs = model.home.bulbs(inRoomID: room.id).filter {
+            !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.reachable && $0.joinedTo == nil && model.home.partners(of: $0.id).isEmpty
+        }
         guard bulbs.count >= 2 else { return lines + ["Skipped: needs two answering lights in \(roomName)"] }
         let ids = bulbs.map(\.id)
-        let roomID = room.id.uuidString
+        // Widget and Siri paths are driven on exactly these lights (picked lights, as a widget can be set
+        // up), so nothing else in the room (a plug, an Apple Home lamp, a Govee lamp) is ever touched.
+        let roomID = LightControl.lightsPrefix + ids.joined(separator: ",")
         let originals = await readAll(bulbs)
         guard originals.count == bulbs.count else { return lines + ["Skipped: not every light answered"] }
         var failures = 0
@@ -956,21 +960,8 @@ enum RealCheck {
         _ = await LightControl.stepRoom(roomID, by: -10)
         await expect("Dimmer step (widget): 25% to 20%") { all($0, "not 20%") { abs($0.brightness - 20) <= 1 } }
 
-        // The plug in this room (Apple Home), switched and put back.
-        if let plug = hub.plugs.first(where: { $0.room.lowercased() == roomName.lowercased() }) {
-            let was = await hub.readNow(plug.id)?.isOn ?? plug.isOn
-            hub.setPower(plug.id, on: !was)
-            try? await Task.sleep(for: .seconds(3))
-            let flipped = await hub.readNow(plug.id)?.isOn
-            hub.setPower(plug.id, on: was)
-            try? await Task.sleep(for: .seconds(3))
-            let back = await hub.readNow(plug.id)?.isOn
-            let ok = flipped == !was && back == was
-            if !ok { failures += 1 }
-            lines.append("\(ok ? "OK  " : "FAIL") Plug \(plug.name): \(was ? "on" : "off") → \(flipped.map { $0 ? "on" : "off" } ?? "no answer") → \(back.map { $0 ? "on" : "off" } ?? "no answer")")
-        } else {
-            lines.append("     Plug: none in \(roomName)")
-        }
+        // Plugs and Apple Home lights are never switched by this test (it can't know what a plug runs).
+        lines.append("     Plugs and Apple Home lights: not touched")
 
         // Put everything back exactly.
         if let createdMood { model.deleteMood(createdMood) }
