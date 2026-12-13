@@ -105,7 +105,7 @@ struct HomeView: View {
             .overlay(alignment: .bottom) {
                 if model.undoAllOff != nil {
                     Button { model.undoLastAllOff() } label: {
-                        Label("All off · Undo", systemImage: "arrow.uturn.backward")
+                        Label("\(model.undoLabel) · Undo", systemImage: "arrow.uturn.backward")
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 20)
                             .padding(.vertical, 12)

@@ -962,6 +962,10 @@ final class LightsModel {
         let shown = hub.lights.filter { homeLights.contains($0.id) }
         let turnOn = !lights.contains { $0.state.on } && !shown.contains(where: \.isOn)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        // Switching several lights off can be undone.
+        if !turnOn && ids.count + shown.count > 1 {
+            offerUndo("Lights off", for: lights.filter(\.state.on).map(\.id), homeLights: shown.filter(\.isOn).map(\.id))
+        }
         if !ids.isEmpty { apply(.power(turnOn), to: ids) }
         for light in shown where light.isOn != turnOn { hub.setPower(light.id, on: turnOn) }
     }
@@ -970,16 +974,16 @@ final class LightsModel {
     private(set) var undoAllOff: [String: LightState]?
     @ObservationIgnored private var undoTask: Task<Void, Never>?
 
-    func allOff() {
-        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-        let lit = home.bulbs.filter(\.state.on)
-        undoAllOff = Dictionary(lit.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
-        apply(.power(false), to: home.bulbs.map(\.id))
-        // Lights shown from Apple Home go off too, and come back with Undo.
-        let hub = HomeHub.shared
-        // (Plugs too: they're shown as lights on the home screen.)
-        undoHomeLights = (hub.homeOnlyLights + hub.plugs).filter(\.isOn).map(\.id)
-        for id in undoHomeLights { hub.setPower(id, on: false) }
+    /// What the Undo pop-up says ("All off", a mood's name, "Lights off").
+    private(set) var undoLabel = "All off"
+
+    /// Remembers how these lights look now, so the next big change (All off, a mood, a room off) can be
+    /// undone for 10 seconds.
+    private func offerUndo(_ label: String, for ids: [String], homeLights: [String] = []) {
+        let chosen = Set(home.withPartners(ids))
+        undoAllOff = Dictionary(home.bulbs.filter { chosen.contains($0.id) }.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
+        undoHomeLights = homeLights
+        undoLabel = label
         undoTask?.cancel()
         undoTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(10))
@@ -988,11 +992,22 @@ final class LightsModel {
         }
     }
 
+    func allOff() {
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        let hub = HomeHub.shared
+        // Lights shown from Apple Home go off too (plugs included: they're shown as lights), and come back with Undo.
+        let homeLit = (hub.homeOnlyLights + hub.plugs).filter(\.isOn).map(\.id)
+        offerUndo("All off", for: home.bulbs.filter(\.state.on).map(\.id), homeLights: homeLit)
+        apply(.power(false), to: home.bulbs.map(\.id))
+        for id in homeLit { hub.setPower(id, on: false) }
+    }
+
     func undoLastAllOff() {
         guard let saved = undoAllOff else { return }
         undoAllOff = nil
         undoTask?.cancel()
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        // Each light back exactly as it was (on with its look, or off).
         apply(saved.mapValues { LightChange.state($0) })
         for id in undoHomeLights { HomeHub.shared.setPower(id, on: true) }
         undoHomeLights = []
@@ -1002,6 +1017,7 @@ final class LightsModel {
 
     func applyMood(_ mood: Mood) {
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        offerUndo(mood.name, for: Array(mood.settings.keys))
         apply(mood.settings.mapValues { LightChange.state($0) })
     }
 
