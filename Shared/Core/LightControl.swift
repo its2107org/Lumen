@@ -179,6 +179,8 @@ enum LightControl {
     struct Report: Sendable {
         var results: [String: LightResult] = [:]
         var names: [String: String] = [:]
+        /// Apple Home lights and plugs also set (not checked one by one).
+        var homeCount = 0
 
         var done: [String] { results.filter { $0.value == .done }.map(\.key) }
         var failed: [String] {
@@ -192,7 +194,7 @@ enum LightControl {
         /// e.g. "Kitchen off." or "Kitchen: 3 of 4 off. Pendant didn't respond."
         func sentence(_ what: String, done verb: String) -> String {
             let total = results.count
-            guard total > 0 else { return "There are no lights in \(what)." }
+            guard total + homeCount > 0 else { return "There are no lights in \(what)." }
             if allDone { return "\(what) \(verb)." }
             let failedNames = failed.compactMap { names[$0] }.sorted()
             let list = failedNames.count <= 2 ? failedNames.joined(separator: " and ") : "\(failedNames.count) lights"
@@ -686,7 +688,8 @@ enum LightControl {
             #if LUMEN_APP
             if let looks = mood.homeLooks { await HomeHub.shared.applyWhenReady(looks) }
             #endif
-            let (updated, report) = await applyReporting(mood.settings.mapValues { LightChange.state($0) }, in: home, showFirst: true)
+            var (updated, report) = await applyReporting(mood.settings.mapValues { LightChange.state($0) }, in: home, showFirst: true)
+            report.homeCount = mood.homeLooks?.count ?? 0
             box.value = report
             return updated
         }

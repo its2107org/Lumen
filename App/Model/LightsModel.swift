@@ -981,8 +981,13 @@ final class LightsModel {
     /// undone for 10 seconds.
     private func offerUndo(_ label: String, for ids: [String], homeLights: [String] = []) {
         let chosen = Set(home.withPartners(ids))
-        undoAllOff = Dictionary(home.bulbs.filter { chosen.contains($0.id) }.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
-        undoHomeLights = homeLights
+        let saved = Dictionary(home.bulbs.filter { chosen.contains($0.id) }.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
+        var looks: [String: HomeLook] = [:]
+        for id in homeLights { looks[id] = HomeHub.shared.look(id) }
+        // Nothing to put back: no Undo.
+        guard !saved.isEmpty || !looks.isEmpty else { undoAllOff = nil; return }
+        undoAllOff = saved
+        undoHomeLooks = looks
         undoLabel = label
         undoTask?.cancel()
         undoTask = Task { [weak self] in
@@ -1009,15 +1014,16 @@ final class LightsModel {
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         // Each light back exactly as it was (on with its look, or off).
         apply(saved.mapValues { LightChange.state($0) })
-        for id in undoHomeLights { HomeHub.shared.setPower(id, on: true) }
-        undoHomeLights = []
+        // Apple Home lights and plugs back exactly as they were too.
+        HomeHub.shared.apply(undoHomeLooks)
+        undoHomeLooks = [:]
     }
 
-    @ObservationIgnored private var undoHomeLights: [String] = []
+    @ObservationIgnored private var undoHomeLooks: [String: HomeLook] = [:]
 
     func applyMood(_ mood: Mood) {
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-        offerUndo(mood.name, for: Array(mood.settings.keys))
+        offerUndo(mood.name, for: Array(mood.settings.keys), homeLights: Array(mood.homeLooks?.keys.map { $0 } ?? []))
         if !mood.settings.isEmpty { apply(mood.settings.mapValues { LightChange.state($0) }) }
         if let looks = mood.homeLooks { HomeHub.shared.apply(looks) }
     }
@@ -1193,7 +1199,8 @@ final class LightsModel {
         var settings: [String: LightState] = [:]
         for bulb in bulbs(lightIDs) { settings[bulb.id] = bulb.state }
         var looks: [String: HomeLook] = [:]
-        for id in homeLightIDs { looks[id] = HomeHub.shared.look(id) }
+        // A light Apple Home hasn't loaded yet keeps the look it had in this mood.
+        for id in homeLightIDs { looks[id] = HomeHub.shared.look(id) ?? existing?.homeLooks?[id] }
         var mood = Mood(id: existing?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines), symbol: symbol, settings: settings)
         mood.homeLooks = looks.isEmpty ? nil : looks
         update { home in

@@ -159,6 +159,7 @@ final class HomeHub: NSObject {
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false })
         // Sent to each whatever it last showed: just after launch Apple Home's remembered state can be stale.
         for light in chosen { setPower(light.id, on: on) }
+        await waitForWrites()
     }
 
     /// How a light or plug looks now, for saving in a mood.
@@ -179,8 +180,17 @@ final class HomeHub: NSObject {
             } else if let mireds = look.mireds {
                 setWarmth(id, kelvin: 1_000_000 / max(1, mireds))
             }
-            if let level = look.brightness { setBrightness(id, level) } else { setPower(id, on: true) }
+            if let level = look.brightness { setBrightness(id, level) }
+            // Always says "on" too: the remembered state can be stale just after launch.
+            setPower(id, on: true)
         }
+    }
+
+    /// Waits (up to 5 seconds) until Apple Home has taken every change sent, so Siri or a widget
+    /// doesn't finish (and get suspended) before the writes go out.
+    func waitForWrites() async {
+        let deadline = Date().addingTimeInterval(5)
+        while !writing.isEmpty && Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     /// For Siri, widgets and Control Centre: connects first if needed.
@@ -188,6 +198,7 @@ final class HomeHub: NSObject {
         if Demo.isDemo || looks.isEmpty { return }
         await ensureReady()
         apply(looks)
+        await waitForWrites()
     }
 
     func setBrightness(_ id: String, _ level: Int) {
