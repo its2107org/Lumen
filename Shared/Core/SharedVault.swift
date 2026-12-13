@@ -61,9 +61,13 @@ enum SharedVault {
             if status == errSecItemNotFound { return .missing }
             if status != errSecMissingEntitlement { return .unavailable }
         }
-        // No keychain at all: fine for unsigned test builds (they use the file copy), but in a signed build
-        // it's a passing fault, never "nothing saved".
+        // No keychain at all: normal in unsigned simulator test builds (they use the file copy); on a real
+        // iPhone or Mac it's a passing fault, never "nothing saved".
+        #if targetEnvironment(simulator)
+        return .missing
+        #else
         return accessGroup == nil ? .missing : .unavailable
+        #endif
     }
 
     /// Stored in iCloud Keychain, so it reaches Lumen on the same person's other devices (the Mac hub and
