@@ -1,0 +1,139 @@
+import AppIntents
+import Foundation
+
+/// Anything a widget can show as a tile: a room (or all lights), one light, an Apple Home light or plug,
+/// or a mood. Ids: "room:<id>", "light:<id>", "home:<id>", "mood:<id>".
+struct WidgetItemEntity: AppEntity, Identifiable {
+    let id: String
+    let name: String
+    let kindLabel: String
+    let symbol: String
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Light, room, plug or mood"
+    static let defaultQuery = WidgetItemQuery()
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(name)", subtitle: "\(kindLabel)", image: .init(systemName: symbol))
+    }
+
+    static func all() -> [WidgetItemEntity] {
+        let home = HomeStore.load()
+        var items: [WidgetItemEntity] = [WidgetItemEntity(id: "room:" + RoomEntity.everywhereID, name: "All lights", kindLabel: "Room", symbol: "house.fill")]
+        for room in home.rooms where home.bulbs.contains(where: { $0.roomID == room.id }) {
+            items.append(WidgetItemEntity(id: "room:" + room.id.uuidString, name: room.name, kindLabel: "Room", symbol: room.symbol))
+        }
+        func roomName(_ bulb: Bulb) -> String { home.room(bulb.roomID)?.name ?? "No room" }
+        for bulb in home.shownBulbs.sorted(by: { (roomName($0), $0.name) < (roomName($1), $1.name) }) {
+            items.append(WidgetItemEntity(id: "light:" + bulb.id, name: bulb.name,
+                                          kindLabel: (bulb.kind == .plug ? "Plug · " : "Light · ") + roomName(bulb), symbol: bulb.symbol))
+        }
+        for tile in HomeTileStore.load() {
+            items.append(WidgetItemEntity(id: "home:" + tile.id, name: tile.name,
+                                          kindLabel: (tile.isPlug ? "Plug · " : "Light · ") + tile.room,
+                                          symbol: tile.isPlug ? "powerplug.fill" : "lightbulb.fill"))
+        }
+        for mood in home.moods {
+            items.append(WidgetItemEntity(id: "mood:" + mood.id.uuidString, name: mood.name, kindLabel: "Mood", symbol: mood.symbol))
+        }
+        return items
+    }
+}
+
+struct WidgetItemQuery: EntityStringQuery {
+    func entities(for identifiers: [String]) async throws -> [WidgetItemEntity] {
+        let all = WidgetItemEntity.all()
+        return identifiers.compactMap { id in all.first { $0.id == id } }
+    }
+
+    func entities(matching string: String) async throws -> [WidgetItemEntity] {
+        let query = string.lowercased()
+        return WidgetItemEntity.all().filter { $0.name.lowercased().contains(query) || $0.kindLabel.lowercased().contains(query) }
+    }
+
+    func suggestedEntities() async throws -> [WidgetItemEntity] { WidgetItemEntity.all() }
+}
+
+/// "Anything" widget: pick any mix, in order.
+struct AnyTilesConfiguration: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Lights, rooms, plugs and moods"
+    static let description = IntentDescription("Pick anything, in the order to show it. Leave empty for your rooms and moods.")
+
+    @Parameter(title: "Show", description: "Rooms, lights, plugs and moods, in order.")
+    var items: [WidgetItemEntity]?
+
+    init() {}
+}
+
+/// A room and its lights, one tile each.
+struct RoomLightsConfiguration: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "A room and its lights"
+    static let description = IntentDescription("The room as one tile, then each of its lights.")
+
+    @Parameter(title: "Room")
+    var room: RoomEntity?
+
+    init() {}
+}
+
+/// Switches an Apple Home light or plug from a widget (the app does it, in the background).
+struct WidgetToggleHomeIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Switch Light or Plug"
+    static let isDiscoverable = false
+
+    @Parameter(title: "ID")
+    var homeID: String
+
+    @Parameter(title: "On")
+    var on: Bool
+
+    init() {}
+    init(homeID: String, on: Bool) {
+        self.homeID = homeID
+        self.on = on
+    }
+
+    func perform() async throws -> some IntentResult {
+        HomeTileStore.setOn(homeID, on)
+        #if LUMEN_APP
+        let hub = await HomeHub.shared
+        await hub.ensureReady()
+        await MainActor.run { HomeHub.shared.setPower(homeID, on: on) }
+        await hub.waitForWrites()
+        #endif
+        return .result()
+    }
+}
+
+/// Control Centre: switches one light, plug or room (a mood is set when switched on).
+struct SetItemPowerIntent: SetValueIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "Switch Light or Plug"
+    static let isDiscoverable = false
+
+    @Parameter(title: "Light, plug or room")
+    var item: WidgetItemEntity?
+
+    @Parameter(title: "On")
+    var value: Bool
+
+    init() {}
+    init(item: WidgetItemEntity?) { self.item = item }
+
+    func perform() async throws -> some IntentResult {
+        guard let item else { return .result() }
+        let parts = item.id.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return .result() }
+        switch parts[0] {
+        case "room":
+            await LightControl.setRoom(parts[1], .power(value))
+        case "light":
+            await LightControl.setRoom(LightControl.lightsPrefix + parts[1], .power(value))
+        case "home":
+            _ = try await WidgetToggleHomeIntent(homeID: parts[1], on: value).perform()
+        case "mood":
+            if value { await LightControl.applyMood(parts[1]) }
+        default:
+            break
+        }
+        return .result()
+    }
+}

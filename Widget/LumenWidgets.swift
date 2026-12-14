@@ -5,12 +5,17 @@ import WidgetKit
 @main
 struct LumenWidgets: WidgetBundle {
     var body: some Widget {
+        AnythingWidget()
         RoomsWidget()
         LightsWidget()
         MoodsWidget()
+        RoomLightsWidget()
+        TileDimmerWidget()
+        PlugsWidget()
         RoomWidget()
         DimmerWidget()
         RoomToggleControl()
+        ItemToggleControl()
         BrighterControl()
         DimmerControl()
         ColourControl()
@@ -78,76 +83,13 @@ private struct EmptyHomeView: View {
     }
 }
 
-// MARK: - Rooms widget
-
-struct RoomsWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "LumenRooms", provider: HomeProvider()) { entry in
-            RoomsWidgetView(home: entry.home)
-                .containerBackground(.fill.tertiary, for: .widget)
-        }
-        .configurationDisplayName("Rooms")
-        .description("Switch rooms on and off with a tap.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
-    }
-}
-
-struct RoomsWidgetView: View {
-    let home: HomeSetup
-    @Environment(\.widgetFamily) private var family
-
-    var body: some View {
-        let rooms = RoomInfo.all(in: home)
-        if home.bulbs.isEmpty {
-            EmptyHomeView()
-        } else {
-            switch family {
-            case .systemSmall:
-                grid(Array(rooms.prefix(4)), columns: 2, bubble: 46, showState: false)
-            case .systemMedium:
-                grid(Array(rooms.prefix(4)), columns: 4, bubble: 54, showState: true)
-            default:
-                VStack(alignment: .leading, spacing: 14) {
-                    grid(Array(rooms.prefix(6)), columns: 3, bubble: 54, showState: true)
-                    if !home.moods.isEmpty {
-                        Divider()
-                        MoodButtons(moods: Array(home.moods.prefix(4)), columns: 2)
-                    }
-                }
-            }
-        }
-    }
-
-    private func grid(_ rooms: [RoomInfo], columns: Int, bubble: CGFloat, showState: Bool) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 12) {
-            ForEach(rooms) { room in
-                Button(intent: WidgetToggleRoomIntent(roomID: room.id)) {
-                    VStack(spacing: 5) {
-                        RoomBubble(room: room, size: bubble)
-                        Text(room.name)
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                        if showState {
-                            Text(room.isOn ? "On" : "Off")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-}
-
 // MARK: - Lights and moods widget
 
 struct LightsEntry: TimelineEntry {
     let date: Date
     let home: HomeSetup
     let picked: [String]
+    var homeTiles: [HomeTile] = []
 }
 
 struct LightsProvider: AppIntentTimelineProvider {
@@ -156,59 +98,16 @@ struct LightsProvider: AppIntentTimelineProvider {
     func snapshot(for configuration: LightsWidgetConfiguration, in context: Context) async -> LightsEntry {
         let home = HomeStore.load()
         return LightsEntry(date: .now, home: home.bulbs.isEmpty && context.isPreview ? WidgetSample.home : home,
-                           picked: configuration.lights?.map(\.id) ?? [])
+                           picked: configuration.lights?.map(\.id) ?? [], homeTiles: home.bulbs.isEmpty && context.isPreview ? [] : HomeTileStore.load())
     }
 
     func timeline(for configuration: LightsWidgetConfiguration, in context: Context) async -> Timeline<LightsEntry> {
-        let entry = LightsEntry(date: .now, home: HomeStore.load(), picked: configuration.lights?.map(\.id) ?? [])
+        let entry = LightsEntry(date: .now, home: HomeStore.load(), picked: configuration.lights?.map(\.id) ?? [], homeTiles: HomeTileStore.load())
         return Timeline(entries: [entry], policy: .after(.now.addingTimeInterval(30 * 60)))
     }
 }
 
-struct LightsWidget: Widget {
-    var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "LumenLights", intent: LightsWidgetConfiguration.self, provider: LightsProvider()) { entry in
-            LightsWidgetEntryView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
-        }
-        .configurationDisplayName("Lights and moods")
-        .description("Each light with an on/off tap, and your moods.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
-    }
-}
-
-struct LightsWidgetEntryView: View {
-    let entry: LightsEntry
-    @Environment(\.widgetFamily) private var family
-
-    var body: some View {
-        LightsWidgetView(home: entry.home, picked: entry.picked,
-                         layout: family == .systemSmall ? .small : family == .systemLarge ? .large : .medium)
-    }
-}
-
 // MARK: - Moods widget
-
-struct MoodsWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "LumenMoods", provider: HomeProvider()) { entry in
-            Group {
-                if entry.home.moods.isEmpty {
-                    VStack(spacing: 6) {
-                        Image(systemName: "sparkles").font(.title2).foregroundStyle(.secondary)
-                        Text("No moods yet").font(.caption).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                    }
-                } else {
-                    MoodButtons(moods: Array(entry.home.moods.prefix(4)), columns: 2)
-                }
-            }
-            .containerBackground(.fill.tertiary, for: .widget)
-        }
-        .configurationDisplayName("Moods")
-        .description("Set a saved mood with a tap.")
-        .supportedFamilies([.systemSmall, .systemMedium])
-    }
-}
 
 struct MoodButtons: View {
     let moods: [Mood]

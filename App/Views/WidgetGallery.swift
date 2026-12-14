@@ -10,7 +10,28 @@ struct WidgetGallery: View {
         let living = rooms.first
         let bedroom = rooms.dropFirst().first ?? living
         ScrollView {
-            if ProcessInfo.processInfo.arguments.contains("-LumenDemoLightsWidget") {
+            if ProcessInfo.processInfo.arguments.contains("-LumenDemoTiles") {
+                let homeTiles = [HomeTile(id: "plug", name: "Floor lamp", room: home.rooms.first?.name ?? "", isPlug: true,
+                                          isOn: true, dimmable: false, brightness: 0, withRoom: true)]
+                VStack(spacing: 18) {
+                    tile(width: 364, height: 170) { TileGrid(tiles: TileInfo.tiles(for: [], home: home, homeTiles: homeTiles), layout: .medium) }
+                    HStack(spacing: 22) {
+                        tile(width: 170, height: 170) { TileGrid(tiles: TileInfo.rooms(home: home, homeTiles: homeTiles), layout: .small) }
+                        tile(width: 170, height: 170) {
+                            if let first = TileInfo.rooms(home: home, homeTiles: homeTiles).first { TileWithDimmer(tile: first, layout: .small) }
+                        }
+                    }
+                    tile(width: 364, height: 170) {
+                        if let first = TileInfo.rooms(home: home, homeTiles: homeTiles).first { TileWithDimmer(tile: first, layout: .medium) }
+                    }
+                    tile(width: 364, height: 382) {
+                        TileGrid(tiles: TileInfo.roomAndLights(home.rooms.first?.id.uuidString, home: home, homeTiles: homeTiles)
+                                 + home.moods.map(TileInfo.mood), layout: .large)
+                    }
+                }
+                .padding(.top, 60)
+                .frame(maxWidth: .infinity)
+            } else if ProcessInfo.processInfo.arguments.contains("-LumenDemoLightsWidget") {
                 VStack(spacing: 18) {
                     tile(width: 364, height: 170) { LightsWidgetView(home: home, layout: .medium) }
                     HStack(spacing: 22) {

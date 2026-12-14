@@ -93,6 +93,7 @@ for mode in light dark; do
   shoot "welcome-$mode" -LumenDemoWelcome
   shoot "widgets-$mode" -LumenDemo -LumenDemoWidgets
   shoot "lightswidget-$mode" -LumenDemo -LumenDemoWidgets -LumenDemoLightsWidget
+  shoot "tiles-$mode" -LumenDemo -LumenDemoWidgets -LumenDemoTiles
   shoot "combine-$mode" -LumenDemo -LumenDemoCombine
 done
 ls -la shots
