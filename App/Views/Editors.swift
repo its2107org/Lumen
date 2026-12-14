@@ -171,6 +171,7 @@ struct MoodEditor: View {
 
     /// Apple Home lights and plugs shown on the home screen.
     private var homeLights: [HomeHub.Light] { hub.homeOnlyLights + hub.plugs }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
@@ -254,6 +255,7 @@ struct MoodEditor: View {
                             model.renameMood(existing, name: name, symbol: symbol)
                             dismiss()
                         }
+                        .disabled(trimmedName.isEmpty)
                         Button("Delete mood", role: .destructive) {
                             model.deleteMood(existing)
                             dismiss()
@@ -271,7 +273,7 @@ struct MoodEditor: View {
                                        homeLightIDs: Array(includedHome), replacing: existing)
                         dismiss()
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (included.isEmpty && includedHome.isEmpty))
+                    .disabled(trimmedName.isEmpty || (included.isEmpty && includedHome.isEmpty))
                 }
             }
             .onAppear {

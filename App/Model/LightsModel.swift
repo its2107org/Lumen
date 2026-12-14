@@ -1461,9 +1461,11 @@ final class LightsModel {
     }
 
     func renameMood(_ mood: Mood, name: String, symbol: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
         update { home in
             if let index = home.moods.firstIndex(where: { $0.id == mood.id }) {
-                home.moods[index].name = name
+                home.moods[index].name = trimmed
                 home.moods[index].symbol = symbol
             }
         }

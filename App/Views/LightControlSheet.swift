@@ -350,12 +350,15 @@ struct BrightnessSlider: View {
                 DragGesture(minimumDistance: 0)
                     .updating($touching) { _, state, _ in state = true }
                     .onChanged { drag in
+                        // Ignore touches before the slider has a real width (avoids dividing by zero).
+                        guard width >= 1, width.isFinite, drag.translation.width.isFinite else { return }
                         // An off light starts from its dimmest, so touching the slider at night never
                         // flashes it on at its old (often full) brightness.
                         let base = dragValue == nil ? (isOn ? Double(value) : Double(lowest)) : startValue
                         if dragValue == nil { startValue = base }
-                        let delta = drag.translation.width / width * Double(100 - lowest)
+                        let delta = drag.translation.width / width * Double(max(0, 100 - lowest))
                         let next = min(100, max(Double(lowest), base + delta))
+                        guard next.isFinite else { return }
                         if Int(next.rounded()) != Int(shown.rounded()) {
                             onChange(Int(next.rounded()))
                         }
@@ -404,8 +407,9 @@ struct KelvinSlider: View {
         VStack(alignment: .leading, spacing: 8) {
             GeometryReader { geo in
                 let width = geo.size.width
+                let track = width - 44
                 let span = Double(range.upperBound - range.lowerBound)
-                let fraction = min(1, max(0, (shown - Double(range.lowerBound)) / span))
+                let fraction = span > 0 ? min(1, max(0, (shown - Double(range.lowerBound)) / span)) : 0
                 let stops = stride(from: range.lowerBound, through: range.upperBound, by: max(100, (range.upperBound - range.lowerBound) / 8)).map { Color.kelvin($0) }
                 ZStack(alignment: .leading) {
                     Capsule().fill(LinearGradient(colors: stops, startPoint: .leading, endPoint: .trailing))
@@ -414,7 +418,7 @@ struct KelvinSlider: View {
                         .overlay(Circle().strokeBorder(.white, lineWidth: 4))
                         .shadow(color: .black.opacity(0.25), radius: 4, y: 1)
                         .frame(width: 44, height: 44)
-                        .offset(x: (width - 44) * fraction)
+                        .offset(x: max(0, track) * fraction)
                         .opacity(isActive || dragValue != nil ? 1 : 0.35)
                 }
                 .contentShape(Rectangle())
@@ -422,9 +426,12 @@ struct KelvinSlider: View {
                     DragGesture(minimumDistance: 0)
                         .updating($touching) { _, state, _ in state = true }
                         .onChanged { drag in
-                            let position = min(1, max(0, (drag.location.x - 22) / (width - 44)))
+                            // Ignore touches when there isn't room for a track beyond the handle.
+                            guard track >= 1, track.isFinite, drag.location.x.isFinite else { return }
+                            let position = min(1, max(0, (drag.location.x - 22) / track))
                             let kelvin = Double(range.lowerBound) + position * span
                             let snapped = (kelvin / 50).rounded() * 50
+                            guard snapped.isFinite else { return }
                             if Int(snapped) != Int(shown) { onChange(Int(snapped)) }
                             dragValue = snapped
                         }

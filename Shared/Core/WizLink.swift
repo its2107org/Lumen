@@ -251,8 +251,14 @@ enum WizLink {
         return digits.count == 12 && digits.allSatisfy(\.isHexDigit)
     }
 
+    private static let reportLock = NSLock()
+    nonisolated(unsafe) private static var storedSearchReport = ""
+
     /// What the last search did, in one line, shown when nothing turns up.
-    nonisolated(unsafe) static var lastSearchReport = ""
+    static var lastSearchReport: String {
+        get { reportLock.lock(); defer { reportLock.unlock() }; return storedSearchReport }
+        set { reportLock.lock(); storedSearchReport = newValue; reportLock.unlock() }
+    }
 
     private static func sweep(_ payload: Data, targets: [String], rounds: Int, minimumDuration: TimeInterval,
                               cancelled: Flag, found report: (Found) -> Void) {

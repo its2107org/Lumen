@@ -322,7 +322,7 @@ struct DimmerWidgetView: View {
     // MARK: Which swatches to show
 
     private func whiteSwatches(for room: RoomInfo, count: Int) -> [Swatch] {
-        guard room.hasWhiteTuning else { return [] }
+        guard room.hasWhiteTuning, count > 0 else { return [] }
         let presets: [WhitePreset] = switch count {
         case ...2: [.warm, .daylight]
         case 3: [.candle, .warm, .daylight]
@@ -333,7 +333,7 @@ struct DimmerWidgetView: View {
     }
 
     private func colourSwatches(for room: RoomInfo, count: Int) -> [Swatch] {
-        guard room.hasColour else { return [] }
+        guard room.hasColour, count > 0 else { return [] }
         var colours = home.favouriteColours.isEmpty ? RGB.defaultFavourites : home.favouriteColours
         // With few slots, spread the picks round the colour wheel.
         if colours.count > count, count <= 3 {

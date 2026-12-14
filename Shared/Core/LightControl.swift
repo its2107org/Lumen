@@ -685,11 +685,29 @@ enum LightControl {
         return "Light \(number)"
     }
 
+    private static var away: Bool {
+        get async {
+            #if LUMEN_APP
+            return await LightsModel.shared.isAway
+            #else
+            return false
+            #endif
+        }
+    }
+
     /// Loads the saved home, changes it, saves it, and lets the open app know. One at a time.
     @discardableResult
-    static func changeStore(waitingForWiFi seconds: Double = 5, _ job: @escaping @Sendable (HomeSetup) async -> (HomeSetup, [String: Int])) async -> HomeSetup {
+    static func changeStore(hasLocalTargets: (HomeSetup) -> Bool,
+                            _ job: @escaping @Sendable (HomeSetup) async -> (HomeSetup, [String: Int])) async -> HomeSetup {
         // Wait for Wi-Fi before queueing, so one wait can't hold up other taps.
-        if !WizLink.offline { await LocalNetwork.waitForWiFi(upTo: seconds) }
+        if !WizLink.offline, LocalNetwork.wifiInterface() == nil,
+           let home = HomeStore.loadChecked(), hasLocalTargets(home) {
+            // Half a second at a time, stopping as soon as Lumen knows it's away (just after launch it may not yet).
+            for _ in 0..<10 {
+                if await away || LocalNetwork.wifiInterface() != nil { break }
+                await LocalNetwork.waitForWiFi(upTo: 0.5)
+            }
+        }
         #if LUMEN_APP
         // Running inside the app: its own latest edits go in first.
         await MainActor.run { LightsModel.shared.saveWaitingNow() }
@@ -759,10 +777,21 @@ enum LightControl {
         init(_ value: Value) { self.value = value }
     }
 
+    // Only the store queue uses these times. After a restart, treat every saved power as old.
+    private static let confirmed = Box<[String: (on: Bool, at: ContinuousClock.Instant)]>([:])
+
+    private static func applyFromWidget(_ changes: [String: LightChange], in home: HomeSetup) async -> (HomeSetup, Report) {
+        let (updated, report) = await routeWidgetChange(changes, in: home)
+        for bulb in updated.bulbs where report.results[bulb.id] == .done {
+            confirmed.value[bulb.id] = (bulb.state.on, .now)
+        }
+        return (updated, report)
+    }
+
     /// For widgets, Control Centre and Siri: sends directly at home; away, through Apple Home (as the app does).
     /// Just after launch, before any light has answered on this Wi-Fi, lights that don't answer directly
     /// are tried through Apple Home too (it may be a Wi-Fi away from home not yet noticed).
-    private static func applyFromWidget(_ changes: [String: LightChange], in home: HomeSetup) async -> (HomeSetup, Report) {
+    private static func routeWidgetChange(_ changes: [String: LightChange], in home: HomeSetup) async -> (HomeSetup, Report) {
         #if LUMEN_APP
         let (away, home_) = await MainActor.run { (LightsModel.shared.isAway, LightsModel.shared.isHome) }
         if away && !changes.isEmpty { return await sendAway(changes, in: home, force: false, tickets: nil) }
@@ -825,7 +854,7 @@ enum LightControl {
     @discardableResult
     static func stepRoom(_ roomID: String, by step: Int) async -> Report {
         let box = Box(Report())
-        await changeStore { home in
+        await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }) { home in
             let ids = ids(forRoom: roomID, in: home)
             let shown = await shownSnapshot(roomID, in: home)
             var changes: [String: LightChange] = [:]
@@ -923,7 +952,10 @@ enum LightControl {
 
     static func setRoom(_ roomID: String, _ change: LightChange) async -> Report {
         let box = Box(Report())
-        await changeStore { home in
+        await changeStore(hasLocalTargets: { home in
+            let changes = Dictionary(ids(forRoom: roomID, in: home).map { ($0, change) }, uniquingKeysWith: { a, _ in a })
+            return !home.playable(home.withPartners(changes)).isEmpty
+        }) { home in
             let ids = ids(forRoom: roomID, in: home)
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
             let power: Bool? = { if case .power(let on) = change { return on } else { return nil } }()
@@ -936,15 +968,68 @@ enum LightControl {
         return box.value
     }
 
-    /// Switches a room on if any of it is off... or off if any is on. Returns which way it went.
+    /// Ask just the lights being switched, together. A missed reply leaves that light as it was.
+    private static func powerForToggle(_ ids: [String], in home: HomeSetup) async -> HomeSetup {
+        guard !ids.isEmpty, !WizLink.offline else { return home }
+        #if LUMEN_APP
+        let remote = await away
+        if remote { await HomeHub.shared.ensureReady() }
+        #endif
+        let wanted = Set(ids)
+        return await withTaskGroup(of: (Int, Bool?).self) { group in
+            for (index, bulb) in home.bulbs.enumerated() where wanted.contains(bulb.id) {
+                // Some lights still report their old power just after accepting a change.
+                if let last = confirmed.value[bulb.id], last.on == bulb.state.on,
+                   last.at.duration(to: .now) < .seconds(2) { continue }
+                group.addTask {
+                    #if LUMEN_APP
+                    if remote {
+                        let hub = await HomeHub.shared
+                        guard let twin = await hub.twin(for: bulb) else { return (index, nil) }
+                        return (index, await hub.powerNow(twin.id))
+                    }
+                    #endif
+                    var pilot: [String: Any]?
+                    if LightLink.isGovee(bulb.id) {
+                        pilot = await GoveeLink.getPilot(bulb.address, schedule: [0.25])
+                    } else {
+                        pilot = await WizLink.request("getPilot", to: bulb.address, schedule: [0.25])?["result"] as? [String: Any]
+                        if let mac = pilot?["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id {
+                            AddressProof.record(bulb.id, at: bulb.address)
+                        } else {
+                            pilot = nil
+                        }
+                    }
+                    if let on = pilot?["state"] as? Bool { return (index, on) }
+                    #if LUMEN_APP
+                    // No answer directly on a Wi-Fi that isn't known to be home (perhaps away, not yet noticed):
+                    // ask Apple Home. At home a light that doesn't answer is just left as Lumen last knew it.
+                    if await !LightsModel.shared.isHome {
+                        let hub = await HomeHub.shared
+                        await hub.ensureReady()
+                        if let twin = await hub.twin(for: bulb) { return (index, await hub.powerNow(twin.id)) }
+                    }
+                    #endif
+                    return (index, nil)
+                }
+            }
+            var current = home
+            for await (index, on) in group {
+                if let on { current.bulbs[index].state.on = on }
+            }
+            return current
+        }
+    }
+
+    /// Switches a room off if any light is on, including those shown from Apple Home.
     @discardableResult
     static func toggleRoom(_ roomID: String) async -> (on: Bool, report: Report) {
         let box = Box((false, Report()))
-        await changeStore { home in
-            // The room counts as on if any of its lights is, Apple Home's included.
-            let homeLit = isOn(roomID: roomID, in: home) ? false : await shownSnapshot(roomID, in: home).contains(where: \.on)
-            let turnOn = !isOn(roomID: roomID, in: home) && !homeLit
-            let ids = ids(forRoom: roomID, in: home)
+        await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }) { saved in
+            let ids = ids(forRoom: roomID, in: saved)
+            let home = await powerForToggle(ids, in: saved)
+            let lit = isOn(roomID: roomID, in: home)
+            let turnOn = lit ? false : await !shownSnapshot(roomID, in: home).contains(where: \.on)
             async let shown: HomeOutcome = switchShownLights(roomID, on: turnOn, in: home)
             var (updated, report) = await applyFromWidget(Dictionary(ids.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }), in: home)
             report.add(await shown)
@@ -957,7 +1042,10 @@ enum LightControl {
     @discardableResult
     static func applyMood(_ moodID: String) async -> Report {
         let box = Box(Report())
-        await changeStore { home in
+        await changeStore(hasLocalTargets: { home in
+            guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return false }
+            return home.bulbs.contains { mood.settings[$0.id] != nil }
+        }) { home in
             guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return (home, [:]) }
             let looks = mood.homeLooks ?? [:]
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).

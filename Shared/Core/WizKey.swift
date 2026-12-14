@@ -20,8 +20,16 @@ enum WizKey {
         if let testKey { return testKey }
         lock.lock(); defer { lock.unlock() }
         if !cached.loaded {
-            let text = SharedVault.read(service: service, account: keyAccount).flatMap { String(data: $0, encoding: .utf8) }
-            cached = (true, text.flatMap(decodeHex))
+            switch SharedVault.readChecked(service: service, account: keyAccount) {
+            case .found(let data):
+                let text = String(data: data, encoding: .utf8)
+                cached = (true, text.flatMap(decodeHex))
+            case .missing:
+                cached = (true, nil)
+            case .unavailable:
+                // Keychain couldn't be read just now (e.g. phone locked): try again next time instead of remembering nil.
+                return nil
+            }
         }
         return cached.key
     }

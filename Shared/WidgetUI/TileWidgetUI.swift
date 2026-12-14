@@ -8,7 +8,7 @@ import SwiftUI
 struct TileInfo: Identifiable {
     enum Action {
         case room(String)
-        case home(String, turnOn: Bool)
+        case home(String)
         case mood(String)
     }
 
@@ -70,7 +70,7 @@ struct TileInfo: Identifiable {
     static func home(_ tile: HomeTile) -> TileInfo {
         TileInfo(id: "home:" + tile.id, name: tile.name, symbol: tile.isPlug ? "powerplug.fill" : "lightbulb.fill", isOn: tile.isOn,
                  status: tile.isOn ? (tile.dimmable ? "\(tile.brightness)%" : "On") : "Off",
-                 colors: tile.isOn ? [Color(red: 1, green: 0.8, blue: 0.35)] : [], action: .home(tile.id, turnOn: !tile.isOn))
+                 colors: tile.isOn ? [Color(red: 1, green: 0.8, blue: 0.35)] : [], action: .home(tile.id))
     }
 
     static func mood(_ mood: Mood) -> TileInfo {
@@ -156,8 +156,8 @@ struct TileButton<Label: View>: View {
         switch tile.action {
         case .room(let roomID):
             Button(intent: WidgetToggleRoomIntent(roomID: roomID)) { label() }.buttonStyle(.plain)
-        case .home(let id, let turnOn):
-            Button(intent: WidgetToggleHomeIntent(homeID: id, on: turnOn)) { label() }.buttonStyle(.plain)
+        case .home(let id):
+            Button(intent: WidgetToggleHomeIntent(homeID: id)) { label() }.buttonStyle(.plain)
         case .mood(let id):
             Button(intent: WidgetMoodIntent(moodID: id)) { label() }.buttonStyle(.plain)
         }

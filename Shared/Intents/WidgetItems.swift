@@ -85,27 +85,43 @@ struct WidgetToggleHomeIntent: LiveActivityIntent {
     @Parameter(title: "ID")
     var homeID: String
 
+    /// No longer used (the direction is decided when tapped); kept so widgets saved by the last version still open.
     @Parameter(title: "On")
-    var on: Bool
+    var on: Bool?
 
     init() {}
-    init(homeID: String, on: Bool) {
-        self.homeID = homeID
-        self.on = on
-    }
+    init(homeID: String) { self.homeID = homeID }
 
     func perform() async throws -> some IntentResult {
-        // Shown straight away (every widget showing it), then put right once Apple Home has answered.
-        HomeTileStore.setOn(homeID, on)
-        HomeStore.refreshSystemSurfaces()
-        #if LUMEN_APP
-        let hub = await HomeHub.shared
-        await hub.ensureReady()
-        await MainActor.run { HomeHub.shared.setPower(homeID, on: on) }
-        await hub.waitForWrites()
-        await hub.flushWidgetCache(force: true)
-        #endif
+        await Self.switchPower(homeID)
         return .result()
+    }
+
+    // Let one tap finish writing before the next one reads the light.
+    private static let queue = SerialRunner()
+
+    static func switchPower(_ id: String, to value: Bool? = nil) async {
+        #if LUMEN_APP
+        await queue.run {
+            let hub = await HomeHub.shared
+            await hub.ensureReady()
+            let on: Bool
+            if let value {
+                on = value
+            } else {
+                // Read now; if Apple Home can't say, go by what Lumen last knew.
+                let read = await hub.powerNow(id)
+                let known = await MainActor.run { hub.light(id)?.isOn }
+                guard let current = read ?? known else { return }
+                on = !current
+            }
+            HomeTileStore.setOn(id, on)
+            HomeStore.refreshSystemSurfaces()
+            await hub.setPower(id, on: on)
+            await hub.waitForWrites()
+            await hub.flushWidgetCache(force: true)
+        }
+        #endif
     }
 }
 
@@ -133,7 +149,7 @@ struct SetItemPowerIntent: SetValueIntent, LiveActivityIntent {
         case "light":
             await LightControl.setRoom(LightControl.lightsPrefix + parts[1], .power(value))
         case "home":
-            _ = try await WidgetToggleHomeIntent(homeID: parts[1], on: value).perform()
+            await WidgetToggleHomeIntent.switchPower(parts[1], to: value)
         case "mood":
             if value { await LightControl.applyMood(parts[1]) }
         default:

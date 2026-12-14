@@ -57,6 +57,8 @@ struct Automation: Codable, Identifiable, Hashable {
     }
 
     var id = UUID()
+    /// Keeps a switch from turning an old copy back on if Apple Home refused to remove it.
+    var installationID: UUID?
     var kind: Kind
     var enabled = true
     /// Apple Home's own ids for the chosen lights.
@@ -75,7 +77,7 @@ struct Automation: Codable, Identifiable, Hashable {
     var onlyAfterDark = true
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, enabled, lightIDs, days, hour, minute, minutes, startBrightness, endBrightness, kelvin, onlyAfterDark
+        case id, installationID, kind, enabled, lightIDs, days, hour, minute, minutes, startBrightness, endBrightness, kelvin, onlyAfterDark
     }
 
     /// Reads saved automations, filling in defaults for anything missing so a future change can't lose them.
@@ -83,6 +85,7 @@ struct Automation: Codable, Identifiable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = try c.decode(Kind.self, forKey: .kind)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        installationID = try c.decodeIfPresent(UUID.self, forKey: .installationID)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         lightIDs = try c.decodeIfPresent([String].self, forKey: .lightIDs) ?? []
         days = try c.decodeIfPresent(Set<Int>.self, forKey: .days) ?? []

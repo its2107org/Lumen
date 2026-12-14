@@ -50,6 +50,8 @@ struct SettingsView: View {
                     }
                 }
 
+                HiddenHomeLightsSection()
+
                 Section("Rooms") {
                     ForEach(model.rooms) { room in
                         Button { editingRoom = room } label: {
@@ -191,6 +193,52 @@ struct BulbDetailView: View {
                 Text("For two bulbs in one lamp: they show as one light and always change together.")
             }
         }
+    }
+}
+
+/// Apple Home lights and plugs hidden from Lumen, with a way to show each one again.
+private struct HiddenHomeLightsSection: View {
+    @State private var hub = HomeHub.shared
+
+    var body: some View {
+        let hidden = hub.hiddenLights
+        if !hidden.isEmpty {
+            Section {
+                ForEach(hidden) { light in
+                    HStack(spacing: 12) {
+                        Image(systemName: light.isPlug ? "powerplug.fill" : "lightbulb.fill")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(light.name)
+                            Text(subtitle(for: light))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        Spacer()
+                        Button("Show") {
+                            withAnimation { hub.setShown(light.id, true) }
+                        }
+                        .buttonStyle(.borderless)
+                        .fixedSize()
+                        .accessibilityLabel("Show \(light.name) in Lumen")
+                    }
+                }
+            } header: {
+                Text("Hidden from Lumen")
+            } footer: {
+                Text("Apple Home lights and plugs you've hidden. Show one to put it back on the home screen.")
+            }
+        }
+    }
+
+    private func subtitle(for light: HomeHub.Light) -> String {
+        if light.isPlug {
+            return light.room.isEmpty ? "Plug" : "\(light.room) · Plug"
+        }
+        return light.room.isEmpty ? "No room" : light.room
     }
 }
 

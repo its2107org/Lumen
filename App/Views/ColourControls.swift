@@ -85,8 +85,9 @@ struct ColourWheel: View {
 
     var body: some View {
         GeometryReader { geo in
-            let size = min(geo.size.width, geo.size.height)
+            let size = max(0, min(geo.size.width, geo.size.height))
             let radius = size / 2
+            let usableRadius = radius - 18
             ZStack {
                 Circle()
                     .fill(AngularGradient(colors: stride(from: 0.0, through: 1.0, by: 1.0 / 12).map { Color(hue: $0, saturation: 1, brightness: 1) },
@@ -98,7 +99,7 @@ struct ColourWheel: View {
                 if let point {
                     let rgb = Color.rgb(hue: point.hue, saturation: point.saturation)
                     let angle = CGFloat(point.hue * 2 * .pi)
-                    let distance = CGFloat(point.saturation) * (radius - 18)
+                    let distance = CGFloat(point.saturation) * max(0, usableRadius)
                     Circle()
                         .fill(rgb.color)
                         .overlay(Circle().strokeBorder(.white, lineWidth: 4))
@@ -114,11 +115,15 @@ struct ColourWheel: View {
                 DragGesture(minimumDistance: 0)
                     .updating($touching) { _, state, _ in state = true }
                     .onChanged { drag in
+                        // Ignore touches when the wheel is too small for the handle to move inside it.
+                        guard usableRadius >= 1, usableRadius.isFinite,
+                              drag.location.x.isFinite, drag.location.y.isFinite else { return }
                         let dx = Double(drag.location.x - radius)
                         let dy = Double(drag.location.y - radius)
                         var hue = atan2(dy, dx) / (2 * .pi)
                         if hue < 0 { hue += 1 }
-                        let saturation = min(1, hypot(dx, dy) / Double(radius - 18))
+                        let saturation = min(1, max(0, hypot(dx, dy) / Double(usableRadius)))
+                        guard hue.isFinite, saturation.isFinite else { return }
                         let previous = dragPoint
                         dragPoint = (hue, saturation)
                         let rgb = Color.rgb(hue: hue, saturation: saturation)
