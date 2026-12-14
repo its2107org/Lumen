@@ -277,7 +277,7 @@ struct TileDimmerProvider: AppIntentTimelineProvider {
     private func entry(_ configuration: RoomWidgetConfiguration, preview: Bool) -> TileDimmerEntry {
         let (home, homeTiles) = TileSource.load(preview: preview)
         let target = WidgetTarget(room: configuration.room, lights: configuration.lights)
-        if home.bulbs.isEmpty { return TileDimmerEntry(date: .now, tile: nil) }
+        if home.bulbs.isEmpty && homeTiles.isEmpty { return TileDimmerEntry(date: .now, tile: nil) }
         if let lights = configuration.lights, lights.count == 1, let bulb = home.bulbs.first(where: { $0.id == lights[0].id }) {
             return TileDimmerEntry(date: .now, tile: TileInfo.light(bulb, home: home))
         }

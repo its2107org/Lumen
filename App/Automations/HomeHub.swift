@@ -152,16 +152,22 @@ final class HomeHub: NSObject {
     }
 
     /// Puts a light in the Apple Home room with this name, making the room if Apple Home doesn't have it.
-    func move(_ id: String, toRoomNamed name: String) {
-        guard let home, let accessory = services[id]?.accessory, !name.isEmpty else { return }
-        guard accessory.room?.name.lowercased() != name.lowercased() else { return }
+    /// `done` says whether it's now in that room (false if Apple Home refused).
+    func move(_ id: String, toRoomNamed name: String, done: (@MainActor (Bool) -> Void)? = nil) {
+        guard let home, let accessory = services[id]?.accessory, !name.isEmpty else { done?(false); return }
+        guard accessory.room?.name.lowercased() != name.lowercased() else { done?(true); return }
         let assign: (HMRoom) -> Void = { room in
-            home.assignAccessory(accessory, to: room) { [weak self] _ in Task { @MainActor in self?.refresh() } }
+            home.assignAccessory(accessory, to: room) { [weak self] error in
+                let moved = error == nil
+                Task { @MainActor in self?.refresh(); done?(moved) }
+            }
         }
         if let room = home.rooms.first(where: { $0.name.lowercased() == name.lowercased() }) {
             assign(room)
         } else {
-            home.addRoom(withName: name) { room, _ in if let room { assign(room) } }
+            home.addRoom(withName: name) { room, _ in
+                if let room { assign(room) } else { Task { @MainActor in done?(false) } }
+            }
         }
     }
 
@@ -176,7 +182,11 @@ final class HomeHub: NSObject {
     }
 
     /// Switches a plug or light on or off through Apple Home. The tile flips at once.
+    /// Looks owed by Apple Home lights that were put back off (see `apply`): sent with the next switch-on.
+    @ObservationIgnored private var lookOnNextOn: [String: HomeLook] = [:]
+
     func setPower(_ id: String, on: Bool) {
+        if on, let look = lookOnNextOn.removeValue(forKey: id) { apply([id: look]); return }
         writesSent += 1
         guard characteristic(id, HMCharacteristicTypePowerState) != nil else { return }
         update(id) { $0.isOn = on }
@@ -256,10 +266,12 @@ final class HomeHub: NSObject {
     }
 
     /// How a light or plug looks now, for saving in a mood.
-    func look(_ id: String) -> HomeLook? {
+    /// `keepingOffLook`: for a light that's off, also how it will look when switched on (for an Undo, so
+    /// a light put back off comes on later as it was, not in the mood's look).
+    func look(_ id: String, keepingOffLook: Bool = false) -> HomeLook? {
         guard let light = light(id) else { return nil }
-        if light.isPlug || !light.isOn { return HomeLook(on: light.isOn) }
-        return HomeLook(on: true, brightness: light.dimmable ? light.brightness : nil,
+        if light.isPlug || (!light.isOn && !keepingOffLook) { return HomeLook(on: light.isOn) }
+        return HomeLook(on: light.isOn, brightness: light.dimmable ? light.brightness : nil,
                         hue: keepsColour(light) ? light.hue : nil, saturation: keepsColour(light) ? light.saturation : nil,
                         mireds: !keepsColour(light) && light.warmth ? light.mireds : nil)
     }
@@ -272,7 +284,17 @@ final class HomeHub: NSObject {
     /// Sets lights and plugs as a mood saved them.
     func apply(_ looks: [String: HomeLook]) {
         for (id, look) in looks where light(id) != nil {
-            guard look.on else { setPower(id, on: false); continue }
+            guard look.on else {
+                setPower(id, on: false)
+                // A look saved with "off" (an Undo): it's what the light should come back on as.
+                if look.brightness != nil || look.hue != nil || look.mireds != nil {
+                    var next = look
+                    next.on = true
+                    lookOnNextOn[id] = next
+                }
+                continue
+            }
+            lookOnNextOn[id] = nil
             if let hue = look.hue, let saturation = look.saturation {
                 setColour(id, hue: hue, saturation: saturation)
             } else if let mireds = look.mireds {
@@ -303,6 +325,7 @@ final class HomeHub: NSObject {
     }
 
     func setBrightness(_ id: String, _ level: Int) {
+        lookOnNextOn[id] = nil
         writesSent += 1
         let level = min(100, max(1, level))
         let wasOff = light(id)?.isOn == false
@@ -312,6 +335,7 @@ final class HomeHub: NSObject {
     }
 
     func setColour(_ id: String, hue: Double, saturation: Double) {
+        lookOnNextOn[id] = nil
         writesSent += 1
         update(id) { $0.hue = hue; $0.saturation = saturation; $0.colourActive = true; $0.isOn = true }
         write(id, HMCharacteristicTypeHue, hue as NSNumber)
@@ -320,6 +344,7 @@ final class HomeHub: NSObject {
     }
 
     func setWarmth(_ id: String, kelvin: Int) {
+        lookOnNextOn[id] = nil
         writesSent += 1
         guard let current = light(id) else { return }
         let mireds = min(current.miredRange.upperBound, max(current.miredRange.lowerBound, 1_000_000 / max(1000, kelvin)))

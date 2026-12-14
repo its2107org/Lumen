@@ -66,13 +66,17 @@ struct LightState: Codable, Hashable {
     /// untouched, so putting a light back (or changing only its brightness) never alters its look.
     /// Brightness is the light's own dimmer setting, the same number the WiZ app and Apple Home show.
     var mix: [Int]? = nil
+    /// Set while the light is off but its saved look isn't the one it has (a look can't be sent to a light
+    /// that's off: put back after a mood or a flash, say). The next switch-on then sends the whole look, not
+    /// just "on", so it comes back as saved and never in the look it had before.
+    var lookPending: Bool? = nil
 
     static let `default` = LightState(on: true, brightness: 100, mode: .white(kelvin: 2700))
 
     // Saved under a new name: older versions saved a rescaled mix (with a matching, lower brightness)
     // that must never be sent back to a light, so it's dropped and the next reading replaces it.
     private enum CodingKeys: String, CodingKey {
-        case on, brightness, mode
+        case on, brightness, mode, lookPending
         case mix = "channels"
     }
 
@@ -168,6 +172,8 @@ struct LightState: Codable, Hashable {
             return nil
         }
         on = (pilot["state"] as? Bool) ?? fallback.on
+        // On, the light itself says how it looks; off, it still owes the saved look.
+        lookPending = on ? nil : fallback.lookPending
         brightness = min(100, max(1, int("dimming") ?? fallback.brightness))
         let sceneID = int("sceneId") ?? 0
         let red = int("r") ?? 0, green = int("g") ?? 0, blue = int("b") ?? 0
@@ -197,6 +203,13 @@ struct LightState: Codable, Hashable {
             mode = .colour(red: red, green: green, blue: blue)
         } else {
             mode = fallback.mode
+        }
+        // Off and owing its saved look: what it reports is the old look it's holding, not the one it'll
+        // come on in, so the saved look stays.
+        if !on && fallback.lookPending == true {
+            brightness = fallback.brightness
+            mode = fallback.mode
+            mix = fallback.mix
         }
     }
 

@@ -536,7 +536,10 @@ struct PlugTile: View {
         .contextMenu {
             Menu {
                 ForEach(model.rooms) { room in
-                    Button { hub.move(plug.id, toRoomNamed: room.name); hub.setInAllOff(plug, true) } label: {
+                    Button {
+                        // Switches with the room only once Apple Home has really put it there.
+                        hub.move(plug.id, toRoomNamed: room.name) { moved in if moved { hub.setInAllOff(plug, true) } }
+                    } label: {
                         if plug.room.lowercased() == room.name.lowercased() { Label(room.name, systemImage: "checkmark") } else { Text(room.name) }
                     }
                 }

@@ -142,6 +142,13 @@ enum LightChange: Hashable {
             if case .scene = next.mode { lowest = max(10, lowest) }
             next.brightness = min(100, max(lowest, next.brightness))
         }
+        if next.on {
+            next.lookPending = nil
+        } else if case .state = self {
+            // Off with a different look from the one the light was left in: it has to be sent at switch-on.
+            let sameLook = next.mode == state.mode && next.mix == state.mix && next.brightness == state.brightness
+            next.lookPending = state.lookPending == true || !sameLook ? true : nil
+        }
         return next
     }
 
@@ -158,13 +165,17 @@ enum LightChange: Hashable {
         return next
     }
 
-    /// The message to send. Switching on only says "on", so each light comes back exactly as it was.
+    /// The message to send. Switching on only says "on", so each light comes back exactly as it was,
+    /// unless it was left owing a look (then the whole look goes with "on").
     func params(for bulb: Bulb, newState: LightState) -> [String: Any] {
+        let owesLook = bulb.state.lookPending == true && !bulb.state.on && bulb.kind != .plug && newState.on
         switch self {
         case .power(let on):
+            if on && owesLook { return newState.pilotParams(for: bulb.kind) }
             return ["state": on]
         case .brightness(let value):
             if bulb.kind == .plug { return ["state": true] }
+            if owesLook { return newState.pilotParams(for: bulb.kind) }
             // Only the dimmer changes: the light keeps its exact colour-and-white mix. The level is the one
             // worked out for this light (it already stops at what the light takes; a scene at 10).
             return ["state": true, "dimming": min(100, max(1, newState.brightness))]

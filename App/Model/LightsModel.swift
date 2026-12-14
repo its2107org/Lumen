@@ -164,15 +164,21 @@ final class LightsModel {
             // A change the twin can't make (brightness on one that only switches, colour on a white one)
             // would just switch it on: left alone.
             guard Self.twin(twin, canTake: change) else { continue }
+            // Switching on a light that owes its look: Apple Home gets the whole look too.
+            let owesLook = bulb.state.lookPending == true && !bulb.state.on
             home.bulbs[index].state = change.applied(to: bulb)
             if case .scene = home.bulbs[index].state.mode { home.bulbs[index].state.mode = bulb.state.mode }
             // Apple Home takes a moment to report it back: keep showing what was asked meanwhile.
             holdLook[bulb.id] = Date().addingTimeInterval(6)
             let state = home.bulbs[index].state
+            let asLook: Bool = switch change {
+            case .mode, .state: true
+            case .power, .brightness: owesLook && state.on
+            }
             switch change {
-            case .power(let on): hub.setPower(twin.id, on: on)
-            case .brightness: hub.setBrightness(twin.id, state.brightness)
-            case .mode, .state:
+            case .power(let on) where !asLook: hub.setPower(twin.id, on: on)
+            case .brightness where !asLook: hub.setBrightness(twin.id, state.brightness)
+            default:
                 guard state.on else { hub.setPower(twin.id, on: false); continue }
                 if twin.dimmable { hub.setBrightness(twin.id, state.brightness) } else { hub.setPower(twin.id, on: true) }
                 switch state.mode {
@@ -1141,7 +1147,7 @@ final class LightsModel {
         let chosen = Set(home.withPartners(ids))
         let saved = Dictionary(home.bulbs.filter { chosen.contains($0.id) }.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
         var looks: [String: HomeLook] = [:]
-        for id in homeLights { looks[id] = HomeHub.shared.look(id) }
+        for id in homeLights { looks[id] = HomeHub.shared.look(id, keepingOffLook: true) }
         // Nothing to put back: no Undo.
         guard !saved.isEmpty || !looks.isEmpty else { undoTask?.cancel(); undoAllOff = nil; return }
         undoAllOff = saved
@@ -1207,8 +1213,19 @@ final class LightsModel {
                 if govee { GoveeLink.fire(["state": false], to: address, key: "flash-" + id) } else { await WizLink.setPilot(["state": false], on: address, key: "flash-" + id) }
                 try? await Task.sleep(for: .milliseconds(govee ? 700 : 350))
             }
-            // Put it back as it was (or as you've set it since).
+            // Put it back as it was (or as you've set it since). A light that was off is shown its own look
+            // first (a look can't be sent to a light that's off), so it never wakes later in the flash's
+            // bright cold white; and its next switch-on sends the whole look too, in case that was missed.
             let restore = self.bulb(id)?.state ?? original
+            if !restore.on && kind != .plug {
+                var look = restore
+                look.on = true
+                _ = await LightLink.setPilot(look.pilotParams(for: kind), id: id, address: address, schedule: WizLink.patientSchedule)
+                if let index = self.home.bulbs.firstIndex(where: { $0.id == id }) {
+                    self.home.bulbs[index].state.lookPending = true
+                    self.scheduleSave()
+                }
+            }
             _ = await LightLink.setPilot(restore.pilotParams(for: kind), id: id, address: address, schedule: WizLink.patientSchedule)
             self.flashing.remove(id)
         }

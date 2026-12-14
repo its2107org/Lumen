@@ -967,6 +967,16 @@ enum RealCheck {
         model.undoLastAllOff()
         await expect("Undo after room off: on again") { all($0, "not on") { $0.on } }
 
+        // A light put back off in a different look (as after a mood's Undo or a flash) must come on later
+        // in that look, not the one it last showed (a light ignores a look sent while it's off).
+        model.commit(.state(LightState(on: false, brightness: 15, mode: .white(kelvin: 2700))), to: ids)
+        await expect("Put back off, owing warm white 15%") { s in
+            all(s, "not off") { !$0.on } ?? (bulbs.allSatisfy { model.bulb($0.id)?.state.lookPending == true } ? nil : "look not kept for switch-on")
+        }
+        model.toggle(ids)
+        await expect("Switched on: comes on in the kept look (warm white 15%)") { all($0, "not the kept look") { s in
+            if s.on, case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 15) <= 1 } else { return false } } }
+
         // As widgets, Control Centre and Siri do it (through the saved home).
         model.saveWaitingNow()
         _ = await LightControl.setRoom(roomID, .brightness(20))
@@ -994,6 +1004,17 @@ enum RealCheck {
         for bulb in bulbs {
             guard let before = originals[bulb.id] else { continue }
             var after = await read(bulb)
+            if before["state"] as? Bool == false {
+                // A light that was off can't be sent its look (it ignores one while off): it must be off, and
+                // owe its own look for when it's next switched on.
+                let off = after?["state"] as? Bool == false
+                let kept = model.bulb(bulb.id)?.state.lookPending == true
+                let sameAnyway = compared.allSatisfy { key in before[key].map { "\($0)" } == after?[key].map { "\($0)" } }
+                let ok = off && (kept || sameAnyway)
+                if !ok { failures += 1 }
+                lines.append(ok ? "     \(bulb.name) put back off, comes on as it was" : "FAIL \(bulb.name) put back: \(off ? "look for switch-on not kept" : "not off")")
+                continue
+            }
             var differs = compared.filter { key in before[key].map { "\($0)" } != after?[key].map { "\($0)" } }
             if !differs.isEmpty {
                 // The exact reading, sent back as it was.
