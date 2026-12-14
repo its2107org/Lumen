@@ -1079,11 +1079,10 @@ final class LightsModel {
                           let index = self.home.bulbs.firstIndex(where: { $0.id == id }) else { return }
                     let now = LightState(pilot: pilot, fallback: self.home.bulbs[index].state)
                     self.home.bulbs[index].state = now
-                    // It answered after all: it's there (the change it missed is shown as not made).
+                    // It answered: it's there, and the screen shows how it really is (the change it missed, or one
+                    // made some other way meanwhile).
                     self.home.bulbs[index].reachable = true
-                    if let intended, LightControl.matches(now, intended, change: .state(intended), kind: bulb.kind) {
-                        self.home.bulbs[index].issue = nil
-                    }
+                    self.home.bulbs[index].issue = nil
                     self.scheduleSave()
                 }
             }

@@ -374,16 +374,37 @@ enum LightControl {
             let deadline = Date().addingTimeInterval(8)
             var lastSent = Date()
             try? await Task.sleep(for: .milliseconds(350))
+            // Read back, light by light: as asked (done); still as before (sent again); changed some other
+            // way meanwhile, at the wall or in Apple Home (left alone: never undone); or a different device at
+            // its address (nothing more is sent there).
+            var resendable: Set<String> = []
+            var gaveUp: Set<String> = []
+            // Seen neither as asked nor as before: once could be mid-fade, so it takes two readings in a row.
+            var elsewhere: Set<String> = []
             while !unsure.isEmpty && Date() < deadline {
                 unsure = unsure.filter { Sequencer.isCurrent(frozenTickets[$0] ?? -1, for: $0) }
                 let checking = home.bulbs.filter { unsure.contains($0.id) }
-                let seen = await looksAsAsked(checking, comparedWith: changes)
-                unsure.subtract(seen)
+                let readings = await readBack(checking, comparedWith: changes, before: before)
+                for (id, reading) in readings {
+                    if reading != .changedElsewhere { elsewhere.remove(id) }
+                    switch reading {
+                    case .asAsked: unsure.remove(id); resendable.remove(id)
+                    case .asBefore: resendable.insert(id)
+                    case .changedElsewhere:
+                        resendable.remove(id)
+                        if elsewhere.contains(id) { unsure.remove(id); gaveUp.insert(id) } else { elsewhere.insert(id) }
+                    case .otherDevice:
+                        AddressProof.forget(id)
+                        if let index = home.bulbs.firstIndex(where: { $0.id == id }) { home.bulbs[index].reachable = false }
+                        unsure.remove(id); gaveUp.insert(id)
+                    case .noReading: resendable.remove(id)
+                    }
+                }
                 if unsure.isEmpty { break }
                 if Date().timeIntervalSince(lastSent) >= 1.2 {
                     lastSent = Date()
-                    let again = home.bulbs.filter { unsure.contains($0.id) && Sequencer.isCurrent(frozenTickets[$0.id] ?? -1, for: $0.id) }
-                    let resent = await send(planned, to: again, home: &home, patient: false, tickets: frozenTickets)
+                    let again = home.bulbs.filter { unsure.contains($0.id) && resendable.contains($0.id) && Sequencer.isCurrent(frozenTickets[$0.id] ?? -1, for: $0.id) }
+                    let resent = again.isEmpty ? [:] : await send(planned, to: again, home: &home, patient: false, tickets: frozenTickets)
                     for bulb in again where Sequencer.isCurrent(frozenTickets[bulb.id] ?? -1, for: bulb.id) {
                         guard let result = resent[bulb.id], case .refused = result else { continue }
                         // It said no: saved as it was before this change, not as asked.
@@ -395,6 +416,7 @@ enum LightControl {
                 }
                 try? await Task.sleep(for: .milliseconds(600))
             }
+            unsure.formUnion(gaveUp)
             for id in unsure where Sequencer.isCurrent(frozenTickets[id] ?? -1, for: id) {
                 if let index = home.bulbs.firstIndex(where: { $0.id == id }), let was = before[id] {
                     home.bulbs[index].state = was
@@ -407,24 +429,30 @@ enum LightControl {
         return (home, report)
     }
 
-    /// The lights that read back looking the way they were just asked to (any setting that was sent).
-    /// A light that doesn't answer, or a different light at its address, isn't counted.
-    private static func looksAsAsked(_ bulbs: [Bulb], comparedWith changes: [String: LightChange]) async -> Set<String> {
-        await withTaskGroup(of: String?.self) { group in
+    enum ReadBack { case asAsked, asBefore, changedElsewhere, otherDevice, noReading }
+
+    /// How each light reads back after saying yes, compared with what was asked and how it was before.
+    private static func readBack(_ bulbs: [Bulb], comparedWith changes: [String: LightChange],
+                                 before: [String: LightState]) async -> [String: ReadBack] {
+        await withTaskGroup(of: (String, ReadBack).self) { group in
             for bulb in bulbs {
                 guard let change = changes[bulb.id] else { continue }
                 // The state was already recorded as the new one when the light said yes.
                 let wanted = bulb.state
+                let was = before[bulb.id]
                 group.addTask {
-                    guard let pilot = await LightLink.getPilot(id: bulb.id, address: bulb.address) else { return nil }
-                    if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id { return nil }
+                    guard let pilot = await LightLink.getPilot(id: bulb.id, address: bulb.address) else { return (bulb.id, .noReading) }
+                    if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id { return (bulb.id, .otherDevice) }
                     let now = LightState(pilot: pilot, fallback: wanted)
-                    return matches(now, wanted, change: change, kind: bulb.kind) ? bulb.id : nil
+                    if matches(now, wanted, change: change, kind: bulb.kind) { return (bulb.id, .asAsked) }
+                    // (Some lights report their old look for a few seconds: that counts as "as before".)
+                    if let was, matches(now, was, change: .state(was), kind: bulb.kind) { return (bulb.id, .asBefore) }
+                    return (bulb.id, .changedElsewhere)
                 }
             }
-            var seen: Set<String> = []
-            for await id in group { if let id { seen.insert(id) } }
-            return seen
+            var all: [String: ReadBack] = [:]
+            for await (id, reading) in group { all[id] = reading }
+            return all
         }
     }
 
@@ -1096,5 +1124,11 @@ enum AddressProof {
         lock.lock(); defer { lock.unlock() }
         sync()
         proven[id] = address
+    }
+
+    /// Another device answered at this light's address: it must prove itself again before anything is sent.
+    static func forget(_ id: String) {
+        lock.lock(); defer { lock.unlock() }
+        proven[id] = nil
     }
 }
