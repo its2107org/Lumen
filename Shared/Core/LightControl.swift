@@ -33,7 +33,7 @@ enum HomeStore {
         }
         guard var home = try? JSONDecoder().decode(HomeSetup.self, from: data) else { return nil }
         // Plugs can't be combined with a lamp any more: one combined before is separated again.
-        let plugs = Set(home.bulbs.filter { $0.kind == .plug }.map(\.id))
+        let plugs = Set(home.bulbs.filter { $0.kind.switchOnly }.map(\.id))
         for index in home.bulbs.indices {
             if let lead = home.bulbs[index].joinedTo, plugs.contains(lead) || plugs.contains(home.bulbs[index].id) {
                 home.bulbs[index].joinedTo = nil
@@ -168,13 +168,13 @@ enum LightChange: Hashable {
     /// The message to send. Switching on only says "on", so each light comes back exactly as it was,
     /// unless it was left owing a look (then the whole look goes with "on").
     func params(for bulb: Bulb, newState: LightState) -> [String: Any] {
-        let owesLook = bulb.state.lookPending == true && !bulb.state.on && bulb.kind != .plug && newState.on
+        let owesLook = bulb.state.lookPending == true && !bulb.state.on && !bulb.kind.switchOnly && newState.on
         switch self {
         case .power(let on):
             if on && owesLook { return newState.pilotParams(for: bulb.kind) }
             return ["state": on]
         case .brightness(let value):
-            if bulb.kind == .plug { return ["state": true] }
+            if bulb.kind.switchOnly { return ["state": true] }
             if owesLook { return newState.pilotParams(for: bulb.kind) }
             // Only the dimmer changes: the light keeps its exact colour-and-white mix. The level is the one
             // worked out for this light (it already stops at what the light takes; a scene at 10).
@@ -455,6 +455,8 @@ enum LightControl {
             let report = report
             Verifying.add([id])
             tasks[id] = Task {
+                // Only while this light is being checked (a fast one isn't held up by a slow one's check).
+                defer { Verifying.remove([id]) }
                 let outcome = await LightControl.check(bulb, change: change, plan: plan, was: was, ticket: ticket, home: snapshot)
                 if Sequencer.isCurrent(ticket, for: id) {
                     switch outcome {
@@ -473,7 +475,6 @@ enum LightControl {
             var all: [String: CheckOutcome] = [:]
             for (id, task) in running {
                 all[id] = await task.value
-                Verifying.remove([id])
             }
             return all
         }
@@ -482,10 +483,14 @@ enum LightControl {
     private static func check(_ bulb: Bulb, change: LightChange, plan: (LightState, [String: Any]), was: LightState?,
                               ticket: Int, home: HomeSetup) async -> CheckOutcome {
         let id = bulb.id
-        let wanted = plan.0
+        var plan = plan
+        var bulb = bulb
+        // It just said yes: it's answering (sent again with the usual quick tries, not the short ones).
+        bulb.reachable = true
         var checked = bulb
-        checked.state = wanted
+        checked.state = plan.0
         var home = home
+        if let index = home.bulbs.firstIndex(where: { $0.id == id }) { home.bulbs[index].reachable = true }
         let started = Date()
         let deadline = started.addingTimeInterval(8)
         var lastSent = started
@@ -494,6 +499,7 @@ enum LightControl {
         try? await Task.sleep(for: .milliseconds(350))
         while Date() < deadline {
             guard Sequencer.isCurrent(ticket, for: id) else { return .asAsked }
+            let wanted = plan.0
             let readings = await readBack([checked], comparedWith: [id: change], before: was.map { [id: $0] } ?? [:])
             guard let value = readings[id] else { return .unsure }
             let (reading, seen) = value
@@ -519,11 +525,22 @@ enum LightControl {
                 elsewhereOnce = true
             case .asBefore, .partWay:
                 // A plug isn't switched again on its own (whatever is plugged in could be switched twice).
-                if bulb.kind != .plug, Date().timeIntervalSince(lastSent) >= 1.2, Date() < deadline,
+                // A resend's own tries take up to 3.5 s, so none starts that close to the end.
+                if !bulb.kind.switchOnly, Date().timeIntervalSince(lastSent) >= 1.2, deadline.timeIntervalSinceNow >= 3.5,
                    Sequencer.isCurrent(ticket, for: id) {
                     lastSent = Date()
                     let resent = await send([id: plan], to: [bulb], home: &home, patient: false, tickets: [id: ticket])
-                    if case .refused(let issue)? = resent[id] { return .refused(issue) }
+                    if case .superseded? = resent[id] { return .asAsked }
+                    if case .refused(let issue)? = resent[id] {
+                        // Below 10% refused (it took 10% the first time): 10% from now on, not a failure.
+                        if let dimming = plan.1["dimming"] as? Int, dimming < 10 {
+                            plan.1["dimming"] = 10
+                            plan.0.brightness = 10
+                            checked.state = plan.0
+                        } else {
+                            return .refused(issue)
+                        }
+                    }
                 }
             case .noReading: break
             }
@@ -600,7 +617,7 @@ enum LightControl {
         // (A light that stops at 10% shows 10 for anything below: that's as asked, as far as it goes.)
         if checkBrightness, kind.hasBrightness, abs(now.brightness - wanted.brightness) > 3,
            !(wanted.brightness < 10 && now.brightness == 10) { return false }
-        guard checkMode, kind != .plug, kind != .dimmable else { return true }
+        guard checkMode, !kind.switchOnly, kind != .dimmable else { return true }
         switch (now.mode, wanted.mode) {
         case (.white(let a), .white(let b)): return !kind.hasWhiteTuning || abs(a - b) <= 150
         case (.colour(let r1, let g1, let b1), .colour(let r2, let g2, let b2)):
@@ -816,7 +833,7 @@ enum LightControl {
                 id: light.mac,
                 name: freshName(in: home),
                 address: light.address,
-                kind: model.isEmpty ? .colour : LightKind(moduleName: model),
+                kind: model.isEmpty ? .unknown : LightKind(moduleName: model),
                 model: model,
                 minKelvin: details?.minKelvin ?? 2200,
                 maxKelvin: details?.maxKelvin ?? 6500,

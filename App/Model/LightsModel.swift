@@ -514,7 +514,7 @@ final class LightsModel {
             if !result.model.isEmpty {
                 home.bulbs[index].model = result.model
                 // What the light can do follows its model (a light first saved without one was taken for colour).
-                if !LightLink.isGovee(result.id) { home.bulbs[index].kind = LightKind(moduleName: result.model) }
+                if !LightLink.isGovee(result.id), !result.model.isEmpty { home.bulbs[index].kind = LightKind(moduleName: result.model) }
             }
             switch verdict {
             case .works, .slow, .worksWithKey:
@@ -642,7 +642,7 @@ final class LightsModel {
             id: light.mac,
             name: LightControl.freshName(in: home),
             address: light.address,
-            kind: model.isEmpty ? .colour : LightKind(moduleName: model),
+            kind: model.isEmpty ? .unknown : LightKind(moduleName: model),
             model: model,
             minKelvin: details?.minKelvin ?? 2200,
             maxKelvin: details?.maxKelvin ?? 6500,
@@ -724,7 +724,7 @@ final class LightsModel {
             HubService.shared.start()
             // Only lights answering at their address right now (each answer is checked against the light's
             // hardware address), so a light whose old address another device has taken is never driven.
-            HubService.shared.update(lights: home.bulbs.filter { $0.kind != .plug && $0.reachable }.map { (id: $0.id, address: $0.address) })
+            HubService.shared.update(lights: home.bulbs.filter { !$0.kind.switchOnly && $0.reachable }.map { (id: $0.id, address: $0.address) })
             if HubLink.key == nil, Date().timeIntervalSince(lastKeyTry) > 60 { lastKeyTry = Date(); HubLink.ensureKey() }
             try? await Task.sleep(for: .seconds(1))
         }
@@ -1421,8 +1421,8 @@ final class LightsModel {
     /// Combines a bulb into another (e.g. two bulbs in one lamp): one tile, one switch, one brightness.
     /// The added bulb takes the other's room and its look straight away.
     func combine(_ bulbID: String, into leadID: String) {
-        guard bulbID != leadID, let lead = bulb(leadID), lead.joinedTo == nil, lead.kind != .plug,
-              let added = bulb(bulbID), added.kind != .plug else { return }
+        guard bulbID != leadID, let lead = bulb(leadID), lead.joinedTo == nil, !lead.kind.switchOnly,
+              let added = bulb(bulbID), !added.kind.switchOnly else { return }
         update { home in
             for other in home.bulbs.indices where home.bulbs[other].id == bulbID || home.bulbs[other].joinedTo == bulbID {
                 // Anything already combined into the added bulb comes along.

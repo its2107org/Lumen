@@ -13,6 +13,9 @@ enum LightKind: String, Codable, Hashable {
     case plug
     /// Colour and white without WiZ's scenes (a Govee light).
     case lamp
+    /// A WiZ device that hasn't said what it is (it could be a plug): switched on and off on its own only,
+    /// left out of rooms and All off, until Lumen learns what it is.
+    case unknown
 
     /// WiZ module names look like `ESP01_SHRGB1C_31`. The middle part says what the light can do.
     init(moduleName: String) {
@@ -24,15 +27,19 @@ enum LightKind: String, Codable, Hashable {
             self = .tunableWhite
         } else if identifier.contains("SOCKET") {
             self = .plug
-        } else {
+        } else if identifier.contains("DW") {
             self = .dimmable
+        } else {
+            self = .unknown
         }
     }
 
     var hasColour: Bool { self == .colour || self == .lamp }
     var hasWhiteTuning: Bool { self == .colour || self == .tunableWhite || self == .lamp }
-    var hasBrightness: Bool { self != .plug }
-    var hasScenes: Bool { self != .plug && self != .lamp }
+    var hasBrightness: Bool { self != .plug && self != .unknown }
+    var hasScenes: Bool { self != .plug && self != .lamp && self != .unknown }
+    /// Switches only (no brightness or look): a plug, or a device not yet known.
+    var switchOnly: Bool { self == .plug || self == .unknown }
     /// The dimmest it can go: 1% for WiZ colour bulbs (as Apple Home sets them; tested on firmware 1.38)
     /// and the Govee lamp; 10% for white-only WiZ bulbs (not tested lower).
     var lowestBrightness: Int { self == .colour || self == .lamp ? 1 : 10 }
@@ -43,6 +50,7 @@ enum LightKind: String, Codable, Hashable {
         case .tunableWhite: "Warm to cool white"
         case .dimmable: "Dimmable white"
         case .plug: "Smart plug"
+        case .unknown: "Not yet known"
         }
     }
 }
@@ -84,7 +92,7 @@ struct LightState: Codable, Hashable {
     func pilotParams(for kind: LightKind) -> [String: Any] {
         guard on else { return ["state": false] }
         var params: [String: Any] = ["state": true]
-        if kind == .plug { return params }
+        if kind.switchOnly { return params }
         // The dimmer alone sets how bright it is, down to the lowest the light takes (scenes stop at 10).
         var lowest = kind.lowestBrightness
         if case .scene = mode { lowest = max(10, lowest) }
@@ -290,7 +298,11 @@ struct Bulb: Codable, Identifiable, Hashable {
     /// For a plug: whether All off (and "all lights" on/off) switches it. Unset = only if it's named like a lamp.
     var inAllOff: Bool? = nil
     /// Every light is in All off; a plug only if chosen (a plug could be running anything).
-    var includedInAllOff: Bool { kind != .plug || (inAllOff ?? AllOff.soundsLikeALight(name)) }
+    /// A device not yet known (it could be a plug) is left out unless chosen.
+    var includedInAllOff: Bool {
+        if kind == .unknown { return inAllOff == true }
+        return kind != .plug || (inAllOff ?? AllOff.soundsLikeALight(name))
+    }
 
     /// Whether it has said what it is (WiZ model name; the Govee lamp is found by its own kind of search).
     var isIdentified: Bool { !model.isEmpty || LightLink.isGovee(id) }
@@ -325,6 +337,7 @@ struct Bulb: Codable, Identifiable, Hashable {
     var symbol: String {
         switch kind {
         case .plug: "powerplug.fill"
+        case .unknown: "questionmark.circle"
         case .dimmable: "lightbulb.led.fill"
         case .lamp: "lamp.table.fill"
         default: "lightbulb.fill"
@@ -404,7 +417,7 @@ struct HomeSetup: Codable, Hashable {
                 }
             case .state(let state):
                 // A plug only switches; a saved look is otherwise sent as is (each light's own look).
-                fitted[id] = kind == .plug ? .power(state.on) : change
+                fitted[id] = kind.switchOnly ? .power(state.on) : change
             }
         }
         return fitted
