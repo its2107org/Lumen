@@ -207,13 +207,15 @@ final class HomeHub: NSObject {
         failedIDs.remove(id)
         apply([id: look])
         let sent = actions[id, default: 0]
+        let heard = outsideReports[id, default: 0]
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
             // Only if nothing else has been done to it since (a later change or switch-off is what counts).
             guard let self, self.actions[id, default: 0] == sent, self.lookOnNextOn[id] == nil else { return }
             if self.light(id)?.isOn == false {
                 self.lookOnNextOn[id] = look
-            } else if self.failedIDs.contains(id), retry {
+            } else if self.failedIDs.contains(id), retry, self.outsideReports[id, default: 0] == heard {
+                // (Not if it was changed some other way meanwhile, in the Home app say: that stands.)
                 // On, but part of the look (its colour, say) didn't go through: sent once more.
                 self.sendOwedLook(id, look, retry: false)
             }
@@ -222,8 +224,11 @@ final class HomeHub: NSObject {
 
     /// Counts every change sent to each Apple Home light, so a timer can tell if anything happened since.
     @ObservationIgnored private var actions: [String: Int] = [:]
+    /// Counts changes reported by Apple Home that Lumen didn't make (the Home app, Siri, the wall).
+    @ObservationIgnored private var outsideReports: [String: Int] = [:]
     /// How many changes Lumen has sent this light (a toggle that read the light checks none came in meanwhile).
     func actionCount(_ id: String) -> Int { actions[id, default: 0] }
+    var allActionCounts: [String: Int] { actions }
 
     func setPower(_ id: String, on: Bool) {
         if on, let look = lookOnNextOn[id] { sendOwedLook(id, look); return }
@@ -261,11 +266,14 @@ final class HomeHub: NSObject {
 
     /// For Siri, widgets and Control Centre: switches the Apple Home lights Lumen shows (those in a room
     /// of this name, or all of them plus the plugs chosen for All off, when nil) on or off.
-    func setShownPower(inRoom room: String?, on: Bool) async -> Outcome {
+    /// `unchangedSince`: Lumen's change counts when the caller looked; a light changed by Lumen since
+    /// (All off from the app, say) is left to that newer change.
+    func setShownPower(inRoom room: String?, on: Bool, unchangedSince: [String: Int]? = nil) async -> Outcome {
         if Demo.isDemo { return Outcome() }
         await ensureReady()
-        let chosen = room.map { switchesWithRoom($0) }
+        var chosen = room.map { switchesWithRoom($0) }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
+        if let since = unchangedSince { chosen = chosen.filter { actions[$0.id, default: 0] == since[$0.id, default: 0] } }
         // Sent to each whatever it last showed: just after launch Apple Home's remembered state can be stale.
         let result = await outcome(for: chosen.map(\.id)) { for light in chosen { setPower(light.id, on: on) } }
         await flushWidgetCache(force: true)
@@ -1201,6 +1209,7 @@ extension HomeHub: HMAccessoryDelegate {
     nonisolated func accessory(_ accessory: HMAccessory, service: HMService, didUpdateValueFor characteristic: HMCharacteristic) {
         Task { @MainActor in
             guard let id = self.serviceID(for: characteristic) else { return }
+            self.outsideReports[id, default: 0] += 1
             self.apply(characteristic, to: id)
         }
     }

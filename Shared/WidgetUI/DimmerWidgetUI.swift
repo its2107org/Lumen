@@ -20,6 +20,8 @@ struct RoomInfo: Identifiable {
     var mode: LightMode?
     var hasColour = true
     var hasWhiteTuning = true
+    /// Whether anything at all is in it (WiZ lights or Apple Home lights and plugs).
+    var hasLights = true
 
     /// `homeTiles`: Apple Home lights and plugs (as the app last saw them); those that switch with this room count too.
     static func make(roomID: String, name: String, symbol: String, home: HomeSetup, homeTiles: [HomeTile] = []) -> RoomInfo {
@@ -44,7 +46,8 @@ struct RoomInfo: Identifiable {
                         summary: lit.first?.state.summary ?? (extraLit.isEmpty ? "Off" : "On"),
                         mode: lit.first?.state.mode,
                         hasColour: inRoom.isEmpty || inRoom.contains { $0.kind.hasColour },
-                        hasWhiteTuning: inRoom.isEmpty || inRoom.contains { $0.kind.hasWhiteTuning })
+                        hasWhiteTuning: inRoom.isEmpty || inRoom.contains { $0.kind.hasWhiteTuning },
+                        hasLights: !home.bulbs.isEmpty || !homeTiles.isEmpty)
     }
 
     static func all(in home: HomeSetup) -> [RoomInfo] {
@@ -110,7 +113,7 @@ struct DimmerWidgetView: View {
     let layout: DimmerLayout
 
     var body: some View {
-        if let room, !home.bulbs.isEmpty || !HomeTileStore.load().isEmpty {
+        if let room, room.hasLights {
             switch layout {
             case .lockScreen: lockScreen(room)
             case .small: small(room)
@@ -210,7 +213,7 @@ struct DimmerWidgetView: View {
                 Image(systemName: room.isOn ? "lightbulb.fill" : "lightbulb")
                 Text(room.name).lineLimit(1)
                 Spacer(minLength: 2)
-                Text(room.isOn ? "\(room.brightness)%" : "Off")
+                Text(!room.isOn ? "Off" : room.brightness == 0 ? room.summary : "\(room.brightness)%")
                     .monospacedDigit()
                     .invalidatableContent()
             }

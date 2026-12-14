@@ -231,6 +231,8 @@ struct LightIssue: Codable, Hashable {
         case refused
         /// It didn't answer at all.
         case noAnswer
+        /// It answered, but isn't showing the change (shown until the next change to it).
+        case didntChange
     }
     var kind: Kind
     var code: Int?
@@ -246,6 +248,7 @@ struct LightIssue: Codable, Hashable {
     }
 
     static let noAnswer = LightIssue(kind: .noAnswer)
+    static let didntChange = LightIssue(kind: .didntChange)
 
     var short: String {
         switch kind {
@@ -253,6 +256,7 @@ struct LightIssue: Codable, Hashable {
         case .keyRejected: "WiZ key not accepted"
         case .refused: "Refused" + (code.map { " (\($0))" } ?? "")
         case .noAnswer: "Didn't respond"
+        case .didntChange: "Didn't change"
         }
     }
 

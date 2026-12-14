@@ -300,12 +300,19 @@ enum LightControl {
         }
         let targets = home.bulbs.filter { changes[$0.id] != nil }
         guard !targets.isEmpty else { return (home, report) }
+        // Each light's place in line, taken before anything is shown, so a newer change always wins.
+        var tickets = tickets
+        for bulb in targets where tickets[bulb.id] == nil { tickets[bulb.id] = Sequencer.next(for: bulb.id) }
+        let frozenTickets = tickets
+        report.tickets = frozenTickets
         if showFirst {
             // Widgets and Control Centre show the change straight away; the final save afterwards
             // puts back any light that didn't do it.
             // Only these lights' looks are written, into the latest saved home (nothing else is touched).
             var looks: [String: LightState] = [:]
-            for bulb in targets { if let change = changes[bulb.id] { looks[bulb.id] = change.applied(to: bulb) } }
+            for bulb in targets where Sequencer.isCurrent(frozenTickets[bulb.id] ?? -1, for: bulb.id) {
+                if let change = changes[bulb.id] { looks[bulb.id] = change.applied(to: bulb) }
+            }
             HomeStore.merge { latest in
                 for index in latest.bulbs.indices { if let look = looks[latest.bulbs[index].id] { latest.bulbs[index].state = look } }
             }
@@ -319,11 +326,6 @@ enum LightControl {
             let newState = change.applied(to: bulb)
             planned[bulb.id] = (newState, change.params(for: bulb, newState: newState))
         }
-        var tickets = tickets
-        for bulb in targets where tickets[bulb.id] == nil { tickets[bulb.id] = Sequencer.next(for: bulb.id) }
-        let frozenTickets = tickets
-        report.tickets = frozenTickets
-
         // Each light is reported the moment it answers, so one silent light can't hold up the rest.
         let first = await send(planned, to: targets, home: &home, patient: patient, tickets: frozenTickets, relay: true, onAnswer: onResult)
         // A light that just fell back to 10% gets 10% in any resend, not the level it refused.
@@ -431,6 +433,13 @@ enum LightControl {
 
     enum ReadBack { case asAsked, asBefore, changedElsewhere, otherDevice, noReading }
 
+    private static func isBrightnessChange(_ change: LightChange) -> Bool {
+        switch change { case .brightness, .state: true; default: false }
+    }
+    private static func isModeChange(_ change: LightChange) -> Bool {
+        switch change { case .mode, .state: true; default: false }
+    }
+
     /// How each light reads back after saying yes, compared with what was asked and how it was before.
     private static func readBack(_ bulbs: [Bulb], comparedWith changes: [String: LightChange],
                                  before: [String: LightState]) async -> [String: ReadBack] {
@@ -445,6 +454,14 @@ enum LightControl {
                     if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id { return (bulb.id, .otherDevice) }
                     let now = LightState(pilot: pilot, fallback: wanted)
                     if matches(now, wanted, change: change, kind: bulb.kind) { return (bulb.id, .asAsked) }
+                    // Part way between the old and the new brightness (mid-fade, or left at a value a slider
+                    // passed through): not changed elsewhere, so the final value is sent again.
+                    if let was, now.on, wanted.on, isBrightnessChange(change), bulb.kind.hasBrightness,
+                       min(was.brightness, wanted.brightness) - 3 <= now.brightness,
+                       now.brightness <= max(was.brightness, wanted.brightness) + 3,
+                       matches(now, wanted, change: .mode(wanted.mode), kind: bulb.kind) || !isModeChange(change) {
+                        return (bulb.id, .asBefore)
+                    }
                     // (Some lights report their old look for a few seconds: that counts as "as before".)
                     if let was, matches(now, was, change: .state(was), kind: bulb.kind) { return (bulb.id, .asBefore) }
                     return (bulb.id, .changedElsewhere)
@@ -949,11 +966,12 @@ enum LightControl {
     }
 
     /// Lights shown from Apple Home (same room name, or all of them for "everywhere") switch with the room.
-    private static func switchShownLights(_ roomID: String, on: Bool?, look: LightChange? = nil, in home: HomeSetup) async -> HomeOutcome {
+    private static func switchShownLights(_ roomID: String, on: Bool?, look: LightChange? = nil, in home: HomeSetup,
+                                          unchangedSince: [String: Int]? = nil) async -> HomeOutcome {
         #if LUMEN_APP
         guard case .some(let roomName) = shownRoom(roomID, in: home) else { return HomeOutcome() }
         if let on {
-            return await HomeHub.shared.setShownPower(inRoom: roomName, on: on)
+            return await HomeHub.shared.setShownPower(inRoom: roomName, on: on, unchangedSince: unchangedSince)
         } else if let look {
             return await HomeHub.shared.setShownLook(inRoom: roomName, look)
         }
@@ -1005,6 +1023,15 @@ enum LightControl {
             return (updated, report.tickets)
         }
         return box.value
+    }
+
+    /// Lumen's count of changes sent to each Apple Home light so far.
+    private static func homeActionCounts() async -> [String: Int] {
+        #if LUMEN_APP
+        return await HomeHub.shared.allActionCounts
+        #else
+        return [:]
+        #endif
     }
 
     /// Ask just the lights being switched, together. A missed reply leaves that light as it was.
@@ -1069,11 +1096,12 @@ enum LightControl {
             // Each light's place in line is taken before asking it, so a newer change made while it's being
             // asked (All off from the app or another widget) wins, and this tap leaves that light alone.
             let reserved = Dictionary(saved.withPartners(ids).map { ($0, Sequencer.next(for: $0)) }, uniquingKeysWith: { a, _ in a })
+            let homeCounts = await homeActionCounts()
             let home = await powerForToggle(ids, in: saved)
             let lit = isOn(roomID: roomID, in: home)
             let turnOn = lit ? false : await !shownSnapshot(roomID, in: home).contains(where: \.on)
             let still = ids.filter { Sequencer.latest(for: $0) == reserved[$0] }
-            async let shown: HomeOutcome = switchShownLights(roomID, on: turnOn, in: home)
+            async let shown: HomeOutcome = switchShownLights(roomID, on: turnOn, in: home, unchangedSince: homeCounts)
             var (updated, report) = await applyFromWidget(Dictionary(still.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }),
                                                           in: home, tickets: reserved.filter { Sequencer.latest(for: $0.key) == $0.value })
             report.add(await shown)

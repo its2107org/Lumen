@@ -643,9 +643,22 @@ final class LightsModel {
         // A plug isn't flashed (that would switch whatever is plugged in): it's asked what it is first.
         guard !Self.looksLikePlug(light) else { return }
         Task {
-            if let details = await WizLink.details(light.address), LightKind(moduleName: details.model) == .plug { return }
+            // Only flashed once it says it's a WiZ light (colour, white or dimmable bulb) from the same
+            // hardware address: no answer, or anything else (a plug, an unknown device), isn't touched.
+            guard let system = await WizLink.request("getSystemConfig", to: light.address)?["result"] as? [String: Any],
+                  let mac = system["mac"] as? String, WizKey.normalisedMac(mac) == light.mac,
+                  let model = system["moduleName"] as? String, Self.isKnownLight(model) else { return }
             self.flashChecked(light)
         }
+    }
+
+    /// A WiZ module name that's positively a light (not a plug or something unknown).
+    static func isKnownLight(_ moduleName: String) -> Bool {
+        let parts = moduleName.uppercased().split(separator: "_")
+        guard parts.count > 1 else { return false }
+        let kind = parts[1]
+        if kind.contains("SOCKET") { return false }
+        return kind.contains("RGB") || kind.contains("TW") || kind.contains("DW")
     }
 
     private func flashChecked(_ light: WizLink.Found) {
@@ -1081,9 +1094,11 @@ final class LightsModel {
                     let now = LightState(pilot: pilot, fallback: self.home.bulbs[index].state)
                     self.home.bulbs[index].state = now
                     // It answered: it's there, and the screen shows how it really is (the change it missed, or one
-                    // made some other way meanwhile).
+                    // made some other way meanwhile). Unless it's showing what was asked, that's said on its tile.
                     self.home.bulbs[index].reachable = true
-                    self.home.bulbs[index].issue = nil
+                    let asAsked = intended.map { LightControl.matches(now, $0, change: .state($0), kind: bulb.kind) } ?? false
+                    self.home.bulbs[index].issue = asAsked ? nil : .didntChange
+                    if !asAsked { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
                     self.scheduleSave()
                 }
             }
@@ -1233,7 +1248,7 @@ final class LightsModel {
         let hub = HomeHub.shared
         // Lights shown from Apple Home go off too (and plugs chosen for All off), and come back with Undo.
         let included = home.bulbs.filter(\.includedInAllOff)
-        let homeIncluded = hub.homeOnlyLights + hub.plugs.filter { hub.inAllOff($0) }
+        let homeIncluded = hub.homeOnlyLights + hub.shownPlugs.filter { hub.inAllOff($0) }
         offerUndo("All off", for: included.filter(\.state.on).map(\.id), homeLights: homeIncluded.filter(\.isOn).map(\.id))
         apply(.power(false), to: included.map(\.id))
         // Sent to each, whatever it last showed: just after launch Apple Home's remembered state can be stale.

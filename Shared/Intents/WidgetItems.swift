@@ -106,21 +106,28 @@ struct WidgetToggleHomeIntent: LiveActivityIntent {
             let hub = await HomeHub.shared
             await hub.ensureReady()
             let on: Bool
+            var sentBefore: Int?
             if let value {
                 on = value
             } else {
                 // Read now; if Apple Home can't say, go by what Lumen last knew.
-                let sentBefore = await hub.actionCount(id)
+                sentBefore = await hub.actionCount(id)
                 let read = await hub.powerNow(id)
                 let known = await MainActor.run { hub.light(id)?.isOn }
                 guard let current = read ?? known else { return }
-                // Lumen changed it while it was being read (All off from the app): that newer change stands.
-                guard await hub.actionCount(id) == sentBefore else { return }
                 on = !current
             }
+            // Checked and sent together: if Lumen changed it while it was being read (All off from the
+            // app), that newer change stands.
+            let looked = sentBefore
+            let sent = await MainActor.run { () -> Bool in
+                if let looked, hub.actionCount(id) != looked { return false }
+                hub.setPower(id, on: on)
+                return true
+            }
+            guard sent else { return }
             HomeTileStore.setOn(id, on)
             HomeStore.refreshSystemSurfaces()
-            await hub.setPower(id, on: on)
             await hub.waitForWrites()
             await hub.flushWidgetCache(force: true)
         }
