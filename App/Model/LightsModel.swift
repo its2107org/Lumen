@@ -637,9 +637,17 @@ final class LightsModel {
 
     /// Flashes a found light (not yet added) so you can tell which it is.
     func flash(_ light: WizLink.Found) {
+        // A plug reports only on/off: it isn't flashed (that would switch whatever is plugged in).
+        guard !Self.looksLikePlug(light) else { return }
         let temp = Bulb(id: light.mac, name: "", address: light.address, kind: .colour, model: "", minKelvin: 2200,
                         maxKelvin: 6500, roomID: nil, state: LightState(pilot: light.pilot.mapValues { $0.base }), reachable: true, signal: nil)
         identify(temp)
+    }
+
+    /// A WiZ device that reports no light settings at all (no dimmer, white, colour or scene): a plug.
+    static func looksLikePlug(_ light: WizLink.Found) -> Bool {
+        if let known = LightsModel.shared.bulb(light.mac) { return known.kind == .plug }
+        return !["dimming", "temp", "r", "g", "b", "c", "w", "sceneId"].contains { light.pilot[$0] != nil }
     }
 
     func appWentToBackground() {
@@ -1426,12 +1434,17 @@ final class LightsModel {
 
     @discardableResult
     func addRoom(name: String, symbol: String) -> Room {
-        let room = Room(id: UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines), symbol: symbol)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let room = Room(id: UUID(), name: trimmed.isEmpty ? "Room" : trimmed, symbol: symbol)
         update { $0.rooms.append(room) }
         return room
     }
 
     func updateRoom(_ room: Room) {
+        var room = room
+        room.name = room.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A blank name keeps the old one.
+        if room.name.isEmpty { room.name = home.room(room.id)?.name ?? "Room" }
         if let old = home.room(room.id), old.name != room.name { HomeHub.shared.renameRoom(from: old.name, to: room.name) }
         update { home in
             if let index = home.rooms.firstIndex(where: { $0.id == room.id }) { home.rooms[index] = room }
@@ -1457,7 +1470,8 @@ final class LightsModel {
         var looks: [String: HomeLook] = [:]
         // A light Apple Home hasn't loaded yet keeps the look it had in this mood.
         for id in homeLightIDs { looks[id] = HomeHub.shared.look(id) ?? existing?.homeLooks?[id] }
-        var mood = Mood(id: existing?.id ?? UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines), symbol: symbol, settings: settings)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var mood = Mood(id: existing?.id ?? UUID(), name: trimmed.isEmpty ? (existing?.name ?? "Mood") : trimmed, symbol: symbol, settings: settings)
         mood.homeLooks = looks.isEmpty ? nil : looks
         update { home in
             if let index = home.moods.firstIndex(where: { $0.id == mood.id }) {

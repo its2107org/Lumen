@@ -125,10 +125,12 @@ struct FindLightsView: View {
                 Text(light.address).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Flash") { model.flash(light) }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
+            if !LightsModel.looksLikePlug(light) {
+                Button("Flash") { model.flash(light) }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+            }
             if added {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.title2)
