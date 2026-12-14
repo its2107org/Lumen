@@ -817,8 +817,9 @@ enum LightControl {
     // Only the store queue uses these times. After a restart, treat every saved power as old.
     private static let confirmed = Box<[String: (on: Bool, at: ContinuousClock.Instant)]>([:])
 
-    private static func applyFromWidget(_ changes: [String: LightChange], in home: HomeSetup) async -> (HomeSetup, Report) {
-        let (updated, report) = await routeWidgetChange(changes, in: home)
+    private static func applyFromWidget(_ changes: [String: LightChange], in home: HomeSetup,
+                                        tickets: [String: Int] = [:]) async -> (HomeSetup, Report) {
+        let (updated, report) = await routeWidgetChange(changes, in: home, tickets: tickets)
         for bulb in updated.bulbs where report.results[bulb.id] == .done {
             confirmed.value[bulb.id] = (bulb.state.on, .now)
         }
@@ -828,11 +829,12 @@ enum LightControl {
     /// For widgets, Control Centre and Siri: sends directly at home; away, through Apple Home (as the app does).
     /// Just after launch, before any light has answered on this Wi-Fi, lights that don't answer directly
     /// are tried through Apple Home too (it may be a Wi-Fi away from home not yet noticed).
-    private static func routeWidgetChange(_ changes: [String: LightChange], in home: HomeSetup) async -> (HomeSetup, Report) {
+    private static func routeWidgetChange(_ changes: [String: LightChange], in home: HomeSetup,
+                                          tickets: [String: Int] = [:]) async -> (HomeSetup, Report) {
         #if LUMEN_APP
         let (away, home_) = await MainActor.run { (LightsModel.shared.isAway, LightsModel.shared.isHome) }
-        if away && !changes.isEmpty { return await sendAway(changes, in: home, force: false, tickets: nil) }
-        var (updated, report) = await applyReporting(changes, in: home, showFirst: true)
+        if away && !changes.isEmpty { return await sendAway(changes, in: home, force: false, tickets: tickets.isEmpty ? nil : tickets) }
+        var (updated, report) = await applyReporting(changes, in: home, tickets: tickets, showFirst: true)
         let missed = report.results.filter { $0.value == .noAnswer }.map(\.key)
         if !home_ && !missed.isEmpty && missed.count == report.results.count {
             // Under the same tickets: a light changed again since (a newer tap) is left to that change.
@@ -842,7 +844,7 @@ enum LightControl {
         }
         return (updated, report)
         #else
-        return await applyReporting(changes, in: home, showFirst: true)
+        return await applyReporting(changes, in: home, tickets: tickets, showFirst: true)
         #endif
     }
 
@@ -1064,11 +1066,16 @@ enum LightControl {
         let box = Box((false, Report()))
         await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }) { saved in
             let ids = ids(forRoom: roomID, in: saved)
+            // Each light's place in line is taken before asking it, so a newer change made while it's being
+            // asked (All off from the app or another widget) wins, and this tap leaves that light alone.
+            let reserved = Dictionary(saved.withPartners(ids).map { ($0, Sequencer.next(for: $0)) }, uniquingKeysWith: { a, _ in a })
             let home = await powerForToggle(ids, in: saved)
             let lit = isOn(roomID: roomID, in: home)
             let turnOn = lit ? false : await !shownSnapshot(roomID, in: home).contains(where: \.on)
+            let still = ids.filter { Sequencer.latest(for: $0) == reserved[$0] }
             async let shown: HomeOutcome = switchShownLights(roomID, on: turnOn, in: home)
-            var (updated, report) = await applyFromWidget(Dictionary(ids.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }), in: home)
+            var (updated, report) = await applyFromWidget(Dictionary(still.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }),
+                                                          in: home, tickets: reserved.filter { Sequencer.latest(for: $0.key) == $0.value })
             report.add(await shown)
             box.value = (turnOn, report)
             return (updated, report.tickets)

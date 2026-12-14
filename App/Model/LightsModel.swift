@@ -149,7 +149,8 @@ final class LightsModel {
     }
 
     /// Sends changes through Apple Home and returns the ones it couldn't take.
-    private func sendThroughHome(_ changes: [String: LightChange], showOnly: Bool = false) -> [String: LightChange] {
+    /// `takeTicket`: false when the caller (widgets, Siri away) already took this change's ticket.
+    private func sendThroughHome(_ changes: [String: LightChange], showOnly: Bool = false, takeTicket: Bool = true) -> [String: LightChange] {
         guard isAway || forceHome || !goveeViaHome.isEmpty, !Demo.isDemo else { return changes }
         var rest = changes
         let hub = HomeHub.shared
@@ -165,7 +166,7 @@ final class LightsModel {
             // would just switch it on: left alone.
             guard Self.twin(twin, canTake: change) else { continue }
             // Going through Apple Home: any direct resend of an older change to this light stops.
-            _ = Sequencer.next(for: bulb.id)
+            if takeTicket { _ = Sequencer.next(for: bulb.id) }
             // Switching on a light that owes its look: Apple Home gets the whole look too.
             let owesLook = bulb.state.lookPending == true && !bulb.state.on
             home.bulbs[index].state = change.applied(to: bulb)
@@ -206,7 +207,7 @@ final class LightsModel {
         // Only these lights' earlier Apple Home failures are forgotten (others may be being tracked).
         HomeHub.shared.clearFailures(expanded.keys.compactMap { id in bulb(id).flatMap { twin($0) }?.id })
         if force { forceHome = true }
-        let rest = sendThroughHome(expanded)
+        let rest = sendThroughHome(expanded, takeTicket: false)
         forceHome = false
         var states: [String: LightState] = [:]
         var twins: [String: String] = [:]

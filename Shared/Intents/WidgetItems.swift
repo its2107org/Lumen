@@ -110,9 +110,12 @@ struct WidgetToggleHomeIntent: LiveActivityIntent {
                 on = value
             } else {
                 // Read now; if Apple Home can't say, go by what Lumen last knew.
+                let sentBefore = await hub.actionCount(id)
                 let read = await hub.powerNow(id)
                 let known = await MainActor.run { hub.light(id)?.isOn }
                 guard let current = read ?? known else { return }
+                // Lumen changed it while it was being read (All off from the app): that newer change stands.
+                guard await hub.actionCount(id) == sentBefore else { return }
                 on = !current
             }
             HomeTileStore.setOn(id, on)

@@ -202,21 +202,28 @@ final class HomeHub: NSObject {
 
     /// Sends a light the look it's owed, at this switch-on; owed again if it's still off a few seconds later
     /// (the switch-on didn't go through).
-    private func sendOwedLook(_ id: String, _ look: HomeLook) {
+    private func sendOwedLook(_ id: String, _ look: HomeLook, retry: Bool = true) {
         lookOnNextOn[id] = nil
+        failedIDs.remove(id)
         apply([id: look])
         let sent = actions[id, default: 0]
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
             // Only if nothing else has been done to it since (a later change or switch-off is what counts).
-            guard let self, self.actions[id, default: 0] == sent, self.light(id)?.isOn == false,
-                  self.lookOnNextOn[id] == nil else { return }
-            self.lookOnNextOn[id] = look
+            guard let self, self.actions[id, default: 0] == sent, self.lookOnNextOn[id] == nil else { return }
+            if self.light(id)?.isOn == false {
+                self.lookOnNextOn[id] = look
+            } else if self.failedIDs.contains(id), retry {
+                // On, but part of the look (its colour, say) didn't go through: sent once more.
+                self.sendOwedLook(id, look, retry: false)
+            }
         }
     }
 
     /// Counts every change sent to each Apple Home light, so a timer can tell if anything happened since.
     @ObservationIgnored private var actions: [String: Int] = [:]
+    /// How many changes Lumen has sent this light (a toggle that read the light checks none came in meanwhile).
+    func actionCount(_ id: String) -> Int { actions[id, default: 0] }
 
     func setPower(_ id: String, on: Bool) {
         if on, let look = lookOnNextOn[id] { sendOwedLook(id, look); return }
@@ -305,6 +312,8 @@ final class HomeHub: NSObject {
     func look(_ id: String, keepingOffLook: Bool = false) -> HomeLook? {
         guard let light = light(id) else { return nil }
         if light.isPlug || (!light.isOn && !keepingOffLook) { return HomeLook(on: light.isOn) }
+        // Off and owed a look (put back off by an earlier Undo or a bench run): that's how it comes back on.
+        if !light.isOn, keepingOffLook, var owed = lookOnNextOn[light.id] { owed.on = false; return owed }
         return HomeLook(on: light.isOn, brightness: light.dimmable ? light.brightness : nil,
                         hue: keepsColour(light) ? light.hue : nil, saturation: keepsColour(light) ? light.saturation : nil,
                         mireds: !keepsColour(light) && light.warmth ? light.mireds : nil)
