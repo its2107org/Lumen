@@ -93,12 +93,15 @@ struct WidgetToggleHomeIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
+        // Shown straight away (every widget showing it), then put right once Apple Home has answered.
         HomeTileStore.setOn(homeID, on)
+        HomeStore.refreshSystemSurfaces()
         #if LUMEN_APP
         let hub = await HomeHub.shared
         await hub.ensureReady()
         await MainActor.run { HomeHub.shared.setPower(homeID, on: on) }
         await hub.waitForWrites()
+        await hub.flushWidgetCache(force: true)
         #endif
         return .result()
     }

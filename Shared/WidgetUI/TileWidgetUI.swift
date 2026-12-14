@@ -31,7 +31,10 @@ struct TileInfo: Identifiable {
         let ids = Set(LightControl.ids(forRoom: roomID, in: home))
         let bulbs = home.bulbs.filter { ids.contains($0.id) && $0.joinedTo == nil }
         // Apple Home lights and plugs shown in this room count too (as in the app).
-        let extra = roomID == RoomEntity.everywhereID || roomID.hasPrefix(LightControl.lightsPrefix) ? [] : homeTiles.filter { $0.withRoom && $0.room.lowercased() == name.lowercased() }
+        // Apple Home lights and plugs that switch with it count too (for All lights: every one that All off reaches).
+        let extra: [HomeTile] = roomID.hasPrefix(LightControl.lightsPrefix) ? []
+            : roomID == RoomEntity.everywhereID ? homeTiles.filter(\.withRoom)
+            : homeTiles.filter { $0.withRoom && $0.room.lowercased() == name.lowercased() }
         let onCount = bulbs.filter(\.state.on).count + extra.filter(\.isOn).count
         let total = bulbs.count + extra.count
         let status: String
@@ -40,7 +43,9 @@ struct TileInfo: Identifiable {
         } else if total > 1 && onCount < total {
             status = "\(onCount) of \(total) on"
         } else {
-            status = info.brightness > 0 ? "On · \(info.brightness)%" : "On"
+            // A percentage only where something lit dims (not a plug on its own).
+            let dims = bulbs.contains { $0.state.on && $0.kind.hasBrightness } || extra.contains { $0.isOn && $0.dimmable }
+            status = dims && info.brightness > 0 ? "On · \(info.brightness)%" : "On"
         }
         return TileInfo(id: "room:" + roomID, name: name, symbol: symbol, isOn: onCount > 0, status: status,
                         colors: info.colors, action: .room(roomID), roomID: roomID, brightness: info.brightness)
@@ -51,7 +56,7 @@ struct TileInfo: Identifiable {
         let on = bulb.state.on && bulb.reachable
         let status: String
         if !bulb.reachable {
-            status = "Not responding"
+            status = "No reply"
         } else if !bulb.state.on {
             status = "Off"
         } else {
@@ -118,6 +123,10 @@ struct TileInfo: Identifiable {
 
     /// A room as one tile, then each of its lights and plugs.
     static func roomAndLights(_ roomID: String?, home: HomeSetup, homeTiles: [HomeTile]) -> [TileInfo] {
+        if roomID == RoomEntity.everywhereID {
+            return [room(RoomEntity.everywhereID, name: "All lights", symbol: "house.fill", home: home, homeTiles: homeTiles)]
+                + lights(home: home, picked: [], homeTiles: homeTiles)
+        }
         guard let roomID, let room = home.rooms.first(where: { $0.id.uuidString == roomID }) ?? home.rooms.first else {
             return rooms(home: home, homeTiles: homeTiles)
         }
@@ -170,10 +179,19 @@ struct TileView: View {
             Circle().fill(iconFill)
             Image(systemName: tile.symbol)
                 .font(.system(size: wide ? 15 : 17, weight: .semibold))
-                .foregroundStyle(lit || tile.isMood ? Color.white : Color.secondary)
-                .shadow(color: .black.opacity(lit || tile.isMood ? 0.25 : 0), radius: 1)
+                .foregroundStyle(glyph)
+                .shadow(color: .black.opacity(glyph == .white ? 0.25 : 0), radius: 1)
         }
         .frame(width: wide ? 34 : 38, height: wide ? 34 : 38)
+    }
+
+    /// White on strong colours, dark on pale ones (cool white, pastels), grey when off.
+    private var glyph: Color {
+        guard lit || tile.isMood else { return .secondary }
+        let fills = tile.colors.isEmpty ? [Color(red: 1, green: 0.78, blue: 0.3)] : tile.colors
+        let resolved = fills.map { $0.resolve(in: EnvironmentValues()) }
+        let light = resolved.map { 0.299 * Double($0.red) + 0.587 * Double($0.green) + 0.114 * Double($0.blue) }.reduce(0, +) / Double(resolved.count)
+        return light > 0.82 ? Color.black.opacity(0.7) : .white
     }
 
     private var iconFill: AnyShapeStyle {
@@ -195,6 +213,7 @@ struct TileView: View {
                 .minimumScaleFactor(0.7)
             Text(tile.status)
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .minimumScaleFactor(0.75)
                 .foregroundStyle(lit ? Color.black.opacity(0.55) : Color.secondary)
                 .lineLimit(1)
         }

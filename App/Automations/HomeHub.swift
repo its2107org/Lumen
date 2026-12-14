@@ -129,6 +129,7 @@ final class HomeHub: NSObject {
     func link(_ bulbID: String, to homeID: String?) {
         links[bulbID] = homeID
         UserDefaults.standard.set(links, forKey: "lumen.homeLinks")
+        cacheForWidgets()
     }
 
     // MARK: Keeping Apple Home in step with Lumen
@@ -215,7 +216,9 @@ final class HomeHub: NSObject {
         let chosen = room.map { switchesWithRoom($0) }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
         // Sent to each whatever it last showed: just after launch Apple Home's remembered state can be stale.
-        return await outcome(for: chosen.map(\.id)) { for light in chosen { setPower(light.id, on: on) } }
+        let result = await outcome(for: chosen.map(\.id)) { for light in chosen { setPower(light.id, on: on) } }
+        await flushWidgetCache(force: true)
+        return result
     }
 
     /// For Siri, widgets and Control Centre: a room's brightness, white or colour reaches the Apple Home
@@ -243,9 +246,11 @@ final class HomeHub: NSObject {
     func sendShown(_ changes: [String: LightChange]) async -> Outcome {
         if Demo.isDemo || changes.isEmpty { return Outcome() }
         await ensureReady()
-        return await outcomeCounting(for: Array(changes.keys)) { () -> [String]? in
+        let result = await outcomeCounting(for: Array(changes.keys)) { () -> [String]? in
             changes.flatMap { id, change in LightsModel.shared.applyToHomeLights(change, ids: [id]) }
         }
+        await flushWidgetCache(force: true)
+        return result
     }
 
     /// How a light or plug looks now, for saving in a mood.
@@ -453,17 +458,28 @@ final class HomeHub: NSObject {
         cacheTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard let self, !Task.isCancelled else { return }
-            let tiles = (self.homeOnlyLights + self.shownPlugs).map {
-                HomeTile(id: $0.id, name: $0.name, room: $0.room, isPlug: $0.isPlug, isOn: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness,
-                         withRoom: !$0.isPlug || self.inAllOff($0))
-            }
-            guard tiles != self.cached else { return }
-            self.cached = tiles
-            await Task.detached(priority: .utility) {
-                HomeTileStore.save(tiles)
-                HomeStore.refreshSystemSurfaces()
-            }.value
+            await self.flushWidgetCache()
         }
+    }
+
+    private var widgetTiles: [HomeTile] {
+        (homeOnlyLights + shownPlugs).map {
+            HomeTile(id: $0.id, name: $0.name, room: $0.room, isPlug: $0.isPlug, isOn: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness,
+                     withRoom: !$0.isPlug || inAllOff($0))
+        }
+    }
+
+    /// Writes what widgets show of Apple Home now (force: even if Lumen thinks it's unchanged, as after a
+    /// widget's own guess was written) and redraws them. Called once a widget's or Siri's change has settled.
+    func flushWidgetCache(force: Bool = false) async {
+        if Demo.isDemo || pretending { return }
+        let tiles = widgetTiles
+        guard force || tiles != cached else { return }
+        cached = tiles
+        await Task.detached(priority: .utility) {
+            HomeTileStore.save(tiles)
+            HomeStore.refreshSystemSurfaces()
+        }.value
     }
     private(set) var hasHub = true
     private(set) var automations: [Automation] = AutomationStore.load()

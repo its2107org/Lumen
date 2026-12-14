@@ -21,9 +21,13 @@ extension TileLayout {
 
 /// What the widgets read: the saved home (or the sample one in the widget gallery) and Apple Home's lights and plugs.
 enum TileSource {
+    /// For the widget gallery's previews.
+    static let samplePlugs = [HomeTile(id: "sample-plug", name: "Floor lamp", room: "Living room", isPlug: true, isOn: true,
+                                       dimmable: false, brightness: 0, withRoom: true)]
+
     static func load(preview: Bool) -> (HomeSetup, [HomeTile]) {
         let home = HomeStore.load()
-        if home.bulbs.isEmpty && preview { return (WidgetSample.home, []) }
+        if home.bulbs.isEmpty && preview { return (WidgetSample.home, samplePlugs) }
         return (home, HomeTileStore.load())
     }
 
@@ -33,7 +37,7 @@ enum TileSource {
 struct FixedTilesProvider: TimelineProvider {
     let make: (HomeSetup, [HomeTile]) -> [TileInfo]
 
-    func placeholder(in context: Context) -> TilesEntry { TilesEntry(date: .now, tiles: make(WidgetSample.home, [])) }
+    func placeholder(in context: Context) -> TilesEntry { TilesEntry(date: .now, tiles: make(WidgetSample.home, TileSource.samplePlugs)) }
 
     func getSnapshot(in context: Context, completion: @escaping (TilesEntry) -> Void) {
         let (home, tiles) = TileSource.load(preview: context.isPreview)
@@ -74,8 +78,9 @@ struct AccessoryTileView: View {
                 TileButton(tile: tile) {
                     ZStack {
                         AccessoryWidgetBackground()
-                        Image(systemName: tile.isMood ? tile.symbol : (tile.isOn ? "lightbulb.fill" : "lightbulb"))
+                        Image(systemName: tile.symbol)
                             .font(.title2.weight(.semibold))
+                            .opacity(tile.isOn || tile.isMood ? 1 : 0.5)
                     }
                 }
                 .accessibilityLabel("\(tile.name), \(tile.status)")
@@ -85,8 +90,8 @@ struct AccessoryTileView: View {
                         Image(systemName: tile.symbol).font(.title3.weight(.semibold))
                         VStack(alignment: .leading, spacing: 0) {
                             Text(tile.name).font(.headline).lineLimit(1)
-                            Text(tile.isMood ? "Tap to set" : tile.status + (tile.isOn ? " · tap for off" : " · tap for on"))
-                                .font(.caption).lineLimit(1)
+                            Text(tile.isMood ? "Mood" : tile.status)
+                                .font(.caption).lineLimit(1).minimumScaleFactor(0.75)
                         }
                         Spacer(minLength: 0)
                     }
@@ -218,7 +223,8 @@ struct LightsWidgetEntryView: View {
 
 struct RoomLightsProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> TilesEntry {
-        TilesEntry(date: .now, tiles: TileInfo.roomAndLights(nil, home: WidgetSample.home, homeTiles: []))
+        TilesEntry(date: .now, tiles: TileInfo.roomAndLights(WidgetSample.home.rooms.first?.id.uuidString, home: WidgetSample.home,
+                                                             homeTiles: TileSource.samplePlugs))
     }
 
     func snapshot(for configuration: RoomLightsConfiguration, in context: Context) async -> TilesEntry {
@@ -231,6 +237,7 @@ struct RoomLightsProvider: AppIntentTimelineProvider {
 
     private func entry(_ configuration: RoomLightsConfiguration, preview: Bool) -> TilesEntry {
         let (home, homeTiles) = TileSource.load(preview: preview)
+        // No room picked yet: the first room (All lights shows every light).
         let roomID = configuration.room?.id ?? home.rooms.first?.id.uuidString
         return TilesEntry(date: .now, tiles: TileInfo.roomAndLights(roomID, home: home, homeTiles: homeTiles))
     }
@@ -271,6 +278,9 @@ struct TileDimmerProvider: AppIntentTimelineProvider {
         let (home, homeTiles) = TileSource.load(preview: preview)
         let target = WidgetTarget(room: configuration.room, lights: configuration.lights)
         if home.bulbs.isEmpty { return TileDimmerEntry(date: .now, tile: nil) }
+        if let lights = configuration.lights, lights.count == 1, let bulb = home.bulbs.first(where: { $0.id == lights[0].id }) {
+            return TileDimmerEntry(date: .now, tile: TileInfo.light(bulb, home: home))
+        }
         return TileDimmerEntry(date: .now, tile: TileInfo.room(target.id, name: target.name, symbol: target.symbol, home: home, homeTiles: homeTiles))
     }
 }

@@ -25,7 +25,9 @@ struct LumenApp: App {
             case .active:
                 LightsModel.shared.appBecameActive()
                 HomeHub.shared.refreshIfStarted()
-            case .background: LightsModel.shared.appWentToBackground()
+            case .background:
+                LightsModel.shared.appWentToBackground()
+                Task { await HomeHub.shared.flushWidgetCache() }
             default: break
             }
         }

@@ -344,7 +344,9 @@ struct RoomControlProvider: AppIntentControlValueProvider {
         let home = HomeStore.load()
         // Apple Home lights and plugs that switch with the room count too (a plug-only room, say).
         let name = home.rooms.first { $0.id.uuidString == room.id }?.name.lowercased()
-        let homeLit = name.map { name in HomeTileStore.load().contains { $0.withRoom && $0.isOn && $0.room.lowercased() == name } } ?? false
+        let tiles = HomeTileStore.load().filter { $0.withRoom && $0.isOn }
+        let homeLit = room.id == RoomEntity.everywhereID ? !tiles.isEmpty
+            : name.map { name in tiles.contains { $0.room.lowercased() == name } } ?? false
         return RoomControlValue(isOn: LightControl.isOn(roomID: room.id, in: home) || homeLit, room: room)
     }
 }
