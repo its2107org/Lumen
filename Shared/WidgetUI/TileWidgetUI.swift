@@ -192,7 +192,7 @@ struct TileView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(lit ? Color.black : Color.primary)
                 .lineLimit(wide ? 1 : 2)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.7)
             Text(tile.status)
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(lit ? Color.black.opacity(0.55) : Color.secondary)
@@ -203,12 +203,12 @@ struct TileView: View {
     private var face: some View {
         Group {
             if wide {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     icon
                     labels
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 8)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     icon
@@ -253,7 +253,8 @@ struct TileGrid: View {
                     GridRow {
                         ForEach(0..<2, id: \.self) { column in
                             let index = row * 2 + column
-                            if index < shown.count { TileView(tile: shown[index]) } else { Color.clear }
+                            // Icon beside the name, as in Apple Home: a widget row is too short for icon above.
+                            if index < shown.count { TileView(tile: shown[index], wide: true) } else { Color.clear }
                         }
                     }
                 }
