@@ -456,7 +456,7 @@ enum LightControl {
         }
         // (A light that stops at 10% shows 10 for anything below: that's as asked, as far as it goes.)
         if checkBrightness, kind.hasBrightness, abs(now.brightness - wanted.brightness) > 3,
-           !(wanted.brightness < 10 && now.brightness <= 10) { return false }
+           !(wanted.brightness < 10 && now.brightness == 10) { return false }
         guard checkMode, kind != .plug, kind != .dimmable else { return true }
         switch (now.mode, wanted.mode) {
         case (.white(let a), .white(let b)): return !kind.hasWhiteTuning || abs(a - b) <= 150
@@ -510,6 +510,7 @@ enum LightControl {
                         // isn't written off without a real try.
                         let asked = await WizLink.send("getPilot", to: bulb.address, schedule: patient ? WizLink.patientSchedule : WizLink.readSchedule,
                                                        stopIf: { ticket.map { !Sequencer.isCurrent($0, for: bulb.id) } ?? false })
+                        if case .superseded = asked { return (bulb.id, newState, .superseded, false) }
                         guard let pilot = asked.reply?["result"] as? [String: Any] else { return (bulb.id, newState, .noAnswer, false) }
                         guard let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id else { return (bulb.id, newState, .noAnswer, false) }
                         AddressProof.record(bulb.id, at: bulb.address)

@@ -205,15 +205,22 @@ final class HomeHub: NSObject {
     private func sendOwedLook(_ id: String, _ look: HomeLook) {
         lookOnNextOn[id] = nil
         apply([id: look])
+        let sent = actions[id, default: 0]
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
-            guard let self, self.light(id)?.isOn == false, self.lookOnNextOn[id] == nil else { return }
+            // Only if nothing else has been done to it since (a later change or switch-off is what counts).
+            guard let self, self.actions[id, default: 0] == sent, self.light(id)?.isOn == false,
+                  self.lookOnNextOn[id] == nil else { return }
             self.lookOnNextOn[id] = look
         }
     }
 
+    /// Counts every change sent to each Apple Home light, so a timer can tell if anything happened since.
+    @ObservationIgnored private var actions: [String: Int] = [:]
+
     func setPower(_ id: String, on: Bool) {
         if on, let look = lookOnNextOn[id] { sendOwedLook(id, look); return }
+        actions[id, default: 0] += 1
         writesSent += 1
         guard characteristic(id, HMCharacteristicTypePowerState) != nil else { return }
         update(id) { $0.isOn = on }
@@ -352,6 +359,7 @@ final class HomeHub: NSObject {
     }
 
     func setBrightness(_ id: String, _ level: Int) {
+        actions[id, default: 0] += 1
         let level = min(100, max(1, level))
         // Switched on by a brightness change while owing its look: the look comes too, at this level.
         if var owed = lookOnNextOn[id] {
@@ -368,6 +376,7 @@ final class HomeHub: NSObject {
     }
 
     func setColour(_ id: String, hue: Double, saturation: Double) {
+        actions[id, default: 0] += 1
         // A new colour replaces the owed one; the owed brightness still applies.
         let owedLevel = lookOnNextOn.removeValue(forKey: id)?.brightness
         defer { if let owedLevel { setBrightness(id, owedLevel) } }
@@ -379,6 +388,7 @@ final class HomeHub: NSObject {
     }
 
     func setWarmth(_ id: String, kelvin: Int) {
+        actions[id, default: 0] += 1
         let owedLevel = lookOnNextOn.removeValue(forKey: id)?.brightness
         defer { if let owedLevel { setBrightness(id, owedLevel) } }
         writesSent += 1
@@ -476,22 +486,16 @@ final class HomeHub: NSObject {
         return light(id)
     }
 
-    /// Reads one light from Apple Home; false if nothing could be read (it isn't answering).
-    @discardableResult
     /// Reads these lights all at once, for at most `seconds` (one dead light can't hold everything up:
     /// what it last showed is used).
     private func readAllFresh(_ ids: [String], within seconds: Double) async {
         guard !ids.isEmpty else { return }
-        final class Once: @unchecked Sendable {
-            private let lock = NSLock()
-            private var done = false
-            func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
-        }
-        let once = Once()
+        let once = OnceFlag()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             Task { @MainActor in
                 await withTaskGroup(of: Void.self) { group in
-                    for id in ids { group.addTask { _ = await self.readFresh(id) } }
+                    // A reading that comes back after the time is up is dropped (it may be older than a tap since).
+                    for id in ids { group.addTask { _ = await self.readFresh(id, unlessDone: once) } }
                 }
                 if once.claim() { continuation.resume() }
             }
@@ -502,14 +506,16 @@ final class HomeHub: NSObject {
         }
     }
 
-    private func readFresh(_ id: String) async -> Bool {
+    /// Reads one light from Apple Home; false if nothing could be read (it isn't answering).
+    @discardableResult
+    private func readFresh(_ id: String, unlessDone cutoff: OnceFlag? = nil) async -> Bool {
         guard let service = services[id] else { return false }
         var any = false
         for characteristic in service.characteristics where Self.watched.contains(characteristic.characteristicType) {
             let ok: Bool = await withCheckedContinuation { continuation in
                 characteristic.readValue { error in continuation.resume(returning: error == nil) }
             }
-            if ok { apply(characteristic, to: id); any = true }
+            if ok && !(cutoff?.isDone ?? false) { apply(characteristic, to: id); any = true }
         }
         return any
     }
@@ -771,6 +777,11 @@ final class HomeHub: NSObject {
         await queue.run { @MainActor in
             await self.ensureReady()
             self.lastError = nil
+            // The saved list couldn't be read at launch (phone locked): read it now, or change nothing.
+            guard self.reloadAutomationsIfHeld() else {
+                self.lastError = "Couldn't read your automations just now. Try again in a moment."
+                return
+            }
             var edit = automation
             // The switch may have changed while the editor was open.
             if let current = self.automations.first(where: { $0.id == edit.id }) {
@@ -786,10 +797,25 @@ final class HomeHub: NSObject {
         }
     }
 
+    /// Reads the saved automations again if they couldn't be read before. False if they still can't be.
+    @discardableResult
+    func reloadAutomationsIfHeld() -> Bool {
+        guard AutomationStore.isHolding else { return true }
+        let loaded = AutomationStore.load()
+        if AutomationStore.isHolding { return false }
+        automations = loaded
+        return true
+    }
+
     func setEnabled(_ automation: Automation, _ enabled: Bool) async {
         await queue.run { @MainActor in
             await self.ensureReady()
             self.lastError = nil
+            // The saved list couldn't be read at launch (phone locked): read it now, or change nothing.
+            guard self.reloadAutomationsIfHeld() else {
+                self.lastError = "Couldn't read your automations just now. Try again in a moment."
+                return
+            }
             guard let index = self.automations.firstIndex(where: { $0.id == automation.id }) else { return }
             var changed = self.automations[index]
             changed.enabled = enabled
@@ -837,6 +863,11 @@ final class HomeHub: NSObject {
         await queue.run { @MainActor in
             await self.ensureReady()
             self.lastError = nil
+            // The saved list couldn't be read at launch (phone locked): read it now, or change nothing.
+            guard self.reloadAutomationsIfHeld() else {
+                self.lastError = "Couldn't read your automations just now. Try again in a moment."
+                return
+            }
             guard let current = self.automations.first(where: { $0.id == automation.id }) else { return }
             if !Demo.isDemo {
                 guard let home = self.home, await self.uninstall(self.parts(of: current, in: home), from: home) else {
@@ -1169,6 +1200,7 @@ extension HomeHub: HMAccessoryDelegate {
 final class OnceFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
+    var isDone: Bool { lock.lock(); defer { lock.unlock() }; return done }
     func claim() -> Bool {
         lock.lock(); defer { lock.unlock() }
         if done { return false }

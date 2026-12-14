@@ -164,6 +164,9 @@ enum AutomationStore {
     /// so an empty stand-in can never be saved over the real automations.
     private static let holdLock = NSLock()
     nonisolated(unsafe) private static var holding = false
+    /// Whether the list couldn't be read last time (so what's in memory isn't the real list).
+    static var isHolding: Bool { holdSaves }
+
     private static var holdSaves: Bool {
         get { holdLock.lock(); defer { holdLock.unlock() }; return holding }
         set { holdLock.lock(); holding = newValue; holdLock.unlock() }

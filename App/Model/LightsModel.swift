@@ -361,6 +361,8 @@ final class LightsModel {
             }
         }
         startPolling()
+        // Automations that couldn't be read while the phone was locked are read now.
+        HomeHub.shared.reloadAutomationsIfHeld()
         Task {
             try? await Task.sleep(for: .seconds(1))
             await findGovee()
@@ -486,7 +488,7 @@ final class LightsModel {
 
     /// Being changed here: still being sent, or just changed (its look is held while it settles).
     private func isBusy(_ id: String) -> Bool {
-        sending.contains(id) || (holdLook[id].map { $0 > Date() } ?? false)
+        sending.contains(id) || LightControl.Verifying.contains(id) || (holdLook[id].map { $0 > Date() } ?? false)
     }
 
     func dismissNewLights() { newLightIDs = [] }
@@ -1056,6 +1058,8 @@ final class LightsModel {
             // that; if it doesn't answer that either, it goes back to how it was, marked as not responding.
             let fallback = confirmed[id] ?? original
             confirmed[id] = nil
+            // Whatever it missed, the next change carries the whole look.
+            needsFullLook.insert(id)
             holdLook[id] = nil
             home.bulbs[index].issue = .noAnswer
             home.bulbs[index].reachable = false

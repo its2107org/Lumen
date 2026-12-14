@@ -31,7 +31,11 @@ struct LightControlSheet: View {
     /// The light whose settings the controls show (the first one that's on).
     private var lead: Bulb? { lights.first { $0.state.on } ?? lights.first }
     private var state: LightState { lead?.state ?? .default }
-    private var isOn: Bool { lights.contains { $0.state.on } || homeLights.contains(where: \.isOn) }
+    /// For a room: only what its switch switches (not a plug left out of it), so the switch never snaps back.
+    private var isOn: Bool {
+        if roomID == nil { return lights.contains { $0.state.on } || homeLights.contains(where: \.isOn) }
+        return lights.contains { $0.state.on && $0.includedInAllOff } || homeLights.contains { $0.isOn && (!$0.isPlug || hub.inAllOff($0)) }
+    }
     /// For the scenes list: a light that plays scenes (not the Govee lamp or a plug), so the current one shows.
     private var sceneState: LightState { (lights.first { $0.state.on && $0.kind.hasScenes } ?? lead)?.state ?? .default }
     /// Below 10% where any of these lights can go there (scenes stop at 10).
