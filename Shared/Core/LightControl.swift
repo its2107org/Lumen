@@ -294,10 +294,11 @@ enum LightControl {
         // through), else as saved.
         let before = Dictionary(home.bulbs.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
             .merging(baseline) { _, given in given }
-        // When each light said yes (its double-check gets its own 8 s from then).
-        let saidYes = SaidYes()
+        // The app double-checks each light the moment it says yes (see Checker), while others are still
+        // being sent to or looked for.
+        let checker = Checker(report: given)
         let onResult: (@Sendable (String, LightResult) -> Void)? = { id, result in
-            if result == .done { saidYes.mark(id) }
+            if result == .done { checker.start(id) }
             given?(id, result)
         }
         // Bulbs combined into one light always get the same change (a scene only where it can play).
@@ -341,6 +342,9 @@ enum LightControl {
             let newState = change.applied(to: bulb)
             planned[bulb.id] = (newState, change.params(for: bulb, newState: newState))
         }
+        if patient && !WizLink.offline {
+            checker.configure(home: home, planned: planned, changes: changes, before: before, tickets: frozenTickets)
+        }
         // Each light is reported the moment it answers, so one silent light can't hold up the rest.
         let first = await send(planned, to: targets, home: &home, patient: patient, tickets: frozenTickets, relay: true, onAnswer: onResult)
         // A light that just fell back to 10% gets 10% in any resend, not the level it refused.
@@ -362,6 +366,7 @@ enum LightControl {
             // Only try again for lights that turned up somewhere new.
             let retry = home.bulbs.filter { failed.contains($0.id) && before[$0.id] != $0.address }
             if !retry.isEmpty {
+                checker.moved(retry, planned: planned)
                 let second = await send(planned, to: retry, home: &home, patient: false, tickets: frozenTickets, onAnswer: onResult)
                 for (id, result) in second where result != .noAnswer {
                     failed.remove(id)
@@ -379,108 +384,26 @@ enum LightControl {
         }
 
         // Double-check (the app): a "yes" isn't the end of it. A reply carries nothing to say which message it
-        // answers, and a light seen on a real bench said yes and stayed as it was. So each light that said yes
-        // is read until it looks as asked, and sent the change again every 1.2 s while it doesn't (a light can
-        // report its old look for a few seconds, so it gets up to 8 s). One that never shows it is reported as
-        // not having done it, so the screen shows how it really is.
-        let accepted = home.bulbs.filter { report.results[$0.id] == .done }
-        if patient && !accepted.isEmpty && !WizLink.offline {
-            var unsure = Set(accepted.map(\.id))
-            Verifying.add(unsure)
-            defer { Verifying.remove(Set(accepted.map(\.id))) }
-            // Each light gets 8 s from its own yes (not from the end of the slowest light's search).
-            // (At least 5 s from when checking starts, which can be later when another light was slow: every
-            // light is read, and sent again if need be, a few times before it's given up on.)
-            let checkingFrom = Date()
-            let deadlines = Dictionary(accepted.map { bulb in
-                (bulb.id, max((saidYes.at(bulb.id) ?? checkingFrom).addingTimeInterval(8), checkingFrom.addingTimeInterval(5)))
-            }, uniquingKeysWith: { a, _ in a })
-            var lastSent = Date.distantPast
-            // A light that said yes only just now gets a moment before its first reading.
-            if let latestYes = accepted.compactMap({ saidYes.at($0.id) }).max(), Date().timeIntervalSince(latestYes) < 0.35 {
-                try? await Task.sleep(for: .milliseconds(350))
-            }
-            // Read back, light by light: as asked (done); still as before, or part way there (sent again);
-            // changed some other way meanwhile, at the wall or in Apple Home (left alone: never undone, and
-            // shown as it is); or a different device at its address (nothing more is sent there).
-            var resendable: Set<String> = []
-            var gaveUp: Set<String> = []
-            var elsewhereReadings: [String: LightState] = [:]
-            // Seen neither as asked nor as before: once could be mid-fade, so it takes two readings in a row.
-            var elsewhere: Set<String> = []
-            // The last brightness read part way: a later one further from the target means someone else moved it.
-            var partWay: [String: Int] = [:]
-            while !unsure.isEmpty {
-                unsure = unsure.filter { Sequencer.isCurrent(frozenTickets[$0] ?? -1, for: $0) }
-                if unsure.isEmpty { break }
-                let checking = home.bulbs.filter { unsure.contains($0.id) }
-                let readings = await readBack(checking, comparedWith: changes, before: before)
-                for (id, value) in readings {
-                    var reading = value.0
-                    let seen = value.1
-                    // Back where it started after being seen part way: someone else put it back.
-                    if reading == .asBefore, partWay[id] != nil { reading = .changedElsewhere }
-                    if reading == .partWay, let seen, let wanted = home.bulbs.first(where: { $0.id == id })?.state {
-                        if let last = partWay[id], abs(wanted.brightness - seen.brightness) > abs(wanted.brightness - last) + 3 {
-                            reading = .changedElsewhere
-                        } else {
-                            partWay[id] = seen.brightness
-                        }
-                    }
-                    if reading != .changedElsewhere { elsewhere.remove(id); elsewhereReadings[id] = nil }
-                    switch reading {
-                    case .asAsked: unsure.remove(id); resendable.remove(id)
-                    case .asBefore, .partWay: resendable.insert(id)
-                    case .changedElsewhere:
-                        resendable.remove(id)
-                        if let seen { elsewhereReadings[id] = seen }
-                        if elsewhere.contains(id) { unsure.remove(id) } else { elsewhere.insert(id) }
-                    case .otherDevice:
-                        AddressProof.forget(id)
-                        if let index = home.bulbs.firstIndex(where: { $0.id == id }) { home.bulbs[index].reachable = false }
-                        unsure.remove(id); gaveUp.insert(id)
-                    case .noReading: resendable.remove(id)
-                    }
-                }
-                // Out of time (after at least one reading): given up on.
-                let now = Date()
-                for id in unsure where (deadlines[id] ?? now) <= now { unsure.remove(id); gaveUp.insert(id) }
-                if unsure.isEmpty { break }
-                if Date().timeIntervalSince(lastSent) >= 1.2 {
-                    lastSent = Date()
-                    // A plug isn't switched again on its own (whatever is plugged in could be switched twice).
-                    let again = home.bulbs.filter { unsure.contains($0.id) && resendable.contains($0.id) && $0.kind != .plug
-                        && Sequencer.isCurrent(frozenTickets[$0.id] ?? -1, for: $0.id) }
-                    let resent = again.isEmpty ? [:] : await send(planned, to: again, home: &home, patient: false, tickets: frozenTickets)
-                    for bulb in again where Sequencer.isCurrent(frozenTickets[bulb.id] ?? -1, for: bulb.id) {
-                        guard let result = resent[bulb.id], case .refused = result else { continue }
-                        // It said no: saved as it was before this change, not as asked.
-                        if let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }), let was = before[bulb.id] { home.bulbs[index].state = was }
-                        report.results[bulb.id] = result
-                        onResult?(bulb.id, result)
-                        unsure.remove(bulb.id)
-                    }
-                }
-                try? await Task.sleep(for: .milliseconds(600))
-            }
-            // Changed some other way: that's how it is now, and nothing went wrong.
-            for (id, seen) in elsewhereReadings where !unsure.contains(id) && !gaveUp.contains(id)
-                && Sequencer.isCurrent(frozenTickets[id] ?? -1, for: id) {
-                if let index = home.bulbs.firstIndex(where: { $0.id == id }) {
-                    home.bulbs[index].state = seen
-                    home.bulbs[index].issue = nil
-                }
+        // answers, and a light seen on a real bench said yes and stayed as it was. Each light that said yes was
+        // read from that moment until it looked as asked (see Checker); here the outcomes are gathered.
+        for (id, outcome) in await checker.outcomes() where Sequencer.isCurrent(frozenTickets[id] ?? -1, for: id) {
+            guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { continue }
+            switch outcome {
+            case .asAsked: break
+            case .refused(let issue):
+                if let was = before[id] { home.bulbs[index].state = was }
+                home.bulbs[index].issue = issue
+                report.results[id] = .refused(issue)
+            case .changedElsewhere(let seen):
+                // Changed some other way: that's how it is now, and nothing went wrong.
+                home.bulbs[index].state = seen
+                home.bulbs[index].issue = nil
                 report.results[id] = .changedElsewhere(seen)
-                onResult?(id, .changedElsewhere(seen))
-            }
-            unsure.formUnion(gaveUp)
-            for id in unsure where Sequencer.isCurrent(frozenTickets[id] ?? -1, for: id) {
-                if let index = home.bulbs.firstIndex(where: { $0.id == id }), let was = before[id] {
-                    home.bulbs[index].state = was
-                    home.bulbs[index].issue = .noAnswer
-                }
+            case .otherDevice, .unsure:
+                if case .otherDevice = outcome { home.bulbs[index].reachable = false }
+                if let was = before[id] { home.bulbs[index].state = was }
+                home.bulbs[index].issue = .noAnswer
                 report.results[id] = .noAnswer
-                onResult?(id, .noAnswer)
             }
         }
         return (home, report)
@@ -488,16 +411,129 @@ enum LightControl {
 
     enum ReadBack { case asAsked, asBefore, partWay, changedElsewhere, otherDevice, noReading }
 
-    private static func isBrightnessChange(_ change: LightChange) -> Bool {
-        switch change { case .brightness, .state: true; default: false }
+    enum CheckOutcome { case asAsked, refused(LightIssue), changedElsewhere(LightState), otherDevice, unsure }
+
+    /// Double-checks each light that said yes, each on its own clock from its own yes: read every 0.6 s until it
+    /// looks as asked, sent the change again every 1.2 s while it still looks as before (or part way there),
+    /// for up to 8 s. A light changed some other way meanwhile is left alone; a different device answering at
+    /// its address gets nothing more. Each outcome other than "as asked" is reported the moment it's known.
+    private final class Checker: @unchecked Sendable {
+        private let lock = NSLock()
+        private let report: (@Sendable (String, LightResult) -> Void)?
+        private var configured = false
+        private var home = HomeSetup()
+        private var planned: [String: (LightState, [String: Any])] = [:]
+        private var changes: [String: LightChange] = [:]
+        private var before: [String: LightState] = [:]
+        private var tickets: [String: Int] = [:]
+        private var tasks: [String: Task<CheckOutcome, Never>] = [:]
+
+        init(report: (@Sendable (String, LightResult) -> Void)?) { self.report = report }
+
+        func configure(home: HomeSetup, planned: [String: (LightState, [String: Any])], changes: [String: LightChange],
+                       before: [String: LightState], tickets: [String: Int]) {
+            lock.lock(); defer { lock.unlock() }
+            self.home = home; self.planned = planned; self.changes = changes; self.before = before; self.tickets = tickets
+            configured = true
+        }
+
+        /// Lights found at a new address (and the latest message for each) before they're sent to again.
+        func moved(_ bulbs: [Bulb], planned: [String: (LightState, [String: Any])]) {
+            lock.lock(); defer { lock.unlock() }
+            for bulb in bulbs {
+                if let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) { home.bulbs[index] = bulb }
+            }
+            self.planned = planned
+        }
+
+        func start(_ id: String) {
+            lock.lock(); defer { lock.unlock() }
+            guard configured, tasks[id] == nil, let bulb = home.bulbs.first(where: { $0.id == id }),
+                  let change = changes[id], let plan = planned[id], let ticket = tickets[id] else { return }
+            let snapshot = home
+            let was = before[id]
+            let report = report
+            Verifying.add([id])
+            tasks[id] = Task {
+                let outcome = await LightControl.check(bulb, change: change, plan: plan, was: was, ticket: ticket, home: snapshot)
+                if Sequencer.isCurrent(ticket, for: id) {
+                    switch outcome {
+                    case .asAsked: break
+                    case .refused(let issue): report?(id, .refused(issue))
+                    case .changedElsewhere(let seen): report?(id, .changedElsewhere(seen))
+                    case .otherDevice, .unsure: report?(id, .noAnswer)
+                    }
+                }
+                return outcome
+            }
+        }
+
+        func outcomes() async -> [String: CheckOutcome] {
+            let running = { lock.lock(); defer { lock.unlock() }; return tasks }()
+            var all: [String: CheckOutcome] = [:]
+            for (id, task) in running {
+                all[id] = await task.value
+                Verifying.remove([id])
+            }
+            return all
+        }
     }
 
-    /// When each light said yes to a change (thread-safe: answers come in from many lights at once).
-    final class SaidYes: @unchecked Sendable {
-        private let lock = NSLock()
-        private var times: [String: Date] = [:]
-        func mark(_ id: String) { lock.lock(); if times[id] == nil { times[id] = Date() }; lock.unlock() }
-        func at(_ id: String) -> Date? { lock.lock(); defer { lock.unlock() }; return times[id] }
+    private static func check(_ bulb: Bulb, change: LightChange, plan: (LightState, [String: Any]), was: LightState?,
+                              ticket: Int, home: HomeSetup) async -> CheckOutcome {
+        let id = bulb.id
+        let wanted = plan.0
+        var checked = bulb
+        checked.state = wanted
+        var home = home
+        let started = Date()
+        let deadline = started.addingTimeInterval(8)
+        var lastSent = started
+        var elsewhereOnce = false
+        var lastPartWay: Int?
+        try? await Task.sleep(for: .milliseconds(350))
+        while Date() < deadline {
+            guard Sequencer.isCurrent(ticket, for: id) else { return .asAsked }
+            let readings = await readBack([checked], comparedWith: [id: change], before: was.map { [id: $0] } ?? [:])
+            guard let value = readings[id] else { return .unsure }
+            let (reading, seen) = value
+            var kind = reading
+            // Back where it started after being seen part way: someone else put it back.
+            if kind == .asBefore, lastPartWay != nil { kind = .changedElsewhere }
+            if kind == .partWay, let seen {
+                if let last = lastPartWay, abs(wanted.brightness - seen.brightness) > abs(wanted.brightness - last) + 3 {
+                    kind = .changedElsewhere
+                } else {
+                    lastPartWay = seen.brightness
+                }
+            }
+            if kind != .changedElsewhere { elsewhereOnce = false }
+            switch kind {
+            case .asAsked: return .asAsked
+            case .otherDevice:
+                AddressProof.forget(id)
+                return .otherDevice
+            case .changedElsewhere:
+                // Twice in a row (once could be mid-fade).
+                if elsewhereOnce, let seen { return .changedElsewhere(seen) }
+                elsewhereOnce = true
+            case .asBefore, .partWay:
+                // A plug isn't switched again on its own (whatever is plugged in could be switched twice).
+                if bulb.kind != .plug, Date().timeIntervalSince(lastSent) >= 1.2, Date() < deadline,
+                   Sequencer.isCurrent(ticket, for: id) {
+                    lastSent = Date()
+                    let resent = await send([id: plan], to: [bulb], home: &home, patient: false, tickets: [id: ticket])
+                    if case .refused(let issue)? = resent[id] { return .refused(issue) }
+                }
+            case .noReading: break
+            }
+            try? await Task.sleep(for: .milliseconds(600))
+        }
+        return Sequencer.isCurrent(ticket, for: id) ? .unsure : .asAsked
+    }
+
+    private static func isBrightnessChange(_ change: LightChange) -> Bool {
+        switch change { case .brightness, .state: true; default: false }
     }
 
     /// How each light reads back after saying yes, compared with what was asked and how it was before,
@@ -593,7 +629,8 @@ enum LightControl {
         if relay { HubService.shared.changedHere(bulbs.map(\.id)) }
         #endif
         if relay && !WizLink.offline {
-            HubLink.relay(bulbs.compactMap { bulb in
+            // (Not a light whose change has already been overtaken: the hub would make the older one land.)
+            HubLink.relay(bulbs.filter { bulb in tickets[bulb.id].map { Sequencer.isCurrent($0, for: bulb.id) } ?? true }.compactMap { bulb in
                 planned[bulb.id].map { HubLink.Item(id: bulb.id, address: bulb.address, params: $0.1) }
             })
         }

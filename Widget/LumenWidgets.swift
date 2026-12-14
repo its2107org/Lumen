@@ -53,7 +53,7 @@ enum WidgetSample {
         let kitchen = Room(id: UUID(), name: "Kitchen", symbol: "cooktop.fill")
         let hall = Room(id: UUID(), name: "Hall", symbol: "door.left.hand.open")
         func bulb(_ n: Int, _ room: Room, _ on: Bool, _ mode: LightMode) -> Bulb {
-            Bulb(id: "\(n)", name: "Light", address: "", kind: .colour, model: "", minKelvin: 2200, maxKelvin: 6500,
+            Bulb(id: "\(n)", name: "Light", address: "", kind: .colour, model: "ESP01_SHRGB1C_31", minKelvin: 2200, maxKelvin: 6500,
                  roomID: room.id, state: LightState(on: on, brightness: 70, mode: mode), reachable: true, signal: nil)
         }
         let mood = { (name: String, symbol: String, mode: LightMode) in

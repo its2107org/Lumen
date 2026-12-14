@@ -290,19 +290,15 @@ struct Bulb: Codable, Identifiable, Hashable {
     /// For a plug: whether All off (and "all lights" on/off) switches it. Unset = only if it's named like a lamp.
     var inAllOff: Bool? = nil
     /// Every light is in All off; a plug only if chosen (a plug could be running anything).
-    /// A WiZ device that hasn't yet said what it is (it could be a plug) is left out too, unless chosen.
-    var includedInAllOff: Bool {
-        if !isIdentified { return inAllOff == true }
-        return kind != .plug || (inAllOff ?? AllOff.soundsLikeALight(name))
-    }
+    var includedInAllOff: Bool { kind != .plug || (inAllOff ?? AllOff.soundsLikeALight(name)) }
 
     /// Whether it has said what it is (WiZ model name; the Govee lamp is found by its own kind of search).
-    var isIdentified: Bool { !model.isEmpty || GoveeLink.isGovee(id) }
+    var isIdentified: Bool { !model.isEmpty || LightLink.isGovee(id) }
 
     /// Whether Flash can be used: a light known to be one (never a plug or an unknown device).
     var canFlash: Bool {
         guard kind != .plug else { return false }
-        if GoveeLink.isGovee(id) { return true }
+        if LightLink.isGovee(id) { return true }
         return Self.isKnownLight(model)
     }
 
