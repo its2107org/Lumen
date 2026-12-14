@@ -968,7 +968,7 @@ final class HomeHub: NSObject {
     /// Apple Home as Ian has it: his eight WiZ bulbs (under their Apple Home names, which differ from
     /// Lumen's), the Govee lamp and the Kasa plug.
     static let iansSetup: [Light] = {
-        let wiz = ["Desk Lamp", "Ian", "Shabeeba", "Tall Lamp", "Lantern", "Floor Lamp", "Ceiling", "Hall"]
+        let wiz = ["Desk Lamp", "Bedside", "Reading Lamp", "Tall Lamp", "Lantern", "Floor Lamp", "Ceiling", "Hall"]
         let rooms = ["Bedroom", "Bedroom", "Bedroom", "Bedroom", "Living Room", "Living Room", "Living Room", "Hall"]
         var all = wiz.indices.map { index in
             Light(id: "\(index + 1)", name: wiz[index], room: rooms[index], dimmable: true, warmth: true, isOn: true,

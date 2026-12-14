@@ -348,7 +348,17 @@ final class LightsModel {
         // A failed read keeps what's on screen (never swap in an empty home).
         if let saved = HomeStore.loadChecked() {
             HomeStore.holdSaves = false
-            if saved != home { home = saved }
+            if saveTask != nil {
+                // A change made here just before is newer than the saved copy: it's saved now instead.
+                saveWaitingNow()
+            } else if saved != home {
+                // Lights being changed here right now keep what's on screen (the saved copy may predate the tap).
+                var merged = saved
+                for index in merged.bulbs.indices where isBusy(merged.bulbs[index].id) {
+                    if let mine = bulb(merged.bulbs[index].id) { merged.bulbs[index].state = mine.state }
+                }
+                home = merged
+            }
         }
         startPolling()
         Task {
@@ -464,12 +474,18 @@ final class LightsModel {
         changeCounter += 1
         for bulb in saved.bulbs {
             guard let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
-            home.bulbs[index].state = bulb.state
+            // A light changed here a moment ago keeps that (the widget's or Siri's copy may be older).
+            if !isBusy(bulb.id) { home.bulbs[index].state = bulb.state }
             home.bulbs[index].reachable = bulb.reachable
             home.bulbs[index].address = bulb.address
             home.bulbs[index].issue = bulb.issue
             home.bulbs[index].lowFloor = bulb.lowFloor
         }
+    }
+
+    /// Being changed here: still being sent, or just changed (its look is held while it settles).
+    private func isBusy(_ id: String) -> Bool {
+        sending.contains(id) || (holdLook[id].map { $0 > Date() } ?? false)
     }
 
     func dismissNewLights() { newLightIDs = [] }
