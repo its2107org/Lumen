@@ -546,3 +546,44 @@ enum AllOff {
         return ["lamp", "light", "lantern"].contains { name.contains($0) }
     }
 }
+
+/// An Apple Home light or plug as widgets show it (the app keeps this up to date).
+struct HomeTile: Codable, Hashable, Identifiable {
+    let id: String
+    var name: String
+    var room: String
+    var isPlug: Bool
+    var isOn: Bool
+    var dimmable: Bool
+    var brightness: Int
+    /// Switches with its room (lights always; plugs only if chosen to).
+    var withRoom: Bool
+}
+
+/// What widgets know of Apple Home's lights and plugs, kept by the app in its own saved copy (separate from
+/// the home, so neither save can overwrite the other).
+enum HomeTileStore {
+    private static let service = "lumen.home"
+    private static let account = "homeTiles"
+    nonisolated(unsafe) static var demo: [HomeTile]?
+
+    static func load() -> [HomeTile] {
+        if let demo { return demo }
+        guard let data = SharedVault.read(service: service, account: account) else { return [] }
+        return (try? JSONDecoder().decode([HomeTile].self, from: data)) ?? []
+    }
+
+    static func save(_ tiles: [HomeTile]) {
+        if demo != nil { demo = tiles; return }
+        guard let data = try? JSONEncoder().encode(tiles) else { return }
+        SharedVault.write(data, service: service, account: account)
+    }
+
+    /// Shows a plug or light switched straight away (the widget redraws before Apple Home answers).
+    static func setOn(_ id: String, _ on: Bool) {
+        var tiles = load()
+        guard let index = tiles.firstIndex(where: { $0.id == id }) else { return }
+        tiles[index].isOn = on
+        save(tiles)
+    }
+}

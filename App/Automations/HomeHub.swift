@@ -59,6 +59,12 @@ final class HomeHub: NSObject {
         (homeOnlyLights + shownPlugs).filter { $0.room.lowercased() == name.lowercased() }
     }
 
+    /// What switches with a room: its Apple Home lights, and only the plugs chosen to (lamp-named ones by
+    /// default, or picked with a long-press), so a heater or router sharing the room is never touched.
+    func switchesWithRoom(_ name: String) -> [Light] {
+        inRoom(name).filter { !$0.isPlug || inAllOff($0) }
+    }
+
     /// Whether All off (and a room-less "all lights off" from Siri or a widget) switches this plug off.
     /// A plug could be running anything, so by default only plugs named like a lamp or light are included;
     /// a long-press on the plug's tile changes it.
@@ -70,6 +76,7 @@ final class HomeHub: NSObject {
     func setInAllOff(_ plug: Light, _ included: Bool) {
         allOffChoices[plug.id] = included
         UserDefaults.standard.set(allOffChoices, forKey: "lumen.allOffPlugs")
+        cacheForWidgets()
     }
 
     private(set) var allOffChoices: [String: Bool] = (UserDefaults.standard.dictionary(forKey: "lumen.allOffPlugs") as? [String: Bool]) ?? [:]
@@ -95,6 +102,7 @@ final class HomeHub: NSObject {
     func setShown(_ id: String, _ shown: Bool) {
         shownChoices[id] = shown
         UserDefaults.standard.set(shownChoices, forKey: "lumen.homeLightsShown")
+        cacheForWidgets()
     }
 
     func light(_ id: String) -> Light? { lights.first { $0.id == id } }
@@ -204,7 +212,7 @@ final class HomeHub: NSObject {
     func setShownPower(inRoom room: String?, on: Bool) async -> Outcome {
         if Demo.isDemo { return Outcome() }
         await ensureReady()
-        let chosen = room.map { inRoom($0) }
+        let chosen = room.map { switchesWithRoom($0) }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
         // Sent to each whatever it last showed: just after launch Apple Home's remembered state can be stale.
         return await outcome(for: chosen.map(\.id)) { for light in chosen { setPower(light.id, on: on) } }
@@ -225,7 +233,7 @@ final class HomeHub: NSObject {
         if Demo.isDemo { return [] }
         await ensureReady()
         // "All lights" also counts the plugs it switches (those chosen for All off), as setShownPower does.
-        let lights = room.map { inRoom($0) }
+        let lights = room.map { switchesWithRoom($0) }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
         for light in lights { await readFresh(light.id) }
         return lights.compactMap { light($0.id) }.map { .init(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
@@ -432,7 +440,31 @@ final class HomeHub: NSObject {
 
     private(set) var status: Status = .starting
     private(set) var homeName = ""
-    private(set) var lights: [Light] = []
+    private(set) var lights: [Light] = [] { didSet { cacheForWidgets() } }
+
+    /// Widgets can't ask Apple Home, so what they show of its lights and plugs is saved with the home
+    /// (a moment after things settle, and only when something widgets show has changed).
+    @ObservationIgnored private var cacheTask: Task<Void, Never>?
+    @ObservationIgnored private var cached: [HomeTile]?
+
+    private func cacheForWidgets() {
+        if Demo.isDemo || pretending { return }
+        cacheTask?.cancel()
+        cacheTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, !Task.isCancelled else { return }
+            let tiles = (self.homeOnlyLights + self.shownPlugs).map {
+                HomeTile(id: $0.id, name: $0.name, room: $0.room, isPlug: $0.isPlug, isOn: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness,
+                         withRoom: !$0.isPlug || self.inAllOff($0))
+            }
+            guard tiles != self.cached else { return }
+            self.cached = tiles
+            await Task.detached(priority: .utility) {
+                HomeTileStore.save(tiles)
+                HomeStore.refreshSystemSurfaces()
+            }.value
+        }
+    }
     private(set) var hasHub = true
     private(set) var automations: [Automation] = AutomationStore.load()
     private(set) var busy = false

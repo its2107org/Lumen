@@ -442,7 +442,11 @@ struct RoomControlProvider: AppIntentControlValueProvider {
 
     func currentValue(configuration: RoomControlConfiguration) async throws -> RoomControlValue {
         let room = configuration.room ?? .everywhere
-        return RoomControlValue(isOn: LightControl.isOn(roomID: room.id, in: HomeStore.load()), room: room)
+        let home = HomeStore.load()
+        // Apple Home lights and plugs that switch with the room count too (a plug-only room, say).
+        let name = home.rooms.first { $0.id.uuidString == room.id }?.name.lowercased()
+        let homeLit = name.map { name in HomeTileStore.load().contains { $0.withRoom && $0.isOn && $0.room.lowercased() == name } } ?? false
+        return RoomControlValue(isOn: LightControl.isOn(roomID: room.id, in: home) || homeLit, room: room)
     }
 }
 

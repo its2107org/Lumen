@@ -433,7 +433,7 @@ struct RoomHeader: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            PowerButton(isOn: onCount > 0) { if ScrollGuard.allowsTap { model.toggle(ids, homeLights: extra.map(\.id)) } }
+            PowerButton(isOn: onCount > 0) { if ScrollGuard.allowsTap { model.toggle(ids, homeLights: extra.filter { !$0.isPlug || HomeHub.shared.inAllOff($0) }.map(\.id)) } }
         }
         .contextMenu {
             QuickLooks(ids: ids, kinds: Set(lights.map(\.kind)))
@@ -536,12 +536,12 @@ struct PlugTile: View {
         .contextMenu {
             Menu {
                 ForEach(model.rooms) { room in
-                    Button { hub.move(plug.id, toRoomNamed: room.name) } label: {
+                    Button { hub.move(plug.id, toRoomNamed: room.name); hub.setInAllOff(plug, true) } label: {
                         if plug.room.lowercased() == room.name.lowercased() { Label(room.name, systemImage: "checkmark") } else { Text(room.name) }
                     }
                 }
             } label: { Label("Room", systemImage: "square.grid.2x2") }
-            Toggle("Include in All off", isOn: Binding(get: { hub.inAllOff(plug) }, set: { hub.setInAllOff(plug, $0) }))
+            Toggle("Switch with its room and All off", isOn: Binding(get: { hub.inAllOff(plug) }, set: { hub.setInAllOff(plug, $0) }))
         }
         .accessibilityLabel(plug.isOn ? "Turn off \(plug.name)" : "Turn on \(plug.name)")
     }

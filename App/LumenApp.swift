@@ -92,7 +92,7 @@ final class Router {
         case "room":
             let id = url.lastPathComponent
             if id == RoomEntity.everywhereID {
-                sheet = .lights(ids: model.bulbs.map(\.id), title: "All lights", roomID: nil, tab: nil)
+                sheet = .lights(ids: model.bulbs.filter(\.includedInAllOff).map(\.id), title: "All lights", roomID: nil, tab: nil)
             } else if let room = model.rooms.first(where: { $0.id.uuidString == id }) {
                 openRoom(room)
             }

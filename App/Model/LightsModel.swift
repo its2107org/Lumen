@@ -1124,7 +1124,8 @@ final class LightsModel {
             offerUndo("Lights off", for: lights.filter(\.state.on).map(\.id), homeLights: shown.filter(\.isOn).map(\.id))
         }
         if !ids.isEmpty { apply(.power(turnOn), to: ids) }
-        for light in shown where light.isOn != turnOn { hub.setPower(light.id, on: turnOn) }
+        // Sent to each whatever it last showed: Apple Home's remembered state can be stale.
+        for light in shown { hub.setPower(light.id, on: turnOn) }
     }
 
     /// How the lights looked just before All off, so it can be undone for a few seconds.

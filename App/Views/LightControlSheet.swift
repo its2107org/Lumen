@@ -176,7 +176,7 @@ struct LightControlSheet: View {
             Spacer()
             Toggle("Power", isOn: Binding(get: { isOn }, set: {
                 model.apply(.power($0), to: ids)
-                model.applyToHomeLights(.power($0), ids: homeIDs)
+                model.applyToHomeLights(.power($0), ids: homeLights.filter { !$0.isPlug || hub.inAllOff($0) }.map(\.id))
             }))
                 .labelsHidden()
                 .controlSize(.large)
