@@ -175,7 +175,8 @@ struct RoomProvider: AppIntentTimelineProvider {
     private func entry(for configuration: RoomWidgetConfiguration) -> RoomEntry {
         let home = HomeStore.load()
         let target = WidgetTarget(room: configuration.room, lights: configuration.lights)
-        return RoomEntry(date: .now, room: RoomInfo.make(roomID: target.id, name: target.name, symbol: target.symbol, home: home))
+        return RoomEntry(date: .now, room: RoomInfo.make(roomID: target.id, name: target.name, symbol: target.symbol, home: home,
+                                                         homeTiles: HomeTileStore.load()))
     }
 }
 
@@ -296,7 +297,8 @@ struct DimmerProvider: AppIntentTimelineProvider {
 
     private func entry(for configuration: DimmerWidgetConfiguration, home: HomeSetup) -> DimmerEntry {
         let target = WidgetTarget(room: configuration.room, lights: configuration.lights)
-        return DimmerEntry(date: .now, room: RoomInfo.make(roomID: target.id, name: target.name, symbol: target.symbol, home: home), home: home)
+        return DimmerEntry(date: .now, room: RoomInfo.make(roomID: target.id, name: target.name, symbol: target.symbol, home: home,
+                                                           homeTiles: HomeTileStore.load()), home: home)
     }
 }
 

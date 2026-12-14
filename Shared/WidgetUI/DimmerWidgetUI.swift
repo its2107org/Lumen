@@ -21,15 +21,24 @@ struct RoomInfo: Identifiable {
     var hasColour = true
     var hasWhiteTuning = true
 
-    static func make(roomID: String, name: String, symbol: String, home: HomeSetup) -> RoomInfo {
+    /// `homeTiles`: Apple Home lights and plugs (as the app last saw them); those that switch with this room count too.
+    static func make(roomID: String, name: String, symbol: String, home: HomeSetup, homeTiles: [HomeTile] = []) -> RoomInfo {
         let ids = Set(LightControl.ids(forRoom: roomID, in: home))
         let inRoom = home.bulbs.filter { ids.contains($0.id) }
         let lit = inRoom.filter(\.state.on)
+        let extra: [HomeTile] = roomID.hasPrefix(LightControl.lightsPrefix) ? []
+            : roomID == RoomEntity.everywhereID ? homeTiles.filter(\.withRoom)
+            : homeTiles.filter { $0.withRoom && $0.room.lowercased() == name.lowercased() }
+        let extraLit = extra.filter(\.isOn)
         var colors: [Color] = []
         for bulb in lit { for color in bulb.state.displayColors where !colors.contains(color) { colors.append(color) } }
-        return RoomInfo(id: roomID, name: name, symbol: symbol, isOn: !lit.isEmpty, colors: Array(colors.prefix(3)),
+        if colors.isEmpty && !extraLit.isEmpty { colors = [Color(red: 1, green: 0.8, blue: 0.35)] }
+        // Brightness from every lit light that dims, Apple Home's included.
+        let levels = lit.filter { $0.kind.hasBrightness }.map(\.state.brightness) + extraLit.filter(\.dimmable).map(\.brightness)
+        let level = levels.isEmpty ? LightControl.brightness(roomID: roomID, in: home) : levels.reduce(0, +) / levels.count
+        return RoomInfo(id: roomID, name: name, symbol: symbol, isOn: !lit.isEmpty || !extraLit.isEmpty, colors: Array(colors.prefix(3)),
                         darkColour: lit.first?.state.isDarkColour ?? false,
-                        brightness: LightControl.brightness(roomID: roomID, in: home),
+                        brightness: level,
                         summary: lit.first?.state.summary ?? "Off",
                         mode: lit.first?.state.mode,
                         hasColour: inRoom.isEmpty || inRoom.contains { $0.kind.hasColour },
