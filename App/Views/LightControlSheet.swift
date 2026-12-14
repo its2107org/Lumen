@@ -175,7 +175,8 @@ struct LightControlSheet: View {
             }
             Spacer()
             Toggle("Power", isOn: Binding(get: { isOn }, set: {
-                model.apply(.power($0), to: ids)
+                // A room's switch leaves out plugs not chosen to switch with it (a single light's sheet doesn't).
+                model.apply(.power($0), to: roomID == nil ? ids : model.bulbs(ids).filter(\.includedInAllOff).map(\.id))
                 model.applyToHomeLights(.power($0), ids: homeLights.filter { !$0.isPlug || hub.inAllOff($0) }.map(\.id))
             }))
                 .labelsHidden()

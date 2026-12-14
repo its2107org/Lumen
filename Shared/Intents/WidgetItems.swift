@@ -19,7 +19,9 @@ struct WidgetItemEntity: AppEntity, Identifiable {
     static func all() -> [WidgetItemEntity] {
         let home = HomeStore.load()
         var items: [WidgetItemEntity] = [WidgetItemEntity(id: "room:" + RoomEntity.everywhereID, name: "All lights", kindLabel: "Room", symbol: "house.fill")]
-        for room in home.rooms where home.bulbs.contains(where: { $0.roomID == room.id }) {
+        let homeTiles = HomeTileStore.load()
+        let homeRooms = Set(homeTiles.map { $0.room.lowercased() })
+        for room in home.rooms where home.bulbs.contains(where: { $0.roomID == room.id }) || homeRooms.contains(room.name.lowercased()) {
             items.append(WidgetItemEntity(id: "room:" + room.id.uuidString, name: room.name, kindLabel: "Room", symbol: room.symbol))
         }
         func roomName(_ bulb: Bulb) -> String { home.room(bulb.roomID)?.name ?? "No room" }
@@ -27,7 +29,7 @@ struct WidgetItemEntity: AppEntity, Identifiable {
             items.append(WidgetItemEntity(id: "light:" + bulb.id, name: bulb.name,
                                           kindLabel: (bulb.kind == .plug ? "Plug · " : "Light · ") + roomName(bulb), symbol: bulb.symbol))
         }
-        for tile in HomeTileStore.load() {
+        for tile in homeTiles {
             items.append(WidgetItemEntity(id: "home:" + tile.id, name: tile.name,
                                           kindLabel: (tile.isPlug ? "Plug · " : "Light · ") + tile.room,
                                           symbol: tile.isPlug ? "powerplug.fill" : "lightbulb.fill"))

@@ -31,7 +31,7 @@ final class LightsModel {
     @ObservationIgnored private var onHomeNetwork = true
 
     /// Goes up with every change made in the app, so a slow status check can't overwrite a newer tap.
-    @ObservationIgnored private var changeCounter = 0
+    @ObservationIgnored private(set) var changeCounter = 0
     @ObservationIgnored private var lastAutoSearch = Date.distantPast
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -164,6 +164,8 @@ final class LightsModel {
             // A change the twin can't make (brightness on one that only switches, colour on a white one)
             // would just switch it on: left alone.
             guard Self.twin(twin, canTake: change) else { continue }
+            // Going through Apple Home: any direct resend of an older change to this light stops.
+            _ = Sequencer.next(for: bulb.id)
             // Switching on a light that owes its look: Apple Home gets the whole look too.
             let owesLook = bulb.state.lookPending == true && !bulb.state.on
             home.bulbs[index].state = change.applied(to: bulb)
@@ -915,6 +917,9 @@ final class LightsModel {
         // Bulbs combined into one light always get the same change.
         var changes = sendThroughHome(home.playable(home.withPartners(changes)))
         guard !changes.isEmpty else { return }
+        // A light that's off owing its look gets the whole look with whatever switches it on, and keeps
+        // owing it until a change carrying it is confirmed (the mark below is cleared only then).
+        for (id, change) in changes where change != .power(false) && bulb(id)?.state.lookPending == true { needsFullLook.insert(id) }
         // A light whose last brightness or colour change never reached it (a newer tap replaced it in
         // flight) gets its whole look when switched on, not just "on", so it can't come back as it was before.
         // The same goes for a brightness change straight after a colour one (dragging right after picking
@@ -1091,12 +1096,16 @@ final class LightsModel {
             guard let change = changes[bulb.id] else { continue }
             let next = change.applied(to: bulb)
             if confirmed[bulb.id] == nil { confirmed[bulb.id] = bulb.state }
+            // A drag that switches on a light owing its look sends the whole look every time (any one of
+            // these unchecked messages can be lost), and the final value carries it too.
+            let owed = confirmed[bulb.id]?.lookPending == true && next.on
+            if owed { needsFullLook.insert(bulb.id) }
             home.bulbs[index].state = next
             holdLook[bulb.id] = Date().addingTimeInterval(6)
             // Govee lamps aren't proven by address (they're found by their own search).
             guard bulb.reachable, claims[bulb.address] == 1,
                   LightLink.isGovee(bulb.id) || AddressProof.proven(bulb.id, at: bulb.address) else { continue }
-            pending[bulb.id] = (bulb.address, change.params(for: bulb, newState: next))
+            pending[bulb.id] = (bulb.address, owed ? next.pilotParams(for: bulb.kind) : change.params(for: bulb, newState: next))
         }
         if flushTask == nil {
             flushNow()
@@ -1215,40 +1224,56 @@ final class LightsModel {
         if let looks = mood.homeLooks { HomeHub.shared.apply(looks) }
     }
 
-    /// Flashes a light twice so you can tell which one it is.
+    /// Flashes a light twice so you can tell which one it is (not plugs: that would switch whatever is
+    /// plugged in off and on). Each step takes the light's own place in line, so it stops any older change
+    /// still being resent, and anything you do to the light meanwhile stops the flash: what you did wins
+    /// and nothing is put back over it.
     func identify(_ bulb: Bulb) {
-        guard !flashing.contains(bulb.id) else { return }
+        guard bulb.kind != .plug, !flashing.contains(bulb.id) else { return }
         flashing.insert(bulb.id)
         let original = bulb.state
         let address = bulb.address
         let kind = bulb.kind
         let id = bulb.id
-        quietUntil = Date().addingTimeInterval(5)
+        // No readings while it flashes (one would show the flash on screen).
+        quietUntil = Date().addingTimeInterval(20)
         changeCounter += 1
         Task {
-            let bright: [String: Any] = kind.hasWhiteTuning ? ["state": true, "dimming": 100, "temp": 6500] : ["state": true, "dimming": 100]
+            defer {
+                self.flashing.remove(id)
+                self.quietUntil = Date().addingTimeInterval(2)
+            }
             let govee = LightLink.isGovee(id)
+            let bright: [String: Any] = kind.hasWhiteTuning && !govee ? ["state": true, "dimming": 100, "temp": 6500] : ["state": true, "dimming": 100]
+            var mine = -1
+            /// Sends one step, unless something newer has been sent to the light since the last one.
+            func step(_ params: [String: Any], schedule: [TimeInterval] = WizLink.quickSchedule) async -> Bool {
+                if mine >= 0 && !Sequencer.isCurrent(mine, for: id) { return false }
+                mine = Sequencer.next(for: id)
+                _ = await LightLink.setPilot(params, id: id, address: address, schedule: schedule, ticket: mine)
+                return Sequencer.isCurrent(mine, for: id)
+            }
             for _ in 0..<2 {
-                if govee { GoveeLink.fire(bright, to: address, key: "flash-" + id) } else { await WizLink.setPilot(bright, on: address, key: "flash-" + id) }
+                guard await step(bright) else { return }
                 try? await Task.sleep(for: .milliseconds(govee ? 700 : 350))
-                if govee { GoveeLink.fire(["state": false], to: address, key: "flash-" + id) } else { await WizLink.setPilot(["state": false], on: address, key: "flash-" + id) }
+                guard await step(["state": false]) else { return }
                 try? await Task.sleep(for: .milliseconds(govee ? 700 : 350))
             }
-            // Put it back as it was (or as you've set it since). A light that was off is shown its own look
-            // first (a look can't be sent to a light that's off), so it never wakes later in the flash's
-            // bright cold white; and its next switch-on sends the whole look too, in case that was missed.
+            // Put it back as it was. A light that was off is shown its own look first (it ignores a look
+            // sent while it's off), so it never wakes later in the flash's cold white; its next switch-on
+            // sends the whole look too, in case that was missed.
             let restore = self.bulb(id)?.state ?? original
-            if !restore.on && kind != .plug {
+            if !restore.on {
                 var look = restore
                 look.on = true
-                _ = await LightLink.setPilot(look.pilotParams(for: kind), id: id, address: address, schedule: WizLink.patientSchedule)
-                if let index = self.home.bulbs.firstIndex(where: { $0.id == id }) {
+                look.lookPending = nil
+                guard await step(look.pilotParams(for: kind), schedule: WizLink.steadySchedule) else { return }
+                if let index = self.home.bulbs.firstIndex(where: { $0.id == id }), !self.home.bulbs[index].state.on {
                     self.home.bulbs[index].state.lookPending = true
                     self.scheduleSave()
                 }
             }
-            _ = await LightLink.setPilot(restore.pilotParams(for: kind), id: id, address: address, schedule: WizLink.patientSchedule)
-            self.flashing.remove(id)
+            _ = await step(restore.pilotParams(for: kind), schedule: WizLink.steadySchedule)
         }
     }
 

@@ -183,10 +183,28 @@ final class HomeHub: NSObject {
 
     /// Switches a plug or light on or off through Apple Home. The tile flips at once.
     /// Looks owed by Apple Home lights that were put back off (see `apply`): sent with the next switch-on.
-    @ObservationIgnored private var lookOnNextOn: [String: HomeLook] = [:]
+    /// Kept across launches; dropped once the light is seen on (it was switched on some other way).
+    @ObservationIgnored private var lookOnNextOn: [String: HomeLook] = {
+        guard let data = UserDefaults.standard.data(forKey: "lumen.homeOwedLooks") else { return [:] }
+        return (try? JSONDecoder().decode([String: HomeLook].self, from: data)) ?? [:]
+    }() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(lookOnNextOn), forKey: "lumen.homeOwedLooks") }
+    }
+
+    /// Sends a light the look it's owed, at this switch-on; owed again if it's still off a few seconds later
+    /// (the switch-on didn't go through).
+    private func sendOwedLook(_ id: String, _ look: HomeLook) {
+        lookOnNextOn[id] = nil
+        apply([id: look])
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, self.light(id)?.isOn == false, self.lookOnNextOn[id] == nil else { return }
+            self.lookOnNextOn[id] = look
+        }
+    }
 
     func setPower(_ id: String, on: Bool) {
-        if on, let look = lookOnNextOn.removeValue(forKey: id) { apply([id: look]); return }
+        if on, let look = lookOnNextOn[id] { sendOwedLook(id, look); return }
         writesSent += 1
         guard characteristic(id, HMCharacteristicTypePowerState) != nil else { return }
         update(id) { $0.isOn = on }
@@ -325,17 +343,25 @@ final class HomeHub: NSObject {
     }
 
     func setBrightness(_ id: String, _ level: Int) {
-        lookOnNextOn[id] = nil
-        writesSent += 1
         let level = min(100, max(1, level))
-        let wasOff = light(id)?.isOn == false
+        // Switched on by a brightness change while owing its look: the look comes too, at this level.
+        if var owed = lookOnNextOn[id] {
+            owed.brightness = level
+            sendOwedLook(id, owed)
+            return
+        }
+        writesSent += 1
         update(id) { $0.brightness = level; $0.isOn = true }
         write(id, HMCharacteristicTypeBrightness, level as NSNumber)
-        if wasOff { write(id, HMCharacteristicTypePowerState, true as NSNumber) }
+        // Always says "on" too: what Lumen last heard can be stale (just after launch, or changed elsewhere),
+        // and a light left off would ignore the new level.
+        write(id, HMCharacteristicTypePowerState, true as NSNumber)
     }
 
     func setColour(_ id: String, hue: Double, saturation: Double) {
-        lookOnNextOn[id] = nil
+        // A new colour replaces the owed one; the owed brightness still applies.
+        let owedLevel = lookOnNextOn.removeValue(forKey: id)?.brightness
+        defer { if let owedLevel { setBrightness(id, owedLevel) } }
         writesSent += 1
         update(id) { $0.hue = hue; $0.saturation = saturation; $0.colourActive = true; $0.isOn = true }
         write(id, HMCharacteristicTypeHue, hue as NSNumber)
@@ -344,7 +370,8 @@ final class HomeHub: NSObject {
     }
 
     func setWarmth(_ id: String, kelvin: Int) {
-        lookOnNextOn[id] = nil
+        let owedLevel = lookOnNextOn.removeValue(forKey: id)?.brightness
+        defer { if let owedLevel { setBrightness(id, owedLevel) } }
         writesSent += 1
         guard let current = light(id) else { return }
         let mireds = min(current.miredRange.upperBound, max(current.miredRange.lowerBound, 1_000_000 / max(1000, kelvin)))
@@ -453,7 +480,10 @@ final class HomeHub: NSObject {
         if !pending(for: id) { lastGood[id] = nil }
         update(id, asked: false) { light in
             switch characteristic.characteristicType {
-            case HMCharacteristicTypePowerState: light.isOn = number?.boolValue ?? light.isOn
+            case HMCharacteristicTypePowerState:
+                light.isOn = number?.boolValue ?? light.isOn
+                // Switched on some other way: the look it was owed no longer applies.
+                if light.isOn && lookOnNextOn[id] != nil { lookOnNextOn[id] = nil }
             case HMCharacteristicTypeBrightness: light.brightness = number?.intValue ?? light.brightness
             case HMCharacteristicTypeHue:
                 if let value = number?.doubleValue, value != light.hue { light.hue = value; light.colourActive = true }

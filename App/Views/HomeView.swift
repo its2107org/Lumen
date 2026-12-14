@@ -433,7 +433,7 @@ struct RoomHeader: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            PowerButton(isOn: onCount > 0) { if ScrollGuard.allowsTap { model.toggle(ids, homeLights: extra.filter { !$0.isPlug || HomeHub.shared.inAllOff($0) }.map(\.id)) } }
+            PowerButton(isOn: onCount > 0) { if ScrollGuard.allowsTap { model.toggle(lights.filter(\.includedInAllOff).map(\.id), homeLights: extra.filter { !$0.isPlug || HomeHub.shared.inAllOff($0) }.map(\.id)) } }
         }
         .contextMenu {
             QuickLooks(ids: ids, kinds: Set(lights.map(\.kind)))
@@ -537,8 +537,8 @@ struct PlugTile: View {
             Menu {
                 ForEach(model.rooms) { room in
                     Button {
-                        // Switches with the room only once Apple Home has really put it there.
-                        hub.move(plug.id, toRoomNamed: room.name) { moved in if moved { hub.setInAllOff(plug, true) } }
+                        // Whether it switches with the room stays its own choice (the toggle below).
+                        hub.move(plug.id, toRoomNamed: room.name)
                     } label: {
                         if plug.room.lowercased() == room.name.lowercased() { Label(room.name, systemImage: "checkmark") } else { Text(room.name) }
                     }
@@ -648,7 +648,9 @@ struct LightTile: View {
             if bulb.kind == .plug {
                 Toggle("Include in All off", isOn: Binding(get: { bulb.includedInAllOff }, set: { model.setInAllOff(bulb.id, $0) }))
             }
-            Button { model.identify(bulb) } label: { Label("Flash to find it", systemImage: "light.max") }
+            if bulb.kind != .plug {
+                Button { model.identify(bulb) } label: { Label("Flash to find it", systemImage: "light.max") }
+            }
             Button { newName = bulb.name; renaming = true } label: { Label("Rename", systemImage: "pencil") }
             Menu {
                 ForEach(model.rooms) { room in

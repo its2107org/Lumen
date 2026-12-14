@@ -133,7 +133,9 @@ struct BulbDetailView: View {
                     .labelsHidden()
                 }
                 Section {
-                    Button { model.identify(bulb) } label: { Label("Flash to find it", systemImage: "light.max") }
+                    if bulb.kind != .plug {
+                        Button { model.identify(bulb) } label: { Label("Flash to find it", systemImage: "light.max") }
+                    }
                 }
                 combineSection(bulb)
                 if !bulb.reachable {

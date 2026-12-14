@@ -366,15 +366,17 @@ private struct SetUpRow: View {
                         .background(Color.accentColor.opacity(0.2), in: Capsule())
                         .foregroundStyle(.tint)
                 }
-                Button {
-                    model.identify(bulb)
-                } label: {
-                    Label("Flash", systemImage: "light.max")
-                        .font(.subheadline.weight(.semibold))
+                if bulb.kind != .plug {
+                    Button {
+                        model.identify(bulb)
+                    } label: {
+                        Label("Flash", systemImage: "light.max")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
             }
             Menu {
                 ForEach(model.rooms) { room in

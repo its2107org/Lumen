@@ -44,8 +44,9 @@ struct TileInfo: Identifiable {
             status = "\(onCount) of \(total) on"
         } else {
             // A percentage only where something lit dims (not a plug on its own).
-            let dims = bulbs.contains { $0.state.on && $0.kind.hasBrightness } || extra.contains { $0.isOn && $0.dimmable }
-            status = dims && info.brightness > 0 ? "On · \(info.brightness)%" : "On"
+            let levels = bulbs.filter { $0.state.on && $0.kind.hasBrightness }.map(\.state.brightness)
+                + extra.filter { $0.isOn && $0.dimmable }.map(\.brightness)
+            status = levels.isEmpty ? "On" : "On · \(levels.reduce(0, +) / levels.count)%"
         }
         return TileInfo(id: "room:" + roomID, name: name, symbol: symbol, isOn: onCount > 0, status: status,
                         colors: info.colors, action: .room(roomID), roomID: roomID, brightness: info.brightness)
@@ -103,10 +104,11 @@ struct TileInfo: Identifiable {
         }
     }
 
+    /// Rooms with lights in them: Lumen's own, or only Apple Home lights and plugs of the same room name.
     static func rooms(home: HomeSetup, homeTiles: [HomeTile]) -> [TileInfo] {
-        RoomInfo.all(in: home).map { info in
-            room(info.id, name: info.name, symbol: info.symbol, home: home, homeTiles: homeTiles)
-        }
+        let names = Set(homeTiles.map { $0.room.lowercased() })
+        return home.rooms.filter { room in home.bulbs.contains { $0.roomID == room.id } || names.contains(room.name.lowercased()) }
+            .map { found in room(found.id.uuidString, name: found.name, symbol: found.symbol, home: home, homeTiles: homeTiles) }
     }
 
     /// Every light, room by room (or the picked ones, in order). Apple Home lights follow, then plugs.

@@ -72,7 +72,10 @@ enum HomeMatcher {
             let before = await readings(bulbs)
             let steady = bulbs.map(\.id).filter { first[$0] != nil && first[$0] == before[$0] }
             let level = light.brightness
-            hub.setBrightness(light.id, level >= 50 ? level - 6 : level + 6)
+            let nudged = level >= 50 ? level - 6 : level + 6
+            // Anything changed by Ian meanwhile (in Lumen or in Apple Home) spoils the comparison: no match then.
+            let counterBefore = model.changeCounter
+            hub.setBrightness(light.id, nudged)
             var changed: [String] = []
             for _ in 0..<8 {
                 try? await Task.sleep(for: .milliseconds(500))
@@ -80,14 +83,17 @@ enum HomeMatcher {
                 changed = steady.filter { id in after[id] != nil && after[id] != before[id] }
                 if !changed.isEmpty { break }
             }
-            // Put it back exactly as it was.
-            hub.setBrightness(light.id, level)
-            if changed.count == 1, let bulb = model.bulb(changed[0]) {
+            // Put it back exactly as it was (unless it's been changed since: that change stays).
+            let untouched = model.changeCounter == counterBefore && hub.light(light.id)?.brightness == nudged
+            if untouched { hub.setBrightness(light.id, level) }
+            if untouched, changed.count == 1, let bulb = model.bulb(changed[0]) {
                 adopt(bulb, as: light)
                 attempts[light.id] = nil
                 matched += 1
-            } else {
+            } else if untouched {
                 attempts[light.id, default: 0] += 1
+            } else {
+                break
             }
             try? await Task.sleep(for: .milliseconds(800))
         }

@@ -289,7 +289,15 @@ enum LightControl {
         var report = Report()
         let before = Dictionary(home.bulbs.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         // Bulbs combined into one light always get the same change (a scene only where it can play).
-        let changes = home.playable(home.withPartners(changes))
+        var changes = home.playable(home.withPartners(changes))
+        // A light that's off owing its look is switched on with the whole look, and checked for it.
+        for bulb in home.bulbs where bulb.state.lookPending == true && !bulb.state.on {
+            guard let change = changes[bulb.id], change != .power(false) else { continue }
+            if case .state = change { continue }
+            var look = change.applied(to: bulb)
+            look.on = true
+            changes[bulb.id] = .state(look)
+        }
         let targets = home.bulbs.filter { changes[$0.id] != nil }
         guard !targets.isEmpty else { return (home, report) }
         if showFirst {
@@ -460,7 +468,10 @@ enum LightControl {
                     // hands addresses out again), so it's asked who it is before being changed.
                     // So is any light not yet seen at this address on this Wi-Fi (once per network).
                     if !LightLink.isGovee(bulb.id) && (!bulb.reachable || !AddressProof.proven(bulb.id, at: bulb.address)) {
-                        guard let pilot = await WizLink.getPilot(bulb.address) else { return (bulb.id, newState, .noAnswer, false) }
+                        // From the app, a light that wasn't answering is asked patiently (it may be dozing), so it
+                        // isn't written off without a real try.
+                        let asked = await WizLink.send("getPilot", to: bulb.address, schedule: patient ? WizLink.patientSchedule : WizLink.readSchedule)
+                        guard let pilot = asked.reply?["result"] as? [String: Any] else { return (bulb.id, newState, .noAnswer, false) }
                         guard let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id else { return (bulb.id, newState, .noAnswer, false) }
                         AddressProof.record(bulb.id, at: bulb.address)
                     }
@@ -693,7 +704,8 @@ enum LightControl {
             let picked = Set(roomID.dropFirst(lightsPrefix.count).split(separator: ",").map(String.init))
             return home.withPartners(home.bulbs.filter { picked.contains($0.id) }.map(\.id))
         }
-        return home.bulbs.filter { $0.roomID?.uuidString == roomID }.map(\.id)
+        // A room leaves out plugs not chosen to switch with it (a plug could be running anything).
+        return home.bulbs.filter { $0.roomID?.uuidString == roomID && $0.includedInAllOff }.map(\.id)
     }
 
     static func isOn(roomID: String, in home: HomeSetup) -> Bool {
