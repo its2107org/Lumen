@@ -47,7 +47,7 @@ struct RoomInfo: Identifiable {
                         mode: lit.first?.state.mode,
                         hasColour: inRoom.isEmpty || inRoom.contains { $0.kind.hasColour },
                         hasWhiteTuning: inRoom.isEmpty || inRoom.contains { $0.kind.hasWhiteTuning },
-                        hasLights: !home.bulbs.isEmpty || !homeTiles.isEmpty)
+                        hasLights: !inRoom.isEmpty || !extra.isEmpty)
     }
 
     static func all(in home: HomeSetup) -> [RoomInfo] {

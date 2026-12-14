@@ -211,11 +211,12 @@ final class HomeHub: NSObject {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
             // Only if nothing else has been done to it since (a later change or switch-off is what counts).
-            guard let self, self.actions[id, default: 0] == sent, self.lookOnNextOn[id] == nil else { return }
+            // Nor if it was changed some other way meanwhile (the Home app, say): that stands.
+            guard let self, self.actions[id, default: 0] == sent, self.lookOnNextOn[id] == nil,
+                  self.outsideReports[id, default: 0] == heard else { return }
             if self.light(id)?.isOn == false {
                 self.lookOnNextOn[id] = look
-            } else if self.failedIDs.contains(id), retry, self.outsideReports[id, default: 0] == heard {
-                // (Not if it was changed some other way meanwhile, in the Home app say: that stands.)
+            } else if self.failedIDs.contains(id), retry {
                 // On, but part of the look (its colour, say) didn't go through: sent once more.
                 self.sendOwedLook(id, look, retry: false)
             }
@@ -1209,8 +1210,11 @@ extension HomeHub: HMAccessoryDelegate {
     nonisolated func accessory(_ accessory: HMAccessory, service: HMService, didUpdateValueFor characteristic: HMCharacteristic) {
         Task { @MainActor in
             guard let id = self.serviceID(for: characteristic) else { return }
-            self.outsideReports[id, default: 0] += 1
+            let was = self.light(id)
             self.apply(characteristic, to: id)
+            // Counted only if it really changed something and Lumen isn't writing to it (Apple Home also
+            // reports Lumen's own writes back).
+            if !self.pending(for: id), self.light(id) != was { self.outsideReports[id, default: 0] += 1 }
         }
     }
 }

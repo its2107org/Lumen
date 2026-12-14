@@ -364,6 +364,7 @@ final class LightsModel {
         startPolling()
         // Automations that couldn't be read while the phone was locked are read now.
         HomeHub.shared.reloadAutomationsIfHeld()
+        identifyUnknown()
         Task {
             try? await Task.sleep(for: .seconds(1))
             await findGovee()
@@ -606,6 +607,29 @@ final class LightsModel {
         }
     }
 
+    /// Lights added before they said what they are (no model): asked again, so a plug is known as one
+    /// (and never flashed). Once per launch per light.
+    @ObservationIgnored private var askedWhatItIs: Set<String> = []
+    private func identifyUnknown() {
+        let unknown = home.bulbs.filter { $0.model.isEmpty && !LightLink.isGovee($0.id) && !askedWhatItIs.contains($0.id) }
+        guard !unknown.isEmpty else { return }
+        askedWhatItIs.formUnion(unknown.map(\.id))
+        Task {
+            for bulb in unknown {
+                guard let system = await WizLink.request("getSystemConfig", to: bulb.address)?["result"] as? [String: Any],
+                      let mac = system["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id,
+                      let model = system["moduleName"] as? String, !model.isEmpty,
+                      let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }), home.bulbs[index].model.isEmpty else {
+                    askedWhatItIs.remove(bulb.id)
+                    continue
+                }
+                home.bulbs[index].model = model
+                home.bulbs[index].kind = LightKind(moduleName: model)
+                scheduleSave()
+            }
+        }
+    }
+
     /// Adds a found light to Lumen, reading what kind of light it is first.
     func add(_ light: WizLink.Found) async {
         guard !home.bulbs.contains(where: { $0.id == light.mac }) else { return }
@@ -648,7 +672,7 @@ final class LightsModel {
             guard let system = await WizLink.request("getSystemConfig", to: light.address)?["result"] as? [String: Any],
                   let mac = system["mac"] as? String, WizKey.normalisedMac(mac) == light.mac,
                   let model = system["moduleName"] as? String, Self.isKnownLight(model) else { return }
-            self.flashChecked(light)
+            self.flashChecked(light, model: model)
         }
     }
 
@@ -661,8 +685,8 @@ final class LightsModel {
         return kind.contains("RGB") || kind.contains("TW") || kind.contains("DW")
     }
 
-    private func flashChecked(_ light: WizLink.Found) {
-        let temp = Bulb(id: light.mac, name: "", address: light.address, kind: .colour, model: "", minKelvin: 2200,
+    private func flashChecked(_ light: WizLink.Found, model: String) {
+        let temp = Bulb(id: light.mac, name: "", address: light.address, kind: LightKind(moduleName: model), model: model, minKelvin: 2200,
                         maxKelvin: 6500, roomID: nil, state: LightState(pilot: light.pilot.mapValues { $0.base }), reachable: true, signal: nil)
         identify(temp)
     }
@@ -1012,13 +1036,13 @@ final class LightsModel {
         // How each light really was before (not a drag's look shown meanwhile), for a refusal to go back to.
         let pre = confirmed.filter { changes[$0.key] != nil }
         Task {
-            let (updated, _) = await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen) { id, result in
+            let (updated, _) = await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen, baseline: pre) { id, result in
                 Task { @MainActor in
                     if case .superseded = result, let change = changes[id], !change.isPowerOnly {
                         LightsModel.shared.needsFullLook.insert(id)
                     }
                     LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id],
-                                              before: pre[id] ?? snapshot.bulbs.first { $0.id == id }?.state)
+                                              before: pre[id] ?? snapshot.bulbs.first { $0.id == id }?.state, change: changes[id])
                 }
             }
             for bulb in updated.bulbs where changes[bulb.id] != nil {
@@ -1039,7 +1063,8 @@ final class LightsModel {
 
     /// Records how a change went for one light. Only the newest change to a light gets to update
     /// what's shown, so a slow answer to an older tap can never undo a newer one.
-    private func settle(_ id: String, _ result: LightControl.LightResult, ticket: Int, intended: LightState?, before original: LightState? = nil) {
+    private func settle(_ id: String, _ result: LightControl.LightResult, ticket: Int, intended: LightState?, before original: LightState? = nil,
+                        change: LightChange? = nil) {
         guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { return }
         let latest = Sequencer.isCurrent(ticket, for: id)
         // The "sending" mark goes once the change it belongs to is settled, whichever way.
@@ -1096,12 +1121,21 @@ final class LightsModel {
                     // It answered: it's there, and the screen shows how it really is (the change it missed, or one
                     // made some other way meanwhile). Unless it's showing what was asked, that's said on its tile.
                     self.home.bulbs[index].reachable = true
-                    let asAsked = intended.map { LightControl.matches(now, $0, change: .state($0), kind: bulb.kind) } ?? false
+                    // Judged on what was changed (a power-on isn't faulted for a brightness Lumen had wrong).
+                    let asAsked = intended.map { LightControl.matches(now, $0, change: change ?? .state($0), kind: bulb.kind) } ?? false
                     self.home.bulbs[index].issue = asAsked ? nil : .didntChange
                     if !asAsked { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
                     self.scheduleSave()
                 }
             }
+        case .changedElsewhere(let seen):
+            guard latest else { return }
+            // It took the change, then was changed some other way: shown as it is now, nothing wrong.
+            confirmed[id] = nil
+            holdLook[id] = nil
+            home.bulbs[index].state = seen
+            home.bulbs[index].issue = nil
+            home.bulbs[index].reachable = true
         case .superseded:
             break
         }
@@ -1281,7 +1315,9 @@ final class LightsModel {
     /// still being resent, and anything you do to the light meanwhile stops the flash: what you did wins
     /// and nothing is put back over it.
     func identify(_ bulb: Bulb) {
-        guard bulb.kind != .plug, !flashing.contains(bulb.id) else { return }
+        // Only a light known to be one (a device that hasn't said what it is could be a plug).
+        guard bulb.kind != .plug, LightLink.isGovee(bulb.id) || Self.isKnownLight(bulb.model),
+              !flashing.contains(bulb.id) else { return }
         flashing.insert(bulb.id)
         let original = bulb.state
         let address = bulb.address
