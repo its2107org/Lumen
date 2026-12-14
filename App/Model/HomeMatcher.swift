@@ -85,6 +85,7 @@ enum HomeMatcher {
             }
             // Put it back exactly as it was (unless it's been changed since: that change stays).
             let untouched = model.changeCounter == counterBefore && hub.light(light.id)?.brightness == nudged
+                && hub.light(light.id)?.isOn == true
             if untouched { hub.setBrightness(light.id, level) }
             if untouched, changed.count == 1, let bulb = model.bulb(changed[0]) {
                 adopt(bulb, as: light)

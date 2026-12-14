@@ -429,12 +429,17 @@ enum LightControl {
     }
 
     /// Lights whose "yes" is still being checked (the bench waits for these before judging).
+    /// Counted, so one change's check finishing doesn't clear a newer check of the same light.
     enum Verifying {
         private static let lock = NSLock()
-        nonisolated(unsafe) private static var ids: Set<String> = []
-        static func add(_ new: Set<String>) { lock.lock(); ids.formUnion(new); lock.unlock() }
-        static func remove(_ old: Set<String>) { lock.lock(); ids.subtract(old); lock.unlock() }
-        static func contains(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return ids.contains(id) }
+        nonisolated(unsafe) private static var counts: [String: Int] = [:]
+        static func add(_ new: Set<String>) { lock.lock(); for id in new { counts[id, default: 0] += 1 }; lock.unlock() }
+        static func remove(_ old: Set<String>) {
+            lock.lock()
+            for id in old { counts[id] = (counts[id] ?? 1) > 1 ? counts[id]! - 1 : nil }
+            lock.unlock()
+        }
+        static func contains(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return counts[id] != nil }
     }
 
     /// Whether a light reads back as asked. Fades take a moment, so brightness and white are allowed a margin.
@@ -449,7 +454,9 @@ enum LightControl {
         case .mode: checkBrightness = false; checkMode = true
         case .state: checkBrightness = true; checkMode = true
         }
-        if checkBrightness, kind.hasBrightness, abs(now.brightness - wanted.brightness) > 3 { return false }
+        // (A light that stops at 10% shows 10 for anything below: that's as asked, as far as it goes.)
+        if checkBrightness, kind.hasBrightness, abs(now.brightness - wanted.brightness) > 3,
+           !(wanted.brightness < 10 && now.brightness <= 10) { return false }
         guard checkMode, kind != .plug, kind != .dimmable else { return true }
         switch (now.mode, wanted.mode) {
         case (.white(let a), .white(let b)): return !kind.hasWhiteTuning || abs(a - b) <= 150
@@ -501,7 +508,8 @@ enum LightControl {
                     if !LightLink.isGovee(bulb.id) && (!bulb.reachable || !AddressProof.proven(bulb.id, at: bulb.address)) {
                         // From the app, a light that wasn't answering is asked patiently (it may be dozing), so it
                         // isn't written off without a real try.
-                        let asked = await WizLink.send("getPilot", to: bulb.address, schedule: patient ? WizLink.patientSchedule : WizLink.readSchedule)
+                        let asked = await WizLink.send("getPilot", to: bulb.address, schedule: patient ? WizLink.patientSchedule : WizLink.readSchedule,
+                                                       stopIf: { ticket.map { !Sequencer.isCurrent($0, for: bulb.id) } ?? false })
                         guard let pilot = asked.reply?["result"] as? [String: Any] else { return (bulb.id, newState, .noAnswer, false) }
                         guard let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id else { return (bulb.id, newState, .noAnswer, false) }
                         AddressProof.record(bulb.id, at: bulb.address)

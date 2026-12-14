@@ -83,7 +83,7 @@ struct HomeView: View {
                         }
                     }
                     // Plugs not in one of the rooms above (a plug in a room shows there, and switches with it).
-                    let loosePlugs = hub.plugs.filter { !roomNames.contains($0.room.lowercased()) }
+                    let loosePlugs = hub.shownPlugs.filter { !roomNames.contains($0.room.lowercased()) }
                     if !loosePlugs.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Plugs").font(.title3.weight(.semibold))
@@ -433,7 +433,8 @@ struct RoomHeader: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            PowerButton(isOn: onCount > 0) { if ScrollGuard.allowsTap { model.toggle(lights.filter(\.includedInAllOff).map(\.id), homeLights: extra.filter { !$0.isPlug || HomeHub.shared.inAllOff($0) }.map(\.id)) } }
+            // The switch shows what it switches (not a plug left out of the room's switch).
+            PowerButton(isOn: lights.contains { $0.state.on && $0.includedInAllOff } || extra.contains { $0.isOn && (!$0.isPlug || HomeHub.shared.inAllOff($0)) }) { if ScrollGuard.allowsTap { model.toggle(lights.filter(\.includedInAllOff).map(\.id), homeLights: extra.filter { !$0.isPlug || HomeHub.shared.inAllOff($0) }.map(\.id)) } }
         }
         .contextMenu {
             QuickLooks(ids: ids, kinds: Set(lights.map(\.kind)))
@@ -545,6 +546,7 @@ struct PlugTile: View {
                 }
             } label: { Label("Room", systemImage: "square.grid.2x2") }
             Toggle("Switch with its room and All off", isOn: Binding(get: { hub.inAllOff(plug) }, set: { hub.setInAllOff(plug, $0) }))
+            Button { hub.setShown(plug.id, false) } label: { Label("Hide from Lumen", systemImage: "eye.slash") }
         }
         .accessibilityLabel(plug.isOn ? "Turn off \(plug.name)" : "Turn on \(plug.name)")
     }

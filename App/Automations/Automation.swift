@@ -160,16 +160,34 @@ enum AutomationStore {
     private static let account = "list"
     nonisolated(unsafe) static var demo: [Automation]?
 
+    /// Set when the list couldn't be read (keychain locked or busy): nothing is saved until a read works,
+    /// so an empty stand-in can never be saved over the real automations.
+    private static let holdLock = NSLock()
+    nonisolated(unsafe) private static var holding = false
+    private static var holdSaves: Bool {
+        get { holdLock.lock(); defer { holdLock.unlock() }; return holding }
+        set { holdLock.lock(); holding = newValue; holdLock.unlock() }
+    }
+
     static func load() -> [Automation] {
         if let demo { return demo }
-        guard let data = SharedVault.read(service: service, account: account) ?? backup.flatMap({ try? Data(contentsOf: $0) }),
-              let items = try? JSONDecoder().decode([Lenient].self, from: data) else { return [] }
+        let data: Data?
+        switch SharedVault.readChecked(service: service, account: account) {
+        case .found(let found): data = found
+        case .missing: data = backup.flatMap { try? Data(contentsOf: $0) }
+        case .unavailable:
+            holdSaves = true
+            return []
+        }
+        holdSaves = false
+        guard let data, let items = try? JSONDecoder().decode([Lenient].self, from: data) else { return [] }
         // One unreadable entry doesn't take the others with it.
         return items.compactMap(\.value)
     }
 
     static func save(_ list: [Automation]) {
         if demo != nil { demo = list; return }
+        if holdSaves { return }
         guard let data = try? JSONEncoder().encode(list) else { return }
         if SharedVault.write(data, service: service, account: account) {
             if let backup { try? FileManager.default.removeItem(at: backup) }

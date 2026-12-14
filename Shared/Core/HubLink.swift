@@ -123,9 +123,18 @@ enum HubLink {
     static var address: String? {
         lock.lock(); defer { lock.unlock() }
         if let cached { return cached }
-        let stored = SharedVault.read(service: "lumen.hub", account: "address").flatMap { String(data: $0, encoding: .utf8) }
-        cached = .some(stored)
-        return stored
+        switch SharedVault.readChecked(service: "lumen.hub", account: "address") {
+        case .found(let data):
+            let stored = String(data: data, encoding: .utf8)
+            cached = .some(stored)
+            return stored
+        case .missing:
+            cached = .some(nil)
+            return nil
+        case .unavailable:
+            // A passing keychain fault: asked again next time, never remembered as "no hub".
+            return nil
+        }
     }
 
     /// When the hub last answered a search. A hub not seen for two weeks is no longer used.

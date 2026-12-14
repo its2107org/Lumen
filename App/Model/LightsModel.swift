@@ -474,8 +474,9 @@ final class LightsModel {
         changeCounter += 1
         for bulb in saved.bulbs {
             guard let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
-            // A light changed here a moment ago keeps that (the widget's or Siri's copy may be older).
-            if !isBusy(bulb.id) { home.bulbs[index].state = bulb.state }
+            // A light changed here a moment ago keeps all of that (the widget's or Siri's copy may be older).
+            if isBusy(bulb.id) { continue }
+            home.bulbs[index].state = bulb.state
             home.bulbs[index].reachable = bulb.reachable
             home.bulbs[index].address = bulb.address
             home.bulbs[index].issue = bulb.issue
@@ -650,6 +651,7 @@ final class LightsModel {
         flushNow()
         dragSuperseded.removeAll()
         saveTask?.cancel()
+        saveTask = nil
         HomeStore.save(home)
     }
 
@@ -791,7 +793,8 @@ final class LightsModel {
         for bulb in refreshed.bulbs {
             guard let index = merged.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
             // A light with a change on its way keeps showing that change.
-            if sending.contains(bulb.id) { continue }
+            // Still being sent, or its yes still being checked: the check decides what's shown.
+            if sending.contains(bulb.id) || LightControl.Verifying.contains(bulb.id) { continue }
             // Real WiZ lights can report their old look for a few seconds after saying yes to a change, so
             // for a while after a change the screen keeps what was sent (only reachability is updated).
             if let until = holdLook[bulb.id], Date() < until {
@@ -1304,12 +1307,18 @@ final class LightsModel {
         HomeStore.saveInBackground(home)
     }
 
+    @ObservationIgnored private var saveGeneration = 0
+
     private func scheduleSave() {
         saveTask?.cancel()
+        saveGeneration += 1
+        let generation = saveGeneration
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, let self else { return }
             HomeStore.saveInBackground(self.home)
+            // Saved: nothing waiting any more (unless a newer save was asked for meanwhile).
+            if self.saveGeneration == generation { self.saveTask = nil }
         }
     }
 

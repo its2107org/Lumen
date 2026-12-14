@@ -277,7 +277,7 @@ final class HomeHub: NSObject {
         // "All lights" also counts the plugs it switches (those chosen for All off), as setShownPower does.
         let lights = room.map { switchesWithRoom($0) }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
-        for light in lights { await readFresh(light.id) }
+        await readAllFresh(lights.map(\.id), within: 2)
         return lights.compactMap { light($0.id) }.map { .init(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
     }
 
@@ -478,6 +478,30 @@ final class HomeHub: NSObject {
 
     /// Reads one light from Apple Home; false if nothing could be read (it isn't answering).
     @discardableResult
+    /// Reads these lights all at once, for at most `seconds` (one dead light can't hold everything up:
+    /// what it last showed is used).
+    private func readAllFresh(_ ids: [String], within seconds: Double) async {
+        guard !ids.isEmpty else { return }
+        final class Once: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+        }
+        let once = Once()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Task { @MainActor in
+                await withTaskGroup(of: Void.self) { group in
+                    for id in ids { group.addTask { _ = await self.readFresh(id) } }
+                }
+                if once.claim() { continuation.resume() }
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                if once.claim() { continuation.resume() }
+            }
+        }
+    }
+
     private func readFresh(_ id: String) async -> Bool {
         guard let service = services[id] else { return false }
         var any = false
