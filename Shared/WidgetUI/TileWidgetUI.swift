@@ -27,7 +27,7 @@ struct TileInfo: Identifiable {
     // MARK: Building tiles
 
     static func room(_ roomID: String, name: String, symbol: String, home: HomeSetup, homeTiles: [HomeTile]) -> TileInfo {
-        let info = RoomInfo.make(roomID: roomID, name: name, symbol: symbol, home: home)
+        let info = RoomInfo.make(roomID: roomID, name: name, symbol: symbol, home: home, homeTiles: homeTiles)
         let ids = Set(LightControl.ids(forRoom: roomID, in: home))
         let bulbs = home.bulbs.filter { ids.contains($0.id) && $0.joinedTo == nil }
         // Apple Home lights and plugs shown in this room count too (as in the app).

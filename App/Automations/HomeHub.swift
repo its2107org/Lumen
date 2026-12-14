@@ -512,6 +512,7 @@ final class HomeHub: NSObject {
         guard let service = services[id] else { return false }
         var any = false
         for characteristic in service.characteristics where Self.watched.contains(characteristic.characteristicType) {
+            if cutoff?.isDone == true { break }
             let ok: Bool = await withCheckedContinuation { continuation in
                 characteristic.readValue { error in continuation.resume(returning: error == nil) }
             }

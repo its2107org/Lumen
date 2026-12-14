@@ -170,7 +170,7 @@ struct MoodEditor: View {
     @Environment(\.dismiss) private var dismiss
 
     /// Apple Home lights and plugs shown on the home screen.
-    private var homeLights: [HomeHub.Light] { hub.homeOnlyLights + hub.plugs }
+    private var homeLights: [HomeHub.Light] { hub.homeOnlyLights + hub.shownPlugs }
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {

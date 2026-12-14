@@ -35,11 +35,13 @@ struct RoomInfo: Identifiable {
         if colors.isEmpty && !extraLit.isEmpty { colors = [Color(red: 1, green: 0.8, blue: 0.35)] }
         // Brightness from every lit light that dims, Apple Home's included.
         let levels = lit.filter { $0.kind.hasBrightness }.map(\.state.brightness) + extraLit.filter(\.dimmable).map(\.brightness)
-        let level = levels.isEmpty ? LightControl.brightness(roomID: roomID, in: home) : levels.reduce(0, +) / levels.count
+        // Only Apple Home plugs (or lights that don't dim) on: no percentage to show (0).
+        let level = !levels.isEmpty ? levels.reduce(0, +) / levels.count
+            : (lit.isEmpty && !extraLit.isEmpty ? 0 : LightControl.brightness(roomID: roomID, in: home))
         return RoomInfo(id: roomID, name: name, symbol: symbol, isOn: !lit.isEmpty || !extraLit.isEmpty, colors: Array(colors.prefix(3)),
                         darkColour: lit.first?.state.isDarkColour ?? false,
                         brightness: level,
-                        summary: lit.first?.state.summary ?? "Off",
+                        summary: lit.first?.state.summary ?? (extraLit.isEmpty ? "Off" : "On"),
                         mode: lit.first?.state.mode,
                         hasColour: inRoom.isEmpty || inRoom.contains { $0.kind.hasColour },
                         hasWhiteTuning: inRoom.isEmpty || inRoom.contains { $0.kind.hasWhiteTuning })
@@ -108,7 +110,7 @@ struct DimmerWidgetView: View {
     let layout: DimmerLayout
 
     var body: some View {
-        if let room, !home.bulbs.isEmpty {
+        if let room, !home.bulbs.isEmpty || !HomeTileStore.load().isEmpty {
             switch layout {
             case .lockScreen: lockScreen(room)
             case .small: small(room)
@@ -242,7 +244,8 @@ struct DimmerWidgetView: View {
                 Text(room.name)
                     .font(compact ? .subheadline.weight(.semibold) : .headline)
                     .lineLimit(1)
-                Text(room.isOn ? (compact ? "\(room.brightness)%" : "\(room.brightness)% · \(room.summary)") : "Off")
+                Text(!room.isOn ? "Off" : room.brightness == 0 ? room.summary
+                     : (compact ? "\(room.brightness)%" : "\(room.brightness)% · \(room.summary)"))
                     .font(compact ? .title3.weight(.semibold) : .caption)
                     .monospacedDigit()
                     .foregroundStyle(compact ? .primary : .secondary)
