@@ -1020,10 +1020,31 @@ final class LightsModel {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         case .noAnswer:
             guard latest else { return }
-            // It may have done it and the answer got lost, so keep showing what was asked, marked as unconfirmed.
+            // It never said yes. The screen mustn't claim it did: it's asked how it really looks, and shows
+            // that; if it doesn't answer that either, it goes back to how it was, marked as not responding.
+            let fallback = confirmed[id] ?? original
             confirmed[id] = nil
+            holdLook[id] = nil
             home.bulbs[index].issue = .noAnswer
             home.bulbs[index].reachable = false
+            if let fallback { home.bulbs[index].state = fallback }
+            let bulb = home.bulbs[index]
+            Task { [weak self] in
+                guard let pilot = await LightLink.getPilot(id: bulb.id, address: bulb.address),
+                      (pilot["mac"] as? String).map({ WizKey.normalisedMac($0) == bulb.id }) ?? true else { return }
+                await MainActor.run {
+                    guard let self, Sequencer.isCurrent(ticket, for: id),
+                          let index = self.home.bulbs.firstIndex(where: { $0.id == id }) else { return }
+                    let now = LightState(pilot: pilot, fallback: self.home.bulbs[index].state)
+                    self.home.bulbs[index].state = now
+                    // It answered after all: it's there (the change it missed is shown as not made).
+                    self.home.bulbs[index].reachable = true
+                    if let intended, LightControl.matches(now, intended, change: .state(intended), kind: bulb.kind) {
+                        self.home.bulbs[index].issue = nil
+                    }
+                    self.scheduleSave()
+                }
+            }
         case .superseded:
             break
         }

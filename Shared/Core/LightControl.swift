@@ -466,8 +466,12 @@ enum LightControl {
                     }
                     // All lights at practically the same moment, so a group switches together.
                     if position > 0 { try? await Task.sleep(for: .milliseconds(2 * min(position, 12))) }
-                    // A light already known not to be answering gets a short try, so it can't hold others up.
-                    let schedule = !bulb.reachable ? WizLink.briefSchedule : (patient ? WizLink.patientSchedule : WizLink.quickSchedule)
+                    // From widgets and Siri, a light already known not to be answering gets a short try, so it
+                    // can't hold the others up. In the app (which never waits on it) every light keeps being
+                    // sent the change until it takes it: one that missed the last change mustn't get only a
+                    // few tries at the next, or a flaky light falls further and further behind.
+                    let schedule = patient ? (bulb.reachable ? WizLink.steadySchedule : WizLink.patientSchedule)
+                        : (bulb.reachable ? WizLink.quickSchedule : WizLink.briefSchedule)
                     func result(_ outcome: WizLink.Outcome, _ state: LightState, floored: Bool) -> (String, LightState, LightResult, Bool) {
                         switch outcome {
                         case .succeeded: return (bulb.id, state, .done, floored)

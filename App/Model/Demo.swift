@@ -882,6 +882,9 @@ enum RealCheck {
         /// Waits, reads every light, and runs the step's own test plus "the screen matches the light".
         func expect(_ label: String, wait: Double = 3, _ test: ([String: LightState]) -> String?) async {
             try? await Task.sleep(for: .seconds(wait))
+            // A light still being sent the change (a slow one keeps being sent it for up to 12 seconds, then is searched for) is
+            // judged once it has taken it or given up; the screen must match the light either way.
+            for _ in 0..<250 where bulbs.contains(where: { model.sending.contains($0.id) }) { try? await Task.sleep(for: .milliseconds(100)) }
             var raw = await readAll(bulbs)
             for _ in 0..<3 where raw.count < bulbs.count {
                 for (id, pilot) in await readAll(bulbs.filter { raw[$0.id] == nil }) { raw[id] = pilot }
