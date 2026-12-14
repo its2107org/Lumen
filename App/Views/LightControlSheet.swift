@@ -24,7 +24,7 @@ struct LightControlSheet: View {
     /// Apple Home lights in this room (a Matter-only lamp, say): the room's controls change them too.
     private var homeLights: [HomeHub.Light] {
         guard let roomID, let room = model.rooms.first(where: { $0.id == roomID }) else { return [] }
-        return hub.homeOnlyLights.filter { $0.room.lowercased() == room.name.lowercased() }
+        return hub.inRoom(room.name)
     }
     private var homeIDs: [String] { homeLights.map(\.id) }
     private var kinds: Set<LightKind> { Set(lights.map(\.kind)) }

@@ -50,6 +50,15 @@ final class HomeHub: NSObject {
     /// so Lumen shows and switches them this way.
     var plugs: [Light] { lights.filter(\.isPlug) }
 
+    /// Plugs shown in Lumen (not hidden with a long-press).
+    var shownPlugs: [Light] { plugs.filter { shownChoices[$0.id] != false } }
+
+    /// What a Lumen room shows from Apple Home: lights and plugs in the Apple Home room of the same name.
+    /// They switch with the room (a plug only switches; brightness and colour leave it alone).
+    func inRoom(_ name: String) -> [Light] {
+        (homeOnlyLights + shownPlugs).filter { $0.room.lowercased() == name.lowercased() }
+    }
+
     /// Whether All off (and a room-less "all lights off" from Siri or a widget) switches this plug off.
     /// A plug could be running anything, so by default only plugs named like a lamp or light are included;
     /// a long-press on the plug's tile changes it.
@@ -195,7 +204,7 @@ final class HomeHub: NSObject {
     func setShownPower(inRoom room: String?, on: Bool) async -> Outcome {
         if Demo.isDemo { return Outcome() }
         await ensureReady()
-        let chosen = room.map { name in homeOnlyLights.filter { $0.room.lowercased() == name.lowercased() } }
+        let chosen = room.map { inRoom($0) }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
         // Sent to each whatever it last showed: just after launch Apple Home's remembered state can be stale.
         return await outcome(for: chosen.map(\.id)) { for light in chosen { setPower(light.id, on: on) } }
@@ -206,7 +215,7 @@ final class HomeHub: NSObject {
     func setShownLook(inRoom room: String?, _ change: LightChange) async -> Outcome {
         if Demo.isDemo { return Outcome() }
         await ensureReady()
-        let ids = homeOnlyLights.filter { room == nil || $0.room.lowercased() == room!.lowercased() }.map(\.id)
+        let ids = (room.map { inRoom($0) } ?? homeOnlyLights).map(\.id)
         return await outcomeCounting(for: ids) { () -> [String]? in LightsModel.shared.applyToHomeLights(change, ids: ids) }
     }
 
@@ -216,7 +225,7 @@ final class HomeHub: NSObject {
         if Demo.isDemo { return [] }
         await ensureReady()
         // "All lights" also counts the plugs it switches (those chosen for All off), as setShownPower does.
-        let lights = room.map { name in homeOnlyLights.filter { $0.room.lowercased() == name.lowercased() } }
+        let lights = room.map { inRoom($0) }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
         for light in lights { await readFresh(light.id) }
         return lights.compactMap { light($0.id) }.map { .init(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }

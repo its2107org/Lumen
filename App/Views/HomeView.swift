@@ -82,11 +82,13 @@ struct HomeView: View {
                             }
                         }
                     }
-                    if !hub.plugs.isEmpty {
+                    // Plugs not in one of the rooms above (a plug in a room shows there, and switches with it).
+                    let loosePlugs = hub.plugs.filter { !roomNames.contains($0.room.lowercased()) }
+                    if !loosePlugs.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Plugs").font(.title3.weight(.semibold))
                             LazyVGrid(columns: columns, spacing: 18) {
-                                ForEach(hub.plugs) { PlugTile(plug: $0) }
+                                ForEach(loosePlugs) { PlugTile(plug: $0) }
                             }
                         }
                     }
@@ -208,7 +210,9 @@ struct HomeView: View {
                 }
                 // Lights reached through Apple Home join the room of the same name.
                 if let room {
-                    ForEach(hub.homeOnlyLights.filter { $0.room.lowercased() == room.name.lowercased() }) { HomeLightTile(light: $0) }
+                    ForEach(hub.inRoom(room.name)) { light in
+                        if light.isPlug { PlugTile(plug: light) } else { HomeLightTile(light: light) }
+                    }
                 }
             }
         }
@@ -395,7 +399,7 @@ struct RoomHeader: View {
     /// Lights from Apple Home shown in this room (same room name) count and switch with it.
     private var homeLights: [HomeHub.Light] {
         guard let room else { return [] }
-        return HomeHub.shared.homeOnlyLights.filter { $0.room.lowercased() == room.name.lowercased() }
+        return HomeHub.shared.inRoom(room.name)
     }
     private var level: Int { lit.isEmpty ? 0 : lit.map(\.state.brightness).reduce(0, +) / lit.count }
 
@@ -504,6 +508,7 @@ struct WakeUpCard: View {
 struct PlugTile: View {
     let plug: HomeHub.Light
     @State private var hub = HomeHub.shared
+    @State private var model = LightsModel.shared
 
     var body: some View {
         Button {
@@ -529,6 +534,13 @@ struct PlugTile: View {
         }
         .buttonStyle(PressableStyle())
         .contextMenu {
+            Menu {
+                ForEach(model.rooms) { room in
+                    Button { hub.move(plug.id, toRoomNamed: room.name) } label: {
+                        if plug.room.lowercased() == room.name.lowercased() { Label(room.name, systemImage: "checkmark") } else { Text(room.name) }
+                    }
+                }
+            } label: { Label("Room", systemImage: "square.grid.2x2") }
             Toggle("Include in All off", isOn: Binding(get: { hub.inAllOff(plug) }, set: { hub.setInAllOff(plug, $0) }))
         }
         .accessibilityLabel(plug.isOn ? "Turn off \(plug.name)" : "Turn on \(plug.name)")

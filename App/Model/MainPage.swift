@@ -20,8 +20,8 @@ enum MainPage {
             for bulb in model.bulbs(in: room) {
                 tiles.append(Tile(section: room.name, name: bulb.name, source: LightLink.isGovee(bulb.id) ? "Govee" : "WiZ", id: bulb.id))
             }
-            for light in homeOnly where light.room.lowercased() == room.name.lowercased() {
-                tiles.append(Tile(section: room.name, name: light.name, source: "Apple Home", id: light.id))
+            for light in hub.inRoom(room.name) {
+                tiles.append(Tile(section: room.name, name: light.name, source: light.isPlug ? "plug" : "Apple Home", id: light.id))
             }
         }
         for bulb in model.home.unassigned {
@@ -31,7 +31,7 @@ enum MainPage {
         for light in homeOnly where !shownRooms.contains(light.room.lowercased()) {
             tiles.append(Tile(section: "More lights", name: light.name, source: "Apple Home", id: light.id))
         }
-        for plug in hub.plugs {
+        for plug in hub.plugs where !shownRooms.contains(plug.room.lowercased()) {
             tiles.append(Tile(section: "Plugs", name: plug.name, source: "plug", id: plug.id))
         }
         return tiles

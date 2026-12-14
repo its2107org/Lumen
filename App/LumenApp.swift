@@ -75,7 +75,7 @@ final class Router {
     func openRoom(_ room: Room?, tab: ControlTab? = nil) {
         let model = LightsModel.shared
         let ids = model.bulbs(in: room).map(\.id)
-        let homeInRoom = room.map { room in HomeHub.shared.homeOnlyLights.contains { $0.room.lowercased() == room.name.lowercased() } } ?? false
+        let homeInRoom = room.map { !HomeHub.shared.inRoom($0.name).isEmpty } ?? false
         guard !ids.isEmpty || homeInRoom else { return }
         sheet = .lights(ids: ids, title: room?.name ?? "Other lights", roomID: room?.id, tab: tab)
     }

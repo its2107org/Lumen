@@ -368,8 +368,8 @@ final class LightCheck {
             guard !bulbs.isEmpty else { lines.append("Room \(room.name): empty (not shown)"); continue }
             lines.append("Room \(room.name):")
             for bulb in bulbs { lines.append(describe(bulb)) }
-            for light in hub.homeOnlyLights where light.room.lowercased() == room.name.lowercased() {
-                lines.append("  \(light.name) · from Apple Home · \(light.maker) · \(light.isOn ? "on \(light.brightness)%" : "off")")
+            for light in hub.inRoom(room.name) {
+                lines.append("  \(light.name) · \(light.isPlug ? "plug" : "from Apple Home") · \(light.maker) · \(light.isOn ? (light.isPlug ? "on" : "on \(light.brightness)%") : "off")")
             }
         }
         let others = model.home.unassigned
