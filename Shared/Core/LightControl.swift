@@ -361,32 +361,55 @@ enum LightControl {
             }
         }
 
-        // Double-check: ask each light that said yes how it looks now, and send again to any that
-        // didn't change, but only if no newer change to it has been made since.
+        // Double-check (the app): a "yes" isn't the end of it. A reply carries nothing to say which message it
+        // answers, and a light seen on a real bench said yes and stayed as it was. So each light that said yes
+        // is read until it looks as asked, and sent the change again every 1.2 s while it doesn't (a light can
+        // report its old look for a few seconds, so it gets up to 8 s). One that never shows it is reported as
+        // not having done it, so the screen shows how it really is.
         let accepted = home.bulbs.filter { report.results[$0.id] == .done }
-        // Widgets, Control Centre and Siri answer as soon as the lights have said yes; the app double-checks.
         if patient && !accepted.isEmpty && !WizLink.offline {
+            var unsure = Set(accepted.map(\.id))
+            Verifying.add(unsure)
+            defer { Verifying.remove(Set(accepted.map(\.id))) }
+            let deadline = Date().addingTimeInterval(8)
+            var lastSent = Date()
             try? await Task.sleep(for: .milliseconds(350))
-            let wrong = await mismatched(accepted, comparedWith: changes)
-            let stillCurrent = home.bulbs.filter { wrong.contains($0.id) && Sequencer.isCurrent(frozenTickets[$0.id] ?? -1, for: $0.id) }
-            if !stillCurrent.isEmpty {
-                let resent = await send(planned, to: stillCurrent, home: &home, patient: false, tickets: frozenTickets)
-                // A light that refused the second try is reported, not left showing as done. (A missed
-                // reply isn't: it already said yes once, and some bulbs report their old look for a few seconds.)
-                for bulb in stillCurrent where Sequencer.isCurrent(frozenTickets[bulb.id] ?? -1, for: bulb.id) {
-                    guard let result = resent[bulb.id], case .refused = result else { continue }
-                    // It said no: saved as it was before this change, not as asked.
-                    if let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }), let was = before[bulb.id] { home.bulbs[index].state = was }
-                    report.results[bulb.id] = result
-                    onResult?(bulb.id, result)
+            while !unsure.isEmpty && Date() < deadline {
+                unsure = unsure.filter { Sequencer.isCurrent(frozenTickets[$0] ?? -1, for: $0) }
+                let checking = home.bulbs.filter { unsure.contains($0.id) }
+                let seen = await looksAsAsked(checking, comparedWith: changes)
+                unsure.subtract(seen)
+                if unsure.isEmpty { break }
+                if Date().timeIntervalSince(lastSent) >= 1.2 {
+                    lastSent = Date()
+                    let again = home.bulbs.filter { unsure.contains($0.id) && Sequencer.isCurrent(frozenTickets[$0.id] ?? -1, for: $0.id) }
+                    let resent = await send(planned, to: again, home: &home, patient: false, tickets: frozenTickets)
+                    for bulb in again where Sequencer.isCurrent(frozenTickets[bulb.id] ?? -1, for: bulb.id) {
+                        guard let result = resent[bulb.id], case .refused = result else { continue }
+                        // It said no: saved as it was before this change, not as asked.
+                        if let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }), let was = before[bulb.id] { home.bulbs[index].state = was }
+                        report.results[bulb.id] = result
+                        onResult?(bulb.id, result)
+                        unsure.remove(bulb.id)
+                    }
                 }
+                try? await Task.sleep(for: .milliseconds(600))
+            }
+            for id in unsure where Sequencer.isCurrent(frozenTickets[id] ?? -1, for: id) {
+                if let index = home.bulbs.firstIndex(where: { $0.id == id }), let was = before[id] {
+                    home.bulbs[index].state = was
+                    home.bulbs[index].issue = .noAnswer
+                }
+                report.results[id] = .noAnswer
+                onResult?(id, .noAnswer)
             }
         }
         return (home, report)
     }
 
-    /// The lights that don't look the way they were just asked to (any setting that was sent).
-    private static func mismatched(_ bulbs: [Bulb], comparedWith changes: [String: LightChange]) async -> Set<String> {
+    /// The lights that read back looking the way they were just asked to (any setting that was sent).
+    /// A light that doesn't answer, or a different light at its address, isn't counted.
+    private static func looksAsAsked(_ bulbs: [Bulb], comparedWith changes: [String: LightChange]) async -> Set<String> {
         await withTaskGroup(of: String?.self) { group in
             for bulb in bulbs {
                 guard let change = changes[bulb.id] else { continue }
@@ -394,16 +417,24 @@ enum LightControl {
                 let wanted = bulb.state
                 group.addTask {
                     guard let pilot = await LightLink.getPilot(id: bulb.id, address: bulb.address) else { return nil }
-                    // A different light at this address: don't judge (the next check will find ours).
                     if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id { return nil }
                     let now = LightState(pilot: pilot, fallback: wanted)
-                    return matches(now, wanted, change: change, kind: bulb.kind) ? nil : bulb.id
+                    return matches(now, wanted, change: change, kind: bulb.kind) ? bulb.id : nil
                 }
             }
-            var wrong: Set<String> = []
-            for await id in group { if let id { wrong.insert(id) } }
-            return wrong
+            var seen: Set<String> = []
+            for await id in group { if let id { seen.insert(id) } }
+            return seen
         }
+    }
+
+    /// Lights whose "yes" is still being checked (the bench waits for these before judging).
+    enum Verifying {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var ids: Set<String> = []
+        static func add(_ new: Set<String>) { lock.lock(); ids.formUnion(new); lock.unlock() }
+        static func remove(_ old: Set<String>) { lock.lock(); ids.subtract(old); lock.unlock() }
+        static func contains(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return ids.contains(id) }
     }
 
     /// Whether a light reads back as asked. Fades take a moment, so brightness and white are allowed a margin.
