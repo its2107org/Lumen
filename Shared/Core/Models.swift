@@ -290,7 +290,30 @@ struct Bulb: Codable, Identifiable, Hashable {
     /// For a plug: whether All off (and "all lights" on/off) switches it. Unset = only if it's named like a lamp.
     var inAllOff: Bool? = nil
     /// Every light is in All off; a plug only if chosen (a plug could be running anything).
-    var includedInAllOff: Bool { kind != .plug || (inAllOff ?? AllOff.soundsLikeALight(name)) }
+    /// A WiZ device that hasn't yet said what it is (it could be a plug) is left out too, unless chosen.
+    var includedInAllOff: Bool {
+        if !isIdentified { return inAllOff == true }
+        return kind != .plug || (inAllOff ?? AllOff.soundsLikeALight(name))
+    }
+
+    /// Whether it has said what it is (WiZ model name; the Govee lamp is found by its own kind of search).
+    var isIdentified: Bool { !model.isEmpty || GoveeLink.isGovee(id) }
+
+    /// Whether Flash can be used: a light known to be one (never a plug or an unknown device).
+    var canFlash: Bool {
+        guard kind != .plug else { return false }
+        if GoveeLink.isGovee(id) { return true }
+        return Self.isKnownLight(model)
+    }
+
+    /// A WiZ module name that's positively a light (not a plug or something unknown).
+    static func isKnownLight(_ moduleName: String) -> Bool {
+        let parts = moduleName.uppercased().split(separator: "_")
+        guard parts.count > 1 else { return false }
+        let kind = parts[1]
+        if kind.contains("SOCKET") { return false }
+        return kind.contains("RGB") || kind.contains("TW") || kind.contains("DW")
+    }
 
     /// The dimmest this light goes.
     var lowestBrightness: Int { max(kind.lowestBrightness, lowFloor ?? 0) }

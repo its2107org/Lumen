@@ -368,7 +368,7 @@ private struct SetUpRow: View {
                         .background(Color.accentColor.opacity(0.2), in: Capsule())
                         .foregroundStyle(.tint)
                 }
-                if bulb.kind != .plug {
+                if bulb.canFlash {
                     Button {
                         model.identify(bulb)
                     } label: {

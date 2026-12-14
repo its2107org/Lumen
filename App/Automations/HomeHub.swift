@@ -1214,7 +1214,10 @@ extension HomeHub: HMAccessoryDelegate {
             self.apply(characteristic, to: id)
             // Counted only if it really changed something and Lumen isn't writing to it (Apple Home also
             // reports Lumen's own writes back).
-            if !self.pending(for: id), self.light(id) != was { self.outsideReports[id, default: 0] += 1 }
+            // (Per setting: a colour changed in the Home app while Lumen sets the brightness still counts.)
+            if !self.writing.contains(id + characteristic.characteristicType), self.light(id) != was {
+                self.outsideReports[id, default: 0] += 1
+            }
         }
     }
 }

@@ -389,10 +389,17 @@ enum LightControl {
             Verifying.add(unsure)
             defer { Verifying.remove(Set(accepted.map(\.id))) }
             // Each light gets 8 s from its own yes (not from the end of the slowest light's search).
-            let deadlines = Dictionary(accepted.map { ($0.id, (saidYes.at($0.id) ?? Date()).addingTimeInterval(8)) },
-                                       uniquingKeysWith: { a, _ in a })
-            var lastSent = Date()
-            try? await Task.sleep(for: .milliseconds(350))
+            // (At least 5 s from when checking starts, which can be later when another light was slow: every
+            // light is read, and sent again if need be, a few times before it's given up on.)
+            let checkingFrom = Date()
+            let deadlines = Dictionary(accepted.map { bulb in
+                (bulb.id, max((saidYes.at(bulb.id) ?? checkingFrom).addingTimeInterval(8), checkingFrom.addingTimeInterval(5)))
+            }, uniquingKeysWith: { a, _ in a })
+            var lastSent = Date.distantPast
+            // A light that said yes only just now gets a moment before its first reading.
+            if let latestYes = accepted.compactMap({ saidYes.at($0.id) }).max(), Date().timeIntervalSince(latestYes) < 0.35 {
+                try? await Task.sleep(for: .milliseconds(350))
+            }
             // Read back, light by light: as asked (done); still as before, or part way there (sent again);
             // changed some other way meanwhile, at the wall or in Apple Home (left alone: never undone, and
             // shown as it is); or a different device at its address (nothing more is sent there).
@@ -404,8 +411,6 @@ enum LightControl {
             // The last brightness read part way: a later one further from the target means someone else moved it.
             var partWay: [String: Int] = [:]
             while !unsure.isEmpty {
-                let now = Date()
-                for id in unsure where (deadlines[id] ?? now) <= now { unsure.remove(id); gaveUp.insert(id) }
                 unsure = unsure.filter { Sequencer.isCurrent(frozenTickets[$0] ?? -1, for: $0) }
                 if unsure.isEmpty { break }
                 let checking = home.bulbs.filter { unsure.contains($0.id) }
@@ -413,6 +418,8 @@ enum LightControl {
                 for (id, value) in readings {
                     var reading = value.0
                     let seen = value.1
+                    // Back where it started after being seen part way: someone else put it back.
+                    if reading == .asBefore, partWay[id] != nil { reading = .changedElsewhere }
                     if reading == .partWay, let seen, let wanted = home.bulbs.first(where: { $0.id == id })?.state {
                         if let last = partWay[id], abs(wanted.brightness - seen.brightness) > abs(wanted.brightness - last) + 3 {
                             reading = .changedElsewhere
@@ -435,6 +442,9 @@ enum LightControl {
                     case .noReading: resendable.remove(id)
                     }
                 }
+                // Out of time (after at least one reading): given up on.
+                let now = Date()
+                for id in unsure where (deadlines[id] ?? now) <= now { unsure.remove(id); gaveUp.insert(id) }
                 if unsure.isEmpty { break }
                 if Date().timeIntervalSince(lastSent) >= 1.2 {
                     lastSent = Date()
@@ -1152,10 +1162,12 @@ enum LightControl {
             let home = await powerForToggle(ids, in: saved)
             let lit = isOn(roomID: roomID, in: home)
             let turnOn = lit ? false : await !shownSnapshot(roomID, in: home).contains(where: \.on)
+            // (Every reserved place is passed on, stale ones too: a light overtaken meanwhile is then skipped,
+            // never given a fresh place that would let this older tap win.)
             let still = ids.filter { Sequencer.latest(for: $0) == reserved[$0] }
             async let shown: HomeOutcome = switchShownLights(roomID, on: turnOn, in: home, unchangedSince: homeCounts)
             var (updated, report) = await applyFromWidget(Dictionary(still.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }),
-                                                          in: home, tickets: reserved.filter { Sequencer.latest(for: $0.key) == $0.value })
+                                                          in: home, tickets: reserved)
             report.add(await shown)
             box.value = (turnOn, report)
             return (updated, report.tickets)

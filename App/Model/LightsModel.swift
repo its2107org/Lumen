@@ -676,14 +676,7 @@ final class LightsModel {
         }
     }
 
-    /// A WiZ module name that's positively a light (not a plug or something unknown).
-    static func isKnownLight(_ moduleName: String) -> Bool {
-        let parts = moduleName.uppercased().split(separator: "_")
-        guard parts.count > 1 else { return false }
-        let kind = parts[1]
-        if kind.contains("SOCKET") { return false }
-        return kind.contains("RGB") || kind.contains("TW") || kind.contains("DW")
-    }
+    static func isKnownLight(_ moduleName: String) -> Bool { Bulb.isKnownLight(moduleName) }
 
     private func flashChecked(_ light: WizLink.Found, model: String) {
         let temp = Bulb(id: light.mac, name: "", address: light.address, kind: LightKind(moduleName: model), model: model, minKelvin: 2200,
@@ -1316,8 +1309,7 @@ final class LightsModel {
     /// and nothing is put back over it.
     func identify(_ bulb: Bulb) {
         // Only a light known to be one (a device that hasn't said what it is could be a plug).
-        guard bulb.kind != .plug, LightLink.isGovee(bulb.id) || Self.isKnownLight(bulb.model),
-              !flashing.contains(bulb.id) else { return }
+        guard bulb.canFlash, !flashing.contains(bulb.id) else { return }
         flashing.insert(bulb.id)
         let original = bulb.state
         let address = bulb.address

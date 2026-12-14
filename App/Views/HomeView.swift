@@ -650,7 +650,7 @@ struct LightTile: View {
             if bulb.kind == .plug {
                 Toggle("Include in All off", isOn: Binding(get: { bulb.includedInAllOff }, set: { model.setInAllOff(bulb.id, $0) }))
             }
-            if bulb.kind != .plug {
+            if bulb.canFlash {
                 Button { model.identify(bulb) } label: { Label("Flash to find it", systemImage: "light.max") }
             }
             Button { newName = bulb.name; renaming = true } label: { Label("Rename", systemImage: "pencil") }
