@@ -188,16 +188,65 @@ enum AutomationStore {
         return items.compactMap(\.value)
     }
 
-    static func save(_ list: [Automation]) {
-        if demo != nil { demo = list; return }
-        if holdSaves { return }
-        guard let data = try? JSONEncoder().encode(list) else { return }
+    static func save(_ list: [Automation]) -> Bool {
+        if demo != nil { demo = list; return true }
+        guard !holdSaves, let data = try? JSONEncoder().encode(list) else { return false }
         if SharedVault.write(data, service: service, account: account) {
             if let backup { try? FileManager.default.removeItem(at: backup) }
-        } else if let backup {
-            try? FileManager.default.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: backup, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
         }
+        // A file can't replace a list that's still in the keychain. The next read would find the old list.
+        guard case .missing = SharedVault.readChecked(service: service, account: account), let backup else { return false }
+        do {
+            try FileManager.default.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: backup, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        } catch { return false }
+    }
+
+    /// Keep unfinished changes separate so a failed clean-up can't be lost when another automation is edited.
+    struct Replacement: Codable, Hashable {
+        let homeID: UUID
+        let id: UUID
+        let oldID: UUID?
+        let newID: UUID?
+        // A repair can itself be interrupted. Keep track of earlier unfinished copies too.
+        // Only a known legacy installation owns steps without an installation ID.
+        var installations: Set<UUID?>?
+
+        var knownIDs: Set<UUID?> {
+            // Earlier journals had just oldID and newID. A nil oldID could mean creation.
+            if let installations { return installations }
+            var ids = Set<UUID?>()
+            if let oldID { ids.insert(oldID) }
+            if let newID { ids.insert(newID) }
+            return ids
+        }
+
+        func matches(_ saved: Automation?) -> Bool {
+            guard let saved else { return true }
+            if saved.installationID == nil, let installations { return installations.contains(nil) && oldID == nil }
+            return saved.installationID == oldID || (newID != nil && saved.installationID == newID)
+        }
+    }
+
+    private static let journalKey = "lumen.automationReplacements"
+
+    static var replacements: [Replacement] {
+        guard let data = UserDefaults.standard.data(forKey: journalKey) else { return [] }
+        return (try? JSONDecoder().decode([Replacement].self, from: data)) ?? []
+    }
+
+    static func record(_ change: Replacement) {
+        var entries = replacements.filter { $0.id != change.id || $0.homeID != change.homeID }
+        entries.append(change)
+        UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: journalKey)
+    }
+
+    static func finish(_ id: UUID, in homeID: UUID) {
+        let entries = replacements.filter { $0.id != id || $0.homeID != homeID }
+        if entries.isEmpty { UserDefaults.standard.removeObject(forKey: journalKey) }
+        else { UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: journalKey) }
     }
 
     private struct Lenient: Decodable {

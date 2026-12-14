@@ -660,7 +660,7 @@ final class HomeHub: NSObject {
         if Demo.isDemo { return }
         if manager == nil { start() }
         let deadline = Date().addingTimeInterval(5)
-        while !loaded && Date() < deadline { try? await Task.sleep(for: .milliseconds(100)) }
+        while !loaded && status != .notAllowed && Date() < deadline { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
     /// The next wake-up light that's switched on, for the home screen.
@@ -740,6 +740,7 @@ final class HomeHub: NSObject {
         services = map
         lights = found.sorted { ($0.room, $0.name) < ($1.room, $1.name) }
         status = .ready
+        recoverReplacements()
         refreshPlugs()
     }
 
@@ -787,6 +788,10 @@ final class HomeHub: NSObject {
     // MARK: Saving automations
 
     private func automationFailed(_ message: String) {
+        if recovering {
+            recoveryError = message
+            return
+        }
         lastError = message
         showFailure("Apple Home")
     }
@@ -806,14 +811,96 @@ final class HomeHub: NSObject {
             if let current = self.automations.first(where: { $0.id == edit.id }) {
                 edit.enabled = current.enabled
             }
-            guard let saved = await self.install(edit) else { return }
-            if let index = self.automations.firstIndex(where: { $0.id == saved.id }) {
-                self.automations[index] = saved
-            } else {
-                self.automations.append(saved)
-            }
-            AutomationStore.save(self.automations)
+            await self.install(edit)
         }
+    }
+
+    private func store(_ list: [Automation]) -> Bool {
+        guard AutomationStore.save(list) else {
+            automationFailed("Couldn't save your automations. Try again in a moment.")
+            return false
+        }
+        automations = list
+        return true
+    }
+
+    private func store(_ automation: Automation) -> Bool {
+        var list = automations
+        if let index = list.firstIndex(where: { $0.id == automation.id }) {
+            list[index] = automation
+        } else {
+            list.append(automation)
+        }
+        return store(list)
+    }
+
+    /// Apple Home may answer several times while a change is in progress. Read the journal inside the queue.
+    @ObservationIgnored private var recoveryQueued = false
+
+    @ObservationIgnored private var attempted = Set<AutomationStore.Replacement>()
+    @ObservationIgnored private var recovering = false
+    @ObservationIgnored private var recoveryError: String?
+
+    private func recoverReplacements() {
+        guard loaded, !Demo.isDemo, !busy, !recoveryQueued, let home,
+              AutomationStore.replacements.contains(where: {
+                  $0.homeID == home.uniqueIdentifier && !attempted.contains($0)
+              }) else { return }
+        recoveryQueued = true
+        Task {
+            await queue.run { @MainActor in
+                defer { self.recoveryQueued = false }
+                guard self.loaded, self.status == .ready, let home = self.home,
+                      self.reloadAutomationsIfHeld() else { return }
+                for entry in AutomationStore.replacements where entry.homeID == home.uniqueIdentifier {
+                    guard self.home === home, self.status == .ready,
+                          self.attempted.insert(entry).inserted else { continue }
+                    // Report only the final outcome, even if the repair and its rollback both fail.
+                    self.recovering = true
+                    defer {
+                        self.recovering = false
+                        if let message = self.recoveryError { self.automationFailed(message) }
+                        self.recoveryError = nil
+                    }
+                    let saved = self.automations.first { $0.id == entry.id }
+                    guard self.canIdentify(entry, saved: saved) else {
+                        self.automationFailed("Check this automation in Apple Home. The saved steps have changed.")
+                        continue
+                    }
+                    let all = self.parts(of: entry, saved: saved, in: home)
+                    if let saved, !self.complete(saved, in: all) {
+                        await self.install(saved, repairing: all)
+                    } else {
+                        await self.reconcile(saved, id: entry.id, parts: all, in: home)
+                    }
+                }
+            }
+        }
+    }
+
+    private func canIdentify(_ entry: AutomationStore.Replacement, saved: Automation?) -> Bool {
+        guard entry.matches(saved) else { return false }
+        // Legacy names only have the short tag. Never guess between two owners.
+        if entry.knownIDs.contains(nil) || saved.map({ $0.installationID == nil }) == true {
+            return !automations.contains { $0.id != entry.id && Self.tag($0.id) == Self.tag(entry.id) }
+        }
+        return true
+    }
+
+    /// Keep any unfinished clean-up in the journal until the list and Apple Home agree.
+    private func change(for id: UUID, saved: Automation?, in home: HMHome,
+                        newID: UUID? = nil) -> AutomationStore.Replacement? {
+        let pending = AutomationStore.replacements.first { $0.id == id && $0.homeID == home.uniqueIdentifier }
+        var ids = pending?.knownIDs ?? []
+        if let saved { ids.insert(saved.installationID) }
+        if let newID { ids.insert(newID) }
+        let entry = AutomationStore.Replacement(homeID: home.uniqueIdentifier, id: id,
+                                                oldID: saved?.installationID, newID: newID, installations: ids)
+        guard canIdentify(pending ?? entry, saved: saved) else {
+            automationFailed("Check this automation in Apple Home. The saved steps have changed.")
+            return nil
+        }
+        return entry
     }
 
     /// Reads the saved automations again if they couldn't be read before. False if they still can't be.
@@ -838,44 +925,43 @@ final class HomeHub: NSObject {
             guard let index = self.automations.firstIndex(where: { $0.id == automation.id }) else { return }
             var changed = self.automations[index]
             changed.enabled = enabled
-            if !Demo.isDemo {
-                guard let home = self.home else {
-                    self.automationFailed("Apple Home isn't available right now. Try again in a moment.")
-                    return
-                }
-                let triggers = home.triggers.filter { Self.belongs($0, to: changed) }
-                // Nothing left in Apple Home and switching off: there's nothing to switch, so just record it.
-                if triggers.isEmpty && enabled {
-                    guard let saved = await self.install(changed) else { return }
-                    changed = saved
-                } else if !(await self.switchTriggers(triggers, to: enabled)) {
-                    return
-                }
+            if Demo.isDemo { _ = self.store(changed); return }
+            guard self.loaded, self.status == .ready, let home = self.home else {
+                self.automationFailed("Apple Home isn't available right now. Try again in a moment.")
+                return
             }
-            self.automations[index] = changed
-            AutomationStore.save(self.automations)
+            let previous = self.automations[index]
+            guard let entry = self.change(for: changed.id, saved: previous, in: home) else { return }
+            let all = self.parts(of: entry, saved: previous, in: home)
+            if enabled && !self.complete(changed, in: all) {
+                await self.install(changed)
+                return
+            }
+            self.busy = true
+            defer { self.busy = false }
+            AutomationStore.record(entry)
+            self.attempted.insert(entry)
+            let result = await self.reconcile(changed, id: changed.id, parts: all, in: home, switchingFrom: previous)
+            guard result != .failed else { return }
+            guard self.store(changed) else {
+                let current = all.triggers.filter { $0.name.hasPrefix(Self.prefix(previous)) }
+                if !(await self.switchTriggers(current, to: previous.enabled)) {
+                    self.automationFailed("Some steps may still be on. Check the automation in Apple Home.")
+                }
+                return
+            }
+            if result == .complete { AutomationStore.finish(entry.id, in: entry.homeID) }
         }
     }
 
-    /// Only undo switches we changed. Some steps may already have been on or off.
+    /// Try every step. If one fails, leave the ones we managed to restore alone.
     private func switchTriggers(_ triggers: [HMTrigger], to enabled: Bool) async -> Bool {
-        var changed: [HMTrigger] = []
-        do {
-            for trigger in triggers where trigger.isEnabled != enabled {
-                try await perform { trigger.enable(enabled, completionHandler: $0) }
-                changed.append(trigger)
-            }
-            return true
-        } catch {
-            var restored = true
-            for trigger in changed.reversed() {
-                do { try await perform { trigger.enable(!enabled, completionHandler: $0) } }
-                catch { restored = false }
-            }
-            automationFailed(restored ? "Apple Home couldn't change this automation. Try again in a moment."
-                                      : "Some steps may still be on. Check the automation in Apple Home.")
-            return false
+        var ok = true
+        for trigger in triggers where trigger.isEnabled != enabled {
+            do { try await perform { trigger.enable(enabled, completionHandler: $0) } }
+            catch { ok = false }
         }
+        return ok
     }
 
     func delete(_ automation: Automation) async {
@@ -888,39 +974,113 @@ final class HomeHub: NSObject {
                 return
             }
             guard let current = self.automations.first(where: { $0.id == automation.id }) else { return }
-            if !Demo.isDemo {
-                guard let home = self.home, await self.uninstall(self.parts(of: current, in: home), from: home) else {
-                    self.automationFailed("Apple Home couldn't delete this automation. Try again in a moment.")
-                    return
-                }
+            let remaining = self.automations.filter { $0.id != current.id }
+            if Demo.isDemo { _ = self.store(remaining); return }
+            guard self.loaded, self.status == .ready, let home = self.home else {
+                self.automationFailed("Apple Home isn't available right now. Try again in a moment.")
+                return
             }
-            self.automations.removeAll { $0.id == current.id }
-            AutomationStore.save(self.automations)
+            guard let entry = self.change(for: current.id, saved: current, in: home) else { return }
+            self.busy = true
+            defer { self.busy = false }
+            AutomationStore.record(entry)
+            self.attempted.insert(entry)
+            guard await self.uninstall(self.parts(of: entry, saved: current, in: home), from: home) else {
+                self.automationFailed("Apple Home couldn't delete this automation. Try again in a moment.")
+                return
+            }
+            if self.store(remaining) { AutomationStore.finish(current.id, in: home.uniqueIdentifier) }
         }
     }
 
-    private static func tag(_ automation: Automation) -> String {
-        "Lumen \(automation.id.uuidString.prefix(8))"
+    private static func tag(_ id: UUID) -> String {
+        "Lumen \(id.uuidString.prefix(8))"
     }
 
     /// How many of this automation's triggers the home hub has, and how many are switched on (for the full check).
     func registered(_ automation: Automation) -> (total: Int, enabled: Int) {
         guard let home else { return (0, 0) }
-        let mine = home.triggers.filter { Self.belongs($0, to: automation) }
+        let mine = home.triggers.filter { $0.name.hasPrefix(Self.prefix(automation)) }
         return (mine.count, mine.filter(\.isEnabled).count)
     }
 
-    private static func belongs(_ trigger: HMTrigger, to automation: Automation) -> Bool {
+    private static func prefix(_ automation: Automation) -> String {
         // Older installations have just a space and the step number after the tag.
         let suffix = automation.installationID.map { "-\($0.uuidString)" } ?? ""
-        return trigger.name.hasPrefix(tag(automation) + suffix + " ")
+        return tag(automation.id) + suffix + " "
     }
 
     private typealias Parts = (triggers: [HMTrigger], sets: [HMActionSet])
 
-    private func parts(of automation: Automation, in home: HMHome) -> Parts {
-        let tag = Self.tag(automation)
-        return (home.triggers.filter { $0.name.hasPrefix(tag) }, home.actionSets.filter { $0.name.hasPrefix(tag) })
+    private func parts(of entry: AutomationStore.Replacement, saved: Automation?, in home: HMHome) -> Parts {
+        var ids = entry.knownIDs
+        if let saved { ids.insert(saved.installationID) }
+        let prefixes = ids.map { installation in
+            Self.tag(entry.id) + (installation.map { "-\($0.uuidString)" } ?? "") + " "
+        }
+        func mine(_ name: String) -> Bool {
+            guard let prefix = prefixes.first(where: { name.hasPrefix($0) }),
+                  let step = Int(name.dropFirst(prefix.count)), step > 0 else { return false }
+            return name == prefix + String(step)
+        }
+        return (home.triggers.filter { mine($0.name) }, home.actionSets.filter { mine($0.name) })
+    }
+
+    private func complete(_ automation: Automation, in parts: Parts) -> Bool {
+        let prefix = Self.prefix(automation)
+        let count = Self.plan(for: automation).count * (automation.kind == .autoOff ? automation.lightIDs.count : 1)
+        let triggers = parts.triggers.filter { $0.name.hasPrefix(prefix) }
+        guard count > 0, triggers.count == count else { return false }
+        let names = Set((1...count).map { prefix + String($0) })
+        return Set(triggers.map(\.name)) == names && triggers.allSatisfy { trigger in
+            trigger.actionSets.contains { $0.name == trigger.name }
+        }
+    }
+
+    private enum Reconciliation { case failed, pendingCleanup, complete }
+
+    /// Switch off every other copy before starting the saved one. A new automation that was never
+    /// saved has no steps to keep.
+    @discardableResult
+    private func reconcile(_ saved: Automation?, id: UUID, parts: Parts, in home: HMHome, switchingFrom previous: Automation? = nil,
+                           stoppingForMissingLights: Bool = false) async -> Reconciliation {
+        let prefix = saved.map(Self.prefix)
+        func keep(_ name: String) -> Bool { prefix.map { name.hasPrefix($0) } ?? false }
+        let current = parts.triggers.filter { keep($0.name) }
+        let stray = parts.triggers.filter { !keep($0.name) }
+        let sets = parts.sets.filter { !keep($0.name) }
+        let off = await switchTriggers(stray, to: false)
+        let removed = await uninstall((stray, sets), from: home)
+        let enabled = saved?.enabled == true
+        if !off && !removed {
+            if !enabled { _ = await switchTriggers(current, to: false) }
+            automationFailed("Some old steps may still be on. Check the automation in Apple Home.")
+            return .failed
+        }
+        guard await switchTriggers(current, to: enabled) else {
+            // Undo a failed switch from the list, but never undo a repair.
+            if let previous, await switchTriggers(current, to: previous.enabled) {
+                automationFailed("Apple Home couldn't change this automation. Try again in a moment.")
+                return .failed
+            }
+            let on = current.filter(\.isEnabled).count
+            automationFailed("Apple Home couldn't change every step. \(on) of \(current.count) steps are on. Check the automation in Apple Home.")
+            return .failed
+        }
+        if stoppingForMissingLights, let saved {
+            // Incomplete steps can stay off. Persist that state before finishing the journal.
+            guard store(saved) else { return .failed }
+        } else if previous == nil, let saved, !complete(saved, in: parts) {
+            automationFailed("Some steps are missing. Check the automation in Apple Home.")
+            return .failed
+        }
+        // A refusal to remove steps that are already off needn't stop us saving the switch.
+        guard removed else {
+            automationFailed("The old steps are off, but Apple Home couldn't remove them all.")
+            return .pendingCleanup
+        }
+        if previous == nil { AutomationStore.finish(id, in: home.uniqueIdentifier) }
+        return .complete
     }
 
     /// Leave the actions in place if any trigger still needs them.
@@ -938,25 +1098,36 @@ final class HomeHub: NSObject {
     }
 
     /// Build the whole replacement before touching the working copy.
-    private func install(_ automation: Automation) async -> Automation? {
-        if Demo.isDemo { return automation }
-        guard let home else {
+    private func install(_ automation: Automation, repairing parts: Parts? = nil) async {
+        if Demo.isDemo { _ = store(automation); return }
+        guard loaded, status == .ready, let home else {
             automationFailed("Apple Home isn't available right now. Try again in a moment.")
-            return nil
+            return
         }
         busy = true
         defer { busy = false }
+        let previous = automations.first { $0.id == automation.id }
         // A light removed from Apple Home since is left out (it can't be chosen in the editor any more).
         var automation = automation
         automation.lightIDs = automation.lightIDs.filter { services[$0] != nil }
         let chosen = automation.lightIDs.compactMap { services[$0] }
         guard !chosen.isEmpty else {
-            automationFailed("Choose at least one light.")
-            return nil
+            if let parts, var stopped = previous {
+                // No repair is possible. Stop incomplete steps and remove any unfinished copy.
+                stopped.enabled = false
+                await reconcile(stopped, id: stopped.id, parts: parts, in: home, stoppingForMissingLights: true)
+            } else {
+                automationFailed("Choose at least one light.")
+            }
+            return
         }
-        let old = parts(of: automation, in: home)
-        let installationID = UUID()
-        let prefix = "\(Self.tag(automation))-\(installationID.uuidString) "
+        let newID = UUID()
+        guard let entry = change(for: automation.id, saved: previous, in: home, newID: newID) else { return }
+        let old = parts ?? self.parts(of: entry, saved: previous, in: home)
+        automation.installationID = newID
+        let prefix = Self.prefix(automation)
+        AutomationStore.record(entry)
+        attempted.insert(entry)
         var sets: [HMActionSet] = []
         var triggers: [HMTrigger] = []
         // Switch-off timers get a trigger per light, so switching on one light never switches on the others.
@@ -985,38 +1156,23 @@ final class HomeHub: NSObject {
                     try await perform { trigger.addActionSet(set, completionHandler: $0) }
                 }
             }
+            guard await switchTriggers(old.triggers, to: false) else { throw HMError(.genericError) }
+            if automation.enabled, !(await switchTriggers(triggers, to: true)) { throw HMError(.genericError) }
+
+            // Keep the old steps until the new list is safely saved.
+            guard store(automation) else { throw HMError(.genericError) }
         } catch {
-            if await uninstall((triggers, sets), from: home) {
-                automationFailed("Apple Home couldn't save this automation. Try again in a moment.")
-            } else {
-                automationFailed("Apple Home couldn't remove all the new steps. Check the automation in Apple Home.")
-            }
-            return nil
+            automationFailed("Couldn't save this automation. Try again in a moment.")
+            let all = (old.triggers + triggers, old.sets + sets)
+            await reconcile(previous, id: entry.id, parts: all, in: home)
+            return
         }
 
-        // The new copy is complete but switched off. Switch the old one off, then the new one on, so the two
-        // never run together; if either step fails, the old one is put back as it was and the new one removed.
-        let oldOn = old.triggers.filter(\.isEnabled)
-        guard await switchTriggers(oldOn, to: false) else {
-            if !(await uninstall((triggers, sets), from: home)) {
-                automationFailed("Apple Home couldn't finish this change. Check the automation in Apple Home.")
-            }
-            return nil
-        }
-        if automation.enabled, !(await switchTriggers(triggers, to: true)) {
-            // Back to the old version.
-            _ = await switchTriggers(oldOn, to: true)
-            if !(await uninstall((triggers, sets), from: home)) {
-                automationFailed("Apple Home couldn't finish this change. Check the automation in Apple Home.")
-            }
-            return nil
-        }
-        if !(await uninstall(old, from: home)) {
+        if await uninstall(old, from: home) {
+            AutomationStore.finish(entry.id, in: entry.homeID)
+        } else {
             automationFailed("Your changes are saved, but Apple Home couldn't remove all the old steps. They are switched off.")
         }
-        var saved = automation
-        saved.installationID = installationID
-        return saved
     }
 
     private func perform(_ body: (@escaping (Error?) -> Void) -> Void) async throws {
@@ -1200,7 +1356,10 @@ extension HomeHub: HMHomeManagerDelegate {
 
     nonisolated func homeManager(_ manager: HMHomeManager, didUpdate status: HMHomeManagerAuthorizationStatus) {
         Task { @MainActor in
-            if status.contains(.determined) { self.loaded = true }
+            if status.contains(.determined) && !status.contains(.authorized) {
+                self.status = .notAllowed
+                return
+            }
             self.refresh()
         }
     }
