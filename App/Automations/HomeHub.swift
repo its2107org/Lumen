@@ -227,7 +227,9 @@ final class HomeHub: NSObject {
         if Demo.isDemo { return Outcome() }
         await ensureReady()
         let ids = (room.map { inRoom($0) } ?? homeOnlyLights).map(\.id)
-        return await outcomeCounting(for: ids) { () -> [String]? in LightsModel.shared.applyToHomeLights(change, ids: ids) }
+        let result = await outcomeCounting(for: ids) { () -> [String]? in LightsModel.shared.applyToHomeLights(change, ids: ids) }
+        await flushWidgetCache(force: true)
+        return result
     }
 
     /// For widgets' Dimmer, Brighter and room switch: the Apple Home lights shown in a room, read fresh.
@@ -295,7 +297,9 @@ final class HomeHub: NSObject {
     func applyWhenReady(_ looks: [String: HomeLook]) async -> Outcome {
         if Demo.isDemo || looks.isEmpty { return Outcome() }
         await ensureReady()
-        return await outcome(for: Array(looks.keys)) { apply(looks) }
+        let result = await outcome(for: Array(looks.keys)) { apply(looks) }
+        await flushWidgetCache(force: true)
+        return result
     }
 
     func setBrightness(_ id: String, _ level: Int) {
@@ -473,6 +477,9 @@ final class HomeHub: NSObject {
     /// widget's own guess was written) and redraws them. Called once a widget's or Siri's change has settled.
     func flushWidgetCache(force: Bool = false) async {
         if Demo.isDemo || pretending { return }
+        // Not until Apple Home has loaded: an empty list then would wipe plugs from every widget.
+        guard status == .ready else { return }
+        cacheTask?.cancel()
         let tiles = widgetTiles
         guard force || tiles != cached else { return }
         cached = tiles
