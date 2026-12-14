@@ -647,7 +647,7 @@ struct LightTile: View {
                 Label(bulb.state.on ? "Turn off" : "Turn on", systemImage: "power")
             }
             QuickLooks(ids: [bulb.id], kinds: [bulb.kind])
-            if bulb.kind == .plug {
+            if bulb.kind.switchOnly {
                 Toggle("Include in All off", isOn: Binding(get: { bulb.includedInAllOff }, set: { model.setInAllOff(bulb.id, $0) }))
             }
             if bulb.canFlash {

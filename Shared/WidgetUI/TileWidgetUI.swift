@@ -120,7 +120,7 @@ struct TileInfo: Identifiable {
     }
 
     static func plugs(home: HomeSetup, homeTiles: [HomeTile]) -> [TileInfo] {
-        home.shownBulbs.filter { $0.kind == .plug }.map { light($0, home: home) } + homeTiles.filter(\.isPlug).map(Self.home)
+        home.shownBulbs.filter { $0.kind.switchOnly }.map { light($0, home: home) } + homeTiles.filter(\.isPlug).map(Self.home)
     }
 
     /// A room as one tile, then each of its lights and plugs.

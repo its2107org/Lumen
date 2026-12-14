@@ -167,8 +167,8 @@ struct BulbDetailView: View {
     private func combineSection(_ bulb: Bulb) -> some View {
         let partners = model.home.partners(of: bulb.id)
         // Bulbs only: a plug could be running anything, and is never switched along with a lamp.
-        let others = model.home.shownBulbs.filter { $0.id != bulb.id && !LightLink.isGovee($0.id) && $0.kind != .plug }
-        if !LightLink.isGovee(bulb.id) && bulb.kind != .plug && (!partners.isEmpty || !others.isEmpty) {
+        let others = model.home.shownBulbs.filter { $0.id != bulb.id && !LightLink.isGovee($0.id) && !$0.kind.switchOnly }
+        if !LightLink.isGovee(bulb.id) && !bulb.kind.switchOnly && (!partners.isEmpty || !others.isEmpty) {
             Section {
                 ForEach(partners) { partner in
                     HStack {

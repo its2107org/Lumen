@@ -27,7 +27,7 @@ enum LightKind: String, Codable, Hashable {
             self = .tunableWhite
         } else if identifier.contains("SOCKET") {
             self = .plug
-        } else if identifier.contains("DW") {
+        } else if identifier.contains("DW") || identifier.contains("DIM") {
             self = .dimmable
         } else {
             self = .unknown
@@ -320,7 +320,7 @@ struct Bulb: Codable, Identifiable, Hashable {
         guard parts.count > 1 else { return false }
         let kind = parts[1]
         if kind.contains("SOCKET") { return false }
-        return kind.contains("RGB") || kind.contains("TW") || kind.contains("DW")
+        return kind.contains("RGB") || kind.contains("TW") || kind.contains("DW") || kind.contains("DIM")
     }
 
     /// The dimmest this light goes.

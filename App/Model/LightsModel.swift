@@ -514,7 +514,11 @@ final class LightsModel {
             if !result.model.isEmpty {
                 home.bulbs[index].model = result.model
                 // What the light can do follows its model (a light first saved without one was taken for colour).
-                if !LightLink.isGovee(result.id), !result.model.isEmpty { home.bulbs[index].kind = LightKind(moduleName: result.model) }
+                if !LightLink.isGovee(result.id), !result.model.isEmpty {
+                    // (A model name Lumen doesn't recognise never takes away what a light could already do.)
+                    let kind = LightKind(moduleName: result.model)
+                    if kind != .unknown || home.bulbs[index].kind == .unknown { home.bulbs[index].kind = kind }
+                }
             }
             switch verdict {
             case .works, .slow, .worksWithKey:

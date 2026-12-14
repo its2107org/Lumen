@@ -27,7 +27,7 @@ struct WidgetItemEntity: AppEntity, Identifiable {
         func roomName(_ bulb: Bulb) -> String { home.room(bulb.roomID)?.name ?? "No room" }
         for bulb in home.shownBulbs.sorted(by: { (roomName($0), $0.name) < (roomName($1), $1.name) }) {
             items.append(WidgetItemEntity(id: "light:" + bulb.id, name: bulb.name,
-                                          kindLabel: (bulb.kind == .plug ? "Plug · " : "Light · ") + roomName(bulb), symbol: bulb.symbol))
+                                          kindLabel: (bulb.kind == .plug ? "Plug · " : bulb.kind == .unknown ? "Device · " : "Light · ") + roomName(bulb), symbol: bulb.symbol))
         }
         for tile in homeTiles {
             items.append(WidgetItemEntity(id: "home:" + tile.id, name: tile.name,
