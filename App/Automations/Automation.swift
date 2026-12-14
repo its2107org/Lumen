@@ -59,6 +59,14 @@ struct Automation: Codable, Identifiable, Hashable {
     var id = UUID()
     /// Keeps a switch from turning an old copy back on if Apple Home refused to remove it.
     var installationID: UUID?
+    struct Generation: Codable, Hashable {
+        let installationID: UUID?
+        var triggers: [UUID] = []
+        var sets: [UUID] = []
+    }
+    var generation: Generation?
+    /// The Apple Home home its steps were made in (unset for ones saved before this was kept).
+    var homeID: UUID?
     var kind: Kind
     var enabled = true
     /// Apple Home's own ids for the chosen lights.
@@ -77,14 +85,15 @@ struct Automation: Codable, Identifiable, Hashable {
     var onlyAfterDark = true
 
     private enum CodingKeys: String, CodingKey {
-        case id, installationID, kind, enabled, lightIDs, days, hour, minute, minutes, startBrightness, endBrightness, kelvin, onlyAfterDark
+        case id, installationID, generation, kind, enabled, lightIDs, days, hour, minute, minutes, startBrightness, endBrightness, kelvin, onlyAfterDark
     }
 
     /// Reads saved automations, filling in defaults for anything missing so a future change can't lose them.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = try c.decode(Kind.self, forKey: .kind)
-        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        id = try c.decode(UUID.self, forKey: .id)
+        generation = try c.decodeIfPresent(Generation.self, forKey: .generation)
         installationID = try c.decodeIfPresent(UUID.self, forKey: .installationID)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         lightIDs = try c.decodeIfPresent([String].self, forKey: .lightIDs) ?? []
@@ -174,18 +183,21 @@ enum AutomationStore {
 
     static func load() -> [Automation] {
         if let demo { return demo }
-        let data: Data?
+        holdSaves = true
+        let data: Data
         switch SharedVault.readChecked(service: service, account: account) {
         case .found(let found): data = found
-        case .missing: data = backup.flatMap { try? Data(contentsOf: $0) }
-        case .unavailable:
-            holdSaves = true
-            return []
+        case .missing:
+            guard let backup else { return [] }
+            do { data = try Data(contentsOf: backup) }
+            catch CocoaError.fileReadNoSuchFile { holdSaves = false; return [] }
+            catch { return [] }
+        case .unavailable: return []
         }
-        holdSaves = false
-        guard let data, let items = try? JSONDecoder().decode([Lenient].self, from: data) else { return [] }
-        // One unreadable entry doesn't take the others with it.
-        return items.compactMap(\.value)
+        guard let items = try? JSONDecoder().decode([Lenient].self, from: data) else { return [] }
+        let list = items.compactMap(\.value)
+        holdSaves = list.count != items.count || Set(list.map(\.id)).count != list.count
+        return list
     }
 
     static func save(_ list: [Automation]) -> Bool {
@@ -214,6 +226,8 @@ enum AutomationStore {
         // Only a known legacy installation owns steps without an installation ID.
         var installations: Set<UUID?>?
 
+        var generations: [Automation.Generation]?
+
         var knownIDs: Set<UUID?> {
             // Earlier journals had just oldID and newID. A nil oldID could mean creation.
             if let installations { return installations }
@@ -232,21 +246,40 @@ enum AutomationStore {
 
     private static let journalKey = "lumen.automationReplacements"
 
-    static var replacements: [Replacement] {
-        guard let data = UserDefaults.standard.data(forKey: journalKey) else { return [] }
-        return (try? JSONDecoder().decode([Replacement].self, from: data)) ?? []
+    /// Only consult the old defaults journal before the first successful Keychain commit.
+    /// Keep an encoded empty array afterwards so stale defaults cannot come back.
+    static var replacements: [Replacement]? {
+        let data: Data
+        switch SharedVault.readChecked(service: service, account: journalKey) {
+        case .unavailable: return nil
+        case .found(let found): data = found
+        case .missing:
+            guard let legacy = UserDefaults.standard.object(forKey: journalKey) else { return [] }
+            guard let legacy = legacy as? Data else { return nil }
+            data = legacy
+        }
+        guard let entries = try? JSONDecoder().decode([Replacement].self, from: data),
+              entries.allSatisfy({ entry in
+                  entries.filter { $0.homeID == entry.homeID && $0.id == entry.id }.count == 1
+              }) else { return nil }
+        return entries
     }
 
-    static func record(_ change: Replacement) {
-        var entries = replacements.filter { $0.id != change.id || $0.homeID != change.homeID }
+    private static func commit(_ entries: [Replacement]) -> Bool {
+        guard !isHolding, let data = try? JSONEncoder().encode(entries) else { return false }
+        return SharedVault.write(data, service: service, account: journalKey)
+    }
+
+    static func record(_ change: Replacement) -> Bool {
+        guard var entries = replacements else { return false }
+        entries.removeAll { $0.id == change.id && $0.homeID == change.homeID }
         entries.append(change)
-        UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: journalKey)
+        return commit(entries)
     }
 
-    static func finish(_ id: UUID, in homeID: UUID) {
-        let entries = replacements.filter { $0.id != id || $0.homeID != homeID }
-        if entries.isEmpty { UserDefaults.standard.removeObject(forKey: journalKey) }
-        else { UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: journalKey) }
+    static func finish(_ id: UUID, in homeID: UUID) -> Bool {
+        guard let entries = replacements else { return false }
+        return commit(entries.filter { $0.id != id || $0.homeID != homeID })
     }
 
     private struct Lenient: Decodable {
