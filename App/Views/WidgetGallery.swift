@@ -15,6 +15,16 @@ struct WidgetGallery: View {
                                           isOn: true, dimmable: false, brightness: 0, withRoom: true)]
                 VStack(spacing: 18) {
                     tile(width: 338, height: 158) { TileGrid(tiles: TileInfo.tiles(for: [], home: home, homeTiles: homeTiles), layout: .medium) }
+                    // The super widget: lights, a brightness row and a whites row for all lights, Open Lumen.
+                    tile(width: 338, height: 354) {
+                        let everywhere = RoomEntity.everywhereID
+                        let picks = home.bulbs.prefix(2).map { "light:" + $0.id } + ["dim:" + everywhere, "white:" + everywhere]
+                            + (home.rooms.first.map { ["room:" + $0.id.uuidString] } ?? []) + ["app:open"]
+                        TileGrid(tiles: TileInfo.tiles(for: picks, home: home, homeTiles: homeTiles), layout: .large)
+                    }
+                    tile(width: 158, height: 158) {
+                        TileGrid(tiles: TileInfo.tiles(for: ["dim:" + RoomEntity.everywhereID, "white:" + RoomEntity.everywhereID], home: home, homeTiles: homeTiles), layout: .small)
+                    }
                     // A smaller phone's widget sizes (the tightest fit).
                     HStack(spacing: 22) {
                         tile(width: 158, height: 158) { TileGrid(tiles: TileInfo.rooms(home: home, homeTiles: homeTiles), layout: .small) }

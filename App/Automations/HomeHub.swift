@@ -741,6 +741,7 @@ final class HomeHub: NSObject {
         lights = found.sorted { ($0.room, $0.name) < ($1.room, $1.name) }
         status = .ready
         recoverReplacements()
+        upgradeOldTimers()
         refreshPlugs()
     }
 
@@ -797,6 +798,19 @@ final class HomeHub: NSObject {
     }
 
     /// Only change the saved list once Apple Home has accepted the change.
+    /// "On at a set time, off after a while" used to rely on Apple Home putting the lights back by itself,
+    /// which didn't always happen. Ones set up that way get their own switch-off step, once.
+    @ObservationIgnored private var upgradedTimers = false
+    private func upgradeOldTimers() {
+        guard !upgradedTimers, !Demo.isDemo else { return }
+        let old = automations.filter { $0.kind == .timedOn && $0.minutes > 0 && registered($0).total == 1 }
+        guard !old.isEmpty else { return }
+        upgradedTimers = true
+        Task {
+            for automation in old { await save(automation) }
+        }
+    }
+
     func save(_ automation: Automation) async {
         await queue.run { @MainActor in
             await self.ensureReady()
@@ -1408,10 +1422,13 @@ final class HomeHub: NSObject {
             return steps
         case .timedOn:
             let (fire, days) = at(start)
-            return [Step(look: Look(on: true, brightness: automation.endBrightness, kelvin: automation.kelvin),
-                         events: { _ in [HMCalendarEvent(fire: fire)] },
-                         endEvents: automation.minutes > 0 ? [HMDurationEvent(duration: TimeInterval(automation.minutes * 60))] : nil,
-                         recurrences: days)]
+            let on = Step(look: Look(on: true, brightness: automation.endBrightness, kelvin: automation.kelvin),
+                          events: { _ in [HMCalendarEvent(fire: fire)] }, recurrences: days)
+            guard automation.minutes > 0 else { return [on] }
+            // The switch-off is its own step at its own time. (Apple Home's "put back after a while" was
+            // seen not to happen: the bathroom lamp stayed on after its 5:35 switch-on.)
+            let (offAt, offDays) = at(start + automation.minutes)
+            return [on, Step(look: Look(on: false), events: { _ in [HMCalendarEvent(fire: offAt)] }, recurrences: offDays)]
         case .timedOff:
             let (fire, days) = at(start)
             return [Step(look: Look(on: false), events: { _ in [HMCalendarEvent(fire: fire)] }, recurrences: days)]

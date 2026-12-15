@@ -1226,12 +1226,13 @@ enum LightControl {
     }
 
     /// For a widget tap: what a room's new brightness looks like straight away.
-    static func plannedBrightness(_ roomID: String, _ level: Int) -> [String: (on: Bool, brightness: Int?)] {
+    /// (nil level: a look change that switches them on at the level they had.)
+    static func plannedBrightness(_ roomID: String, _ level: Int?) -> [String: (on: Bool, brightness: Int?)] {
         let home = HomeStore.loadForWidget()
         var looks: [String: (on: Bool, brightness: Int?)] = [:]
         for id in home.withPartners(ids(forRoom: roomID, in: home)) {
             guard let bulb = home.bulbs.first(where: { $0.id == id }), bulb.kind.hasBrightness else { continue }
-            looks[id] = (true, max(bulb.lowestBrightness, level))
+            looks[id] = (true, level.map { max(bulb.lowestBrightness, $0) })
         }
         return looks
     }

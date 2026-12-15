@@ -360,7 +360,13 @@ struct WidgetColourIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         let mode: LightMode = kelvin > 0 ? .white(kelvin: kelvin) : .colour(red: red, green: green, blue: blue)
-        await LightControl.setRoom(roomID, .mode(mode))
+        // Shown on at once; the lights are sent the look just after.
+        let roomID = roomID
+        let looks = LightControl.plannedBrightness(roomID, nil)
+        let tap = WidgetPending.show(looks)
+        await WidgetPending.finishInBackground(clearing: Array(looks.keys), tap: tap) {
+            await LightControl.setRoom(roomID, .mode(mode))
+        }
         return .result()
     }
 }

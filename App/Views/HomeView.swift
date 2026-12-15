@@ -458,7 +458,12 @@ struct QuickLooks: View {
         }
         if kinds.contains(where: \.hasWhiteTuning) {
             Section {
-                ForEach([WhitePreset.candle, .warm, .neutral, .daylight]) { preset in
+                if kinds.contains(where: \.hasColour) {
+                    ForEach(WhitePreset.deepWarm) { shade in
+                        Button { model.apply(.mode(shade.mode), to: ids) } label: { Text(shade.name) }
+                    }
+                }
+                ForEach([WhitePreset.candle, .warm, .soft, .neutral, .daylight, .cool]) { preset in
                     Button { model.apply(.mode(.white(kelvin: preset.kelvin)), to: ids) } label: { Text(preset.name) }
                 }
             }

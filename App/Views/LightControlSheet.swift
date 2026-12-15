@@ -225,30 +225,47 @@ struct LightControlSheet: View {
                     model.applyToHomeLights(.mode(.white(kelvin: $0)), ids: homeIDs)
                 }
             )
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 14) {
+            // Warmest first: deep ambers (colour bulbs) then every white, down to cool daylight.
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 14) {
+                if kinds.contains(where: \.hasColour) || homeLights.contains(where: \.colour) {
+                    ForEach(WhitePreset.deepWarm) { shade in
+                        let selected = state.mode == shade.mode
+                        shadeButton(name: shade.name, color: shade.color, selected: selected) {
+                            let change = LightChange.mode(shade.mode)
+                            model.apply(change, to: ids)
+                            model.applyToHomeLights(change, ids: homeIDs)
+                        }
+                    }
+                }
                 ForEach(WhitePreset.allCases.filter { kelvinRange.contains($0.kelvin) || $0 == .candle || $0 == .cool }) { preset in
-                    let selected = currentKelvin.map { abs($0 - preset.kelvin) < 150 } ?? false
-                    Button {
+                    let selected = currentKelvin.map { abs($0 - preset.kelvin) < 120 } ?? false
+                    shadeButton(name: preset.name, color: Color.kelvin(preset.kelvin), selected: selected) {
                         let change = LightChange.mode(.white(kelvin: min(kelvinRange.upperBound, max(kelvinRange.lowerBound, preset.kelvin))))
                         model.apply(change, to: ids)
                         model.applyToHomeLights(change, ids: homeIDs)
-                    } label: {
-                        VStack(spacing: 8) {
-                            Circle()
-                                .fill(Color.kelvin(preset.kelvin).gradient)
-                                .frame(width: 54, height: 54)
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0.08), lineWidth: selected ? 3 : 1))
-                                .shadow(color: Color.kelvin(preset.kelvin).opacity(0.6), radius: selected ? 10 : 0)
-                            Text(preset.name)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.primary)
-                        }
                     }
-                    .buttonStyle(PressableStyle(scale: 0.9))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
         }
+    }
+
+    private func shadeButton(name: String, color: Color, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Circle()
+                    .fill(color.gradient)
+                    .frame(width: 48, height: 48)
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0.08), lineWidth: selected ? 3 : 1))
+                    .shadow(color: color.opacity(0.6), radius: selected ? 10 : 0)
+                Text(name)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+        }
+        .buttonStyle(PressableStyle(scale: 0.9))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: Lights in a room

@@ -102,7 +102,7 @@ struct HomeLightSheet: View {
     private static let swatches: [(hue: Double, saturation: Double)] = [
         (5, 90), (28, 100), (45, 85), (130, 75), (195, 100), (228, 85), (270, 80), (325, 75)
     ]
-    private static let whites = [2200, 2700, 3500, 4500, 6000]
+    private static let whites = WhitePreset.allCases.map(\.kelvin)
 
     var body: some View {
         NavigationStack {
@@ -162,17 +162,32 @@ struct HomeLightSheet: View {
         return VStack(spacing: 20) {
             KelvinSlider(value: light.kelvin, range: range, isActive: light.isOn && !light.showsColour,
                          onChange: { hub.setWarmth(id, kelvin: $0) }, onCommit: { hub.setWarmth(id, kelvin: $0) })
-            HStack {
+            // Warmest first: deep ambers (if it does colour), then every white it can make.
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 12) {
+                if light.colour {
+                    ForEach(WhitePreset.deepWarm) { shade in
+                        Button {
+                            let point = shade.hueSaturation
+                            hub.setColour(id, hue: point.hue * 360, saturation: point.saturation * 100)
+                        } label: {
+                            Circle()
+                                .fill(shade.color.gradient)
+                                .frame(width: 46, height: 46)
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.1), lineWidth: 1))
+                        }
+                        .buttonStyle(PressableStyle(scale: 0.9))
+                        .accessibilityLabel(shade.name)
+                    }
+                }
                 ForEach(Self.whites.filter { range.contains($0) }, id: \.self) { kelvin in
                     Button { hub.setWarmth(id, kelvin: kelvin) } label: {
                         Circle()
                             .fill(Color.kelvin(kelvin).gradient)
-                            .frame(width: 50, height: 50)
+                            .frame(width: 46, height: 46)
                             .overlay(Circle().strokeBorder(Color.primary.opacity(0.1), lineWidth: 1))
                     }
                     .buttonStyle(PressableStyle(scale: 0.9))
-                    .frame(maxWidth: .infinity)
-                    .accessibilityLabel("\(kelvin)K")
+                    .accessibilityLabel(WhitePreset.name(for: kelvin))
                 }
             }
         }

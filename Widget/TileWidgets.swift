@@ -130,7 +130,7 @@ struct AnythingWidget: Widget {
             TilesView(entry: entry).containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Pick and mix")
-        .description("Any rooms, lights, plugs and moods together. Hold the widget and choose Edit to pick them.")
+        .description("Any rooms, lights, plugs, moods, brightness and whites rows together. Hold the widget and choose Edit to pick them and set their order.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }

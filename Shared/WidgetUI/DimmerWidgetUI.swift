@@ -342,9 +342,13 @@ struct DimmerWidgetView: View {
         case ...2: [.warm, .daylight]
         case 3: [.candle, .warm, .daylight]
         case 4: [.candle, .warm, .neutral, .cool]
-        default: WhitePreset.allCases
+        case 5: [.candle, .warm, .soft, .neutral, .cool]
+        default: [.candle, .warm, .soft, .neutral, .daylight, .cool]
         }
-        return presets.map(Swatch.white)
+        let whites = presets.map(Swatch.white)
+        // With room for six and colour bulbs: the warmest is firelight (deeper than any white).
+        guard count >= 6, room.hasColour, let fire = WhitePreset.deepWarm.first(where: { $0.name == "Firelight" }) else { return whites }
+        return [Swatch(id: "fire", mode: fire.mode, color: fire.color)] + whites.dropLast()
     }
 
     private func colourSwatches(for room: RoomInfo, count: Int) -> [Swatch] {

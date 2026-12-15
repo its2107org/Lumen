@@ -536,17 +536,21 @@ extension Color {
 }
 
 enum WhitePreset: CaseIterable, Identifiable {
-    case candle, warm, soft, neutral, daylight, cool
+    case candle, extraWarm, warm, soft, warmNeutral, neutral, brightNeutral, daylight, coolDaylight, cool
 
     var id: Self { self }
 
     var kelvin: Int {
         switch self {
         case .candle: 2200
+        case .extraWarm: 2500
         case .warm: 2700
-        case .soft: 3200
+        case .soft: 3000
+        case .warmNeutral: 3500
         case .neutral: 4000
+        case .brightNeutral: 4500
         case .daylight: 5000
+        case .coolDaylight: 5700
         case .cool: 6500
         }
     }
@@ -554,13 +558,34 @@ enum WhitePreset: CaseIterable, Identifiable {
     var name: String {
         switch self {
         case .candle: "Candlelight"
+        case .extraWarm: "Extra warm"
         case .warm: "Warm white"
         case .soft: "Soft white"
+        case .warmNeutral: "Warm neutral"
         case .neutral: "Neutral"
+        case .brightNeutral: "Bright neutral"
         case .daylight: "Daylight"
+        case .coolDaylight: "Cool daylight"
         case .cool: "Cool white"
         }
     }
+
+    /// Warmer than any white the bulbs make, warmest first: deep ambers made with the colour channels, down
+    /// to firelight in a dark room (colour bulbs only).
+    struct DeepWarm: Identifiable, Hashable {
+        let name: String
+        let red: Int, green: Int, blue: Int
+        var id: String { name }
+        var mode: LightMode { .colour(red: red, green: green, blue: blue) }
+        var color: Color { Color(red: Double(red) / 255, green: Double(green) / 255, blue: Double(blue) / 255) }
+        /// For Apple Home lights.
+        var hueSaturation: (hue: Double, saturation: Double) { Color.hueSaturation(red: red, green: green, blue: blue) }
+    }
+    static let deepWarm = [
+        DeepWarm(name: "Ember", red: 255, green: 38, blue: 0),
+        DeepWarm(name: "Firelight", red: 255, green: 70, blue: 0),
+        DeepWarm(name: "Amber", red: 255, green: 105, blue: 8),
+    ]
 
     static func name(for kelvin: Int) -> String {
         let nearest = allCases.min { abs($0.kelvin - kelvin) < abs($1.kelvin - kelvin) } ?? .warm
@@ -570,6 +595,7 @@ enum WhitePreset: CaseIterable, Identifiable {
 
 enum ColourNamer {
     static func name(red: Int, green: Int, blue: Int) -> String {
+        if let shade = WhitePreset.deepWarm.first(where: { $0.red == red && $0.green == green && $0.blue == blue }) { return shade.name }
         let (hue, saturation) = Color.hueSaturation(red: red, green: green, blue: blue)
         if saturation < 0.15 { return "White" }
         let degrees = hue * 360
