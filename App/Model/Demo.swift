@@ -269,9 +269,11 @@ enum SelfTest {
         let downPilot = await WizLink.getPilot(bulb.address)
         if downPilot?["dimming"] as? Int != 30 { problems.append("dimmer step wrong: \(String(describing: downPilot?["dimming"]))") }
         _ = try? await WidgetColourIntent(roomID: room.id.uuidString, kelvin: 0, red: 40, green: 80, blue: 255).perform()
+        await WidgetPending.finished()
         let swatchPilot = await WizLink.getPilot(bulb.address)
         if swatchPilot?["b"] as? Int != 255 || swatchPilot?["g"] as? Int != 80 { problems.append("colour swatch not applied") }
         _ = try? await WidgetBrightnessIntent(roomID: room.id.uuidString, level: 80).perform()
+        await WidgetPending.finished()
         let levelPilot = await WizLink.getPilot(bulb.address)
         if levelPilot?["dimming"] as? Int != 80 { problems.append("brightness level not applied") }
         let info = RoomInfo.make(roomID: room.id.uuidString, name: room.name, symbol: room.symbol, home: HomeStore.load())

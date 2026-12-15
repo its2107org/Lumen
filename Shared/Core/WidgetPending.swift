@@ -157,6 +157,14 @@ enum WidgetPending {
     private static let chainLock = NSLock()
     nonisolated(unsafe) private static var last: Task<Void, Never>?
 
+    /// Waits until every tap so far has been sent (for the self-test, which checks the light afterwards).
+    static func finished() async {
+        chainLock.lock()
+        let task = last
+        chainLock.unlock()
+        await task?.value
+    }
+
     #if LUMEN_APP && canImport(UIKit)
     @MainActor final class BackgroundToken {
         var id: UIBackgroundTaskIdentifier = .invalid
