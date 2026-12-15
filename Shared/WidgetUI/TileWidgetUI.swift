@@ -405,23 +405,22 @@ struct TileGrid: View {
     }
 }
 
-/// One line for all lights, a room or one light. Brightness: minus, a row of dots that fill up to the level,
-/// plus (a dot sets that level). Colour: plain round swatches, deep ambers then warm to cool whites, the one
-/// it's at ringed.
+/// One line for all lights, a room or one light. Brightness: minus, a bar filled to the level in the
+/// lights' own colour (tapping along it sets that level), plus. Colour: plain square swatches, deep ambers
+/// then warm to cool whites, the one it's at outlined.
 struct ControlRow: View {
     let tile: TileInfo
     var layout: TileLayout = .medium
 
     static let levels = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
-    static let smallLevels = [1, 10, 25, 50, 75, 100]
-    static let whites = [2200, 2700, 3000, 4000, 5000, 6500]
-    static let smallWhites = [2200, 2700, 4000, 6500]
+    static let whites = [2200, 2700, 4000, 6500]
+    static let allWhites = [2200, 2700, 3000, 3500, 4000, 5000, 6500]
 
     private enum Swatch: Hashable { case white(Int), deep(WhitePreset.DeepWarm) }
 
     private var target: String { tile.roomID ?? RoomEntity.everywhereID }
     private var isColour: Bool { if case .whites = tile.action { true } else { false } }
-    private var steps: [Int] { layout == .small ? Self.smallLevels : Self.levels }
+    private var gap: CGFloat { layout == .small ? 4 : 6 }
 
     var body: some View {
         Group {
@@ -434,32 +433,41 @@ struct ControlRow: View {
 
     // MARK: Brightness
 
-    /// How many dots are lit: up to the nearest step to the level (none while off).
-    private var filled: Int {
-        guard tile.isOn else { return 0 }
-        guard let nearest = steps.indices.min(by: { abs(steps[$0] - tile.brightness) < abs(steps[$1] - tile.brightness) }) else { return 0 }
-        return nearest + 1
+    /// The colour the lights are showing (the swatch picked below), warm yellow if unknown.
+    private var fill: Color {
+        if let name = tile.shade, let shade = WhitePreset.deepWarm.first(where: { $0.name == name }) { return shade.color }
+        if let kelvin = tile.kelvin { return Color.kelvin(kelvin) }
+        return tile.colors.first ?? Color(red: 1, green: 0.82, blue: 0.4)
     }
 
     private var dimmer: some View {
-        let lit = filled
-        let down = lit <= 1 ? steps[0] : steps[lit - 2]
-        let up = steps[min(steps.count - 1, lit)]
-        return HStack(spacing: layout == .small ? 4 : 8) {
+        let level = tile.isOn ? tile.brightness : 0
+        let index = Self.levels.lastIndex(where: { $0 <= max(1, level) }) ?? 0
+        let down = level <= 1 ? 1 : Self.levels[max(0, (Self.levels.firstIndex(where: { $0 >= level }) ?? index) - 1)]
+        let up = tile.isOn ? Self.levels[min(Self.levels.count - 1, index + 1)] : Self.levels[0]
+        let height: CGFloat = layout == .small ? 22 : 26
+        return HStack(spacing: layout == .small ? 5 : 8) {
             stepButton("minus", level: down, label: "Dimmer")
-            HStack(spacing: 0) {
-                ForEach(steps.indices, id: \.self) { index in
-                    Button(intent: WidgetBrightnessIntent(roomID: target, level: steps[index])) {
-                        Circle()
-                            .fill(index < lit ? Color(red: 1, green: 0.78, blue: 0.23) : Color.primary.opacity(0.2))
-                            .frame(width: layout == .small ? 7 : 9, height: layout == .small ? 7 : 9)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .contentShape(Rectangle())
-                            .animation(.smooth(duration: 0.35), value: lit)
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.14))
+                    Capsule()
+                        .fill(LinearGradient(colors: [fill.opacity(0.85), fill], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: level == 0 ? 0 : max(height, geometry.size.width * CGFloat(level) / 100))
+                        .animation(.smooth(duration: 0.4), value: level)
+                    // Tapping along the bar sets that level.
+                    HStack(spacing: 0) {
+                        ForEach(Self.levels, id: \.self) { step in
+                            Button(intent: WidgetBrightnessIntent(roomID: target, level: step)) {
+                                Color.clear.contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(tile.name) \(step) percent")
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(tile.name) \(steps[index]) percent")
                 }
+                .frame(height: height)
+                .frame(maxHeight: .infinity)
             }
             stepButton("plus", level: up, label: "Brighter")
         }
@@ -480,17 +488,20 @@ struct ControlRow: View {
     // MARK: Colour
 
     private var choices: [Swatch] {
+        let deep = Array(WhitePreset.deepWarm.dropFirst())
         if layout == .small {
-            return (tile.hasColour ? [Swatch.deep(WhitePreset.deepWarm[1])] : []) + Self.smallWhites.map(Swatch.white)
+            return tile.hasColour ? [Swatch.deep(deep[0])] + Self.whites.map(Swatch.white)
+                : [2200, 2700, 3000, 4000, 6500].map(Swatch.white)
         }
-        return (tile.hasColour ? WhitePreset.deepWarm.map(Swatch.deep) : []) + Self.whites.map(Swatch.white)
+        return tile.hasColour ? deep.map(Swatch.deep) + [2200, 2700, 3000, 4000, 6500].map(Swatch.white)
+            : Self.allWhites.map(Swatch.white)
     }
 
-    /// The one ringed: the deep amber it's at, or the nearest white within reach.
+    /// The one outlined: the deep amber it's at, or the nearest white within reach.
     private var marked: Swatch? {
         guard tile.isOn else { return nil }
         if let name = tile.shade, let shade = WhitePreset.deepWarm.first(where: { $0.name == name }) { return .deep(shade) }
-        let whites = layout == .small ? Self.smallWhites : Self.whites
+        let whites = choices.compactMap { if case .white(let k) = $0 { k } else { nil } }
         guard let kelvin = tile.kelvin, let nearest = whites.min(by: { abs($0 - kelvin) < abs($1 - kelvin) }),
               abs(nearest - kelvin) <= 300 else { return nil }
         return .white(nearest)
@@ -498,37 +509,34 @@ struct ControlRow: View {
 
     private var swatches: some View {
         let picked = marked
-        return HStack(spacing: 0) {
+        return HStack(spacing: gap) {
             ForEach(choices, id: \.self) { choice in
                 swatch(choice, picked: picked == choice)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .padding(.vertical, layout == .small ? 8 : 10)
     }
 
     @ViewBuilder
     private func swatch(_ choice: Swatch, picked: Bool) -> some View {
         switch choice {
         case .white(let kelvin):
-            circle(Color.kelvin(kelvin), picked: picked, intent: WidgetColourIntent(roomID: target, kelvin: kelvin, red: 0, green: 0, blue: 0))
+            square(Color.kelvin(kelvin), picked: picked, intent: WidgetColourIntent(roomID: target, kelvin: kelvin, red: 0, green: 0, blue: 0))
                 .accessibilityLabel("\(tile.name) \(WhitePreset.name(for: kelvin))")
         case .deep(let shade):
-            circle(shade.color, picked: picked, intent: WidgetColourIntent(roomID: target, kelvin: 0, red: shade.red, green: shade.green, blue: shade.blue))
+            square(shade.color, picked: picked, intent: WidgetColourIntent(roomID: target, kelvin: 0, red: shade.red, green: shade.green, blue: shade.blue))
                 .accessibilityLabel("\(tile.name) \(shade.name)")
         }
     }
 
-    private func circle(_ color: Color, picked: Bool, intent: WidgetColourIntent) -> some View {
-        let size: CGFloat = layout == .small ? 22 : 26
-        return Button(intent: intent) {
-            Circle()
+    private func square(_ color: Color, picked: Bool, intent: WidgetColourIntent) -> some View {
+        Button(intent: intent) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(color)
-                .overlay(Circle().strokeBorder(Color.black.opacity(0.15), lineWidth: 0.5))
-                .frame(width: size, height: size)
-                .padding(3)
-                .overlay(Circle().strokeBorder(Color.primary, lineWidth: picked ? 2 : 0))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.black.opacity(0.15), lineWidth: 0.5))
+                .padding(picked ? 3 : 0)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary, lineWidth: picked ? 2 : 0))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
                 .animation(.smooth(duration: 0.35), value: picked)
         }
         .buttonStyle(.plain)
