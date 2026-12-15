@@ -804,7 +804,8 @@ final class HomeHub: NSObject {
     private func upgradeOldTimers() {
         guard !upgradedTimers, !Demo.isDemo, let home else { return }
         // Not while an interrupted change is still being put right (tried again on the next refresh).
-        guard !AutomationStore.replacements.contains(where: { $0.homeID == home.uniqueIdentifier }) else { return }
+        // (Unreadable journal: not upgraded either.)
+        guard let pending = AutomationStore.replacements, !pending.contains(where: { $0.homeID == home.uniqueIdentifier }) else { return }
         let ids = automations.filter { Self.needsOwnSwitchOff($0, registered: registered($0)) }.map(\.id)
         guard !ids.isEmpty else { return }
         upgradedTimers = true
