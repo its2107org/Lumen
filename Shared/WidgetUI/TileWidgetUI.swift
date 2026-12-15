@@ -575,7 +575,7 @@ struct TileWithDimmer: View {
     var body: some View {
         if layout == .small {
             VStack(spacing: 8) {
-                TileView(tile: tile, wide: true)
+                TileView(tile: tile, wide: true, narrow: true)
                 steps(height: nil)
             }
         } else {
