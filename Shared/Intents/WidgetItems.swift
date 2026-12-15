@@ -37,6 +37,8 @@ struct WidgetItemEntity: AppEntity, Identifiable {
         for mood in home.moods {
             items.append(WidgetItemEntity(id: "mood:" + mood.id.uuidString, name: mood.name, kindLabel: "Mood", symbol: mood.symbol))
         }
+        // A tile that opens the app (Pick and mix; a Control Centre switch ignores it).
+        items.append(WidgetItemEntity(id: "app:open", name: "Open Lumen", kindLabel: "App", symbol: "arrow.up.forward.app"))
         return items
     }
 }

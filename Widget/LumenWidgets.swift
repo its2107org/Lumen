@@ -22,7 +22,6 @@ struct LumenWidgets: WidgetBundle {
         MoodControl()
         AllOffControl()
         OpenLumenControl()
-        OpenLumenWidget()
     }
 }
 
@@ -470,50 +469,5 @@ struct OpenLumenControl: ControlWidget {
         }
         .displayName("Open Lumen")
         .description("Opens Lumen.")
-    }
-}
-
-/// A tap anywhere opens Lumen (no buttons, so the whole widget is the app's link).
-struct OpenLumenWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "LumenOpenApp", provider: OpenLumenProvider()) { _ in
-            OpenLumenView().containerBackground(.fill.tertiary, for: .widget)
-        }
-        .configurationDisplayName("Open Lumen")
-        .description("Opens Lumen.")
-        .supportedFamilies([.systemSmall, .accessoryCircular])
-    }
-}
-
-struct OpenLumenEntry: TimelineEntry { let date: Date }
-
-struct OpenLumenProvider: TimelineProvider {
-    func placeholder(in context: Context) -> OpenLumenEntry { OpenLumenEntry(date: .now) }
-    func getSnapshot(in context: Context, completion: @escaping (OpenLumenEntry) -> Void) { completion(OpenLumenEntry(date: .now)) }
-    func getTimeline(in context: Context, completion: @escaping (Timeline<OpenLumenEntry>) -> Void) {
-        completion(Timeline(entries: [OpenLumenEntry(date: .now)], policy: .never))
-    }
-}
-
-struct OpenLumenView: View {
-    @Environment(\.widgetFamily) private var family
-
-    var body: some View {
-        if family == .accessoryCircular {
-            ZStack {
-                AccessoryWidgetBackground()
-                Image(systemName: "lightbulb.2.fill").font(.title2)
-            }
-            .accessibilityLabel("Open Lumen")
-        } else {
-            VStack(spacing: 8) {
-                Image(systemName: "lightbulb.2.fill")
-                    .font(.system(size: 40, weight: .semibold))
-                    .foregroundStyle(.orange)
-                Text("Lumen").font(.headline)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityLabel("Open Lumen")
-        }
     }
 }

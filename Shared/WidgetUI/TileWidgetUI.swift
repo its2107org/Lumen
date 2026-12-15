@@ -10,6 +10,7 @@ struct TileInfo: Identifiable {
         case room(String)
         case home(String)
         case mood(String)
+        case openApp
     }
 
     let id: String
@@ -20,6 +21,7 @@ struct TileInfo: Identifiable {
     let colors: [Color]
     let action: Action
     var isMood = false
+    var isApp = false
     /// For rooms and lights: what the brightness buttons act on.
     var roomID: String?
     var brightness = 0
@@ -98,6 +100,9 @@ struct TileInfo: Identifiable {
                 return homeTiles.first { $0.id == id }.map(Self.home)
             case "mood":
                 return home.moods.first { $0.id.uuidString == id }.map(mood)
+            case "app":
+                return TileInfo(id: "app:open", name: "Lumen", symbol: "arrow.up.forward.app", isOn: false, status: "Open",
+                                colors: [.orange, .yellow], action: .openApp, isApp: true)
             default:
                 return nil
             }
@@ -160,6 +165,8 @@ struct TileButton<Label: View>: View {
             Button(intent: WidgetToggleHomeIntent(homeID: id)) { label() }.buttonStyle(.plain)
         case .mood(let id):
             Button(intent: WidgetMoodIntent(moodID: id)) { label() }.buttonStyle(.plain)
+        case .openApp:
+            Button(intent: OpenLumenIntent()) { label() }.buttonStyle(.plain)
         }
     }
 }
@@ -185,11 +192,13 @@ struct TileView: View {
                 .shadow(color: .black.opacity(glyph == .white ? 0.25 : 0), radius: 1)
         }
         .frame(width: wide ? 34 : 38, height: wide ? 34 : 38)
+        // Lit and unlit fade into each other, as Apple Home's tiles do.
+        .animation(.smooth(duration: 0.45), value: lit)
     }
 
     /// White on strong colours, dark on pale ones (cool white, pastels), grey when off.
     private var glyph: Color {
-        guard lit || tile.isMood else { return .secondary }
+        guard lit || tile.isMood || tile.isApp else { return .secondary }
         let fills = tile.colors.isEmpty ? [Color(red: 1, green: 0.78, blue: 0.3)] : tile.colors
         let resolved = fills.map { $0.resolve(in: EnvironmentValues()) }
         let light = resolved.map { 0.299 * Double($0.red) + 0.587 * Double($0.green) + 0.114 * Double($0.blue) }.reduce(0, +) / Double(resolved.count)
@@ -197,7 +206,7 @@ struct TileView: View {
     }
 
     private var iconFill: AnyShapeStyle {
-        if tile.isMood {
+        if tile.isMood || tile.isApp {
             return AnyShapeStyle(AngularGradient(colors: tile.colors + [tile.colors.first ?? .orange], center: .center))
         }
         guard lit else { return AnyShapeStyle(Color.secondary.opacity(0.22)) }
@@ -215,6 +224,9 @@ struct TileView: View {
                 .minimumScaleFactor(0.7)
             Text(tile.status)
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .contentTransition(.numericText())
+                // Shown as waiting from the moment it's tapped until the lights have answered.
+                .invalidatableContent()
                 .minimumScaleFactor(0.75)
                 .foregroundStyle(lit ? Color.black.opacity(0.55) : Color.secondary)
                 .lineLimit(1)
@@ -243,6 +255,7 @@ struct TileView: View {
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(lit ? AnyShapeStyle(Color.white.opacity(0.94)) : AnyShapeStyle(Color.primary.opacity(0.08)))
+                .animation(.smooth(duration: 0.45), value: lit)
         )
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .combine)
