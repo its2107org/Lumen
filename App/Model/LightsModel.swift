@@ -1456,6 +1456,15 @@ final class LightsModel {
         }
     }
 
+    /// Gives a light its own icon (nil: the one for its kind).
+    func setIcon(_ bulbID: String, _ icon: String?) {
+        update { home in
+            for id in [bulbID] + home.partners(of: bulbID).map(\.id) {
+                if let index = home.bulbs.firstIndex(where: { $0.id == id }) { home.bulbs[index].icon = icon }
+            }
+        }
+    }
+
     /// Chooses whether All off switches this plug.
     func setInAllOff(_ bulbID: String, _ included: Bool) {
         update { home in

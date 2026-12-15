@@ -317,6 +317,8 @@ struct Bulb: Codable, Identifiable, Hashable {
     /// Set to 10 if this light once refused a level below 10% (firmware that doesn't take it); it then
     /// stops at 10 like white-only bulbs.
     var lowFloor: Int? = nil
+    /// The icon chosen for it (a symbol from LightIcon.choices); unset = one that fits its kind.
+    var icon: String? = nil
     /// For a plug: whether All off (and "all lights" on/off) switches it. Unset = only if it's named like a lamp.
     var inAllOff: Bool? = nil
     /// Every light is in All off; a plug only if chosen (a plug could be running anything).
@@ -357,6 +359,7 @@ struct Bulb: Codable, Identifiable, Hashable {
     var kelvinRange: ClosedRange<Int> { minKelvin...max(minKelvin + 100, maxKelvin) }
 
     var symbol: String {
+        if let icon, LightIcon.choices.contains(icon) { return icon }
         switch kind {
         case .plug: "powerplug.fill"
         case .unknown: "questionmark.circle"
@@ -365,6 +368,15 @@ struct Bulb: Codable, Identifiable, Hashable {
         default: "lightbulb.fill"
         }
     }
+}
+
+/// Icons a light can be given (shown in the app and on widgets), as Apple Home offers.
+enum LightIcon {
+    static let choices = [
+        "lightbulb.fill", "lightbulb.led.fill", "lamp.table.fill", "lamp.desk.fill", "lamp.floor.fill",
+        "lamp.ceiling.fill", "light.recessed.fill", "light.cylindrical.ceiling.fill", "chandelier.fill",
+        "light.strip.2.fill", "light.panel.fill", "fan.ceiling.fill", "powerplug.fill", "bed.double.fill", "sofa.fill",
+    ]
 }
 
 struct Room: Codable, Identifiable, Hashable {

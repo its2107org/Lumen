@@ -7,7 +7,6 @@ import WidgetKit
 struct TilesEntry: TimelineEntry {
     let date: Date
     let tiles: [TileInfo]
-    var compact = false
 }
 
 extension TileLayout {
@@ -60,7 +59,7 @@ struct TilesView: View {
         case .accessoryCircular, .accessoryRectangular, .accessoryInline:
             AccessoryTileView(tile: entry.tiles.first)
         default:
-            TileGrid(tiles: entry.tiles, layout: TileLayout(family), compact: entry.compact)
+            TileGrid(tiles: entry.tiles, layout: TileLayout(family))
         }
     }
 }
@@ -121,8 +120,8 @@ struct AnyTilesProvider: AppIntentTimelineProvider {
 
     private func entry(_ configuration: AnyTilesConfiguration, preview: Bool) -> TilesEntry {
         let (home, homeTiles) = TileSource.load(preview: preview)
-        return TilesEntry(date: .now, tiles: TileInfo.tiles(for: configuration.items?.map(\.id) ?? [], home: home, homeTiles: homeTiles),
-                          compact: configuration.smallTiles)
+        return TilesEntry(date: .now, tiles: TileInfo.tiles(for: configuration.items?.map(\.id) ?? [], home: home, homeTiles: homeTiles,
+                                                            small: Set(configuration.small?.map(\.id) ?? [])))
     }
 }
 

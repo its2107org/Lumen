@@ -86,8 +86,8 @@ struct AnyTilesConfiguration: WidgetConfigurationIntent {
     @Parameter(title: "Show", description: "Rooms, lights, plugs and moods, in order.")
     var items: [WidgetItemEntity]?
 
-    @Parameter(title: "Small tiles", description: "Four across, so more fit.", default: false)
-    var smallTiles: Bool
+    @Parameter(title: "Small", description: "Which of them show as small tiles (a quarter of a row) so more fit.")
+    var small: [WidgetItemEntity]?
 
     init() {}
 }

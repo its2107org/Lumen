@@ -22,6 +22,21 @@ struct WidgetGallery: View {
                             + (home.rooms.first.map { ["room:" + $0.id.uuidString] } ?? []) + ["app:open"]
                         TileGrid(tiles: TileInfo.tiles(for: picks, home: home, homeTiles: homeTiles), layout: .large)
                     }
+                    // Big and small tiles mixed: a room big, lights and moods small, then brightness and colour rows.
+                    tile(width: 338, height: 354) {
+                        let everywhere = RoomEntity.everywhereID
+                        let lights = home.bulbs.prefix(4).map { "light:" + $0.id }
+                        let moods = home.moods.prefix(2).map { "mood:" + $0.id.uuidString }
+                        let room = home.rooms.first.map { ["room:" + $0.id.uuidString] } ?? []
+                        let picks = room + lights + moods + ["dim:" + everywhere, "white:" + everywhere]
+                        TileGrid(tiles: TileInfo.tiles(for: picks, home: home, homeTiles: homeTiles, small: Set(lights + moods)), layout: .large)
+                    }
+                    tile(width: 338, height: 158) {
+                        let everywhere = RoomEntity.everywhereID
+                        let lights = home.bulbs.prefix(2).map { "light:" + $0.id }
+                        TileGrid(tiles: TileInfo.tiles(for: ["room:" + everywhere] + lights + ["dim:" + everywhere], home: home, homeTiles: homeTiles,
+                                                       small: Set(lights)), layout: .medium)
+                    }
                     tile(width: 158, height: 158) {
                         TileGrid(tiles: TileInfo.tiles(for: ["dim:" + RoomEntity.everywhereID, "white:" + RoomEntity.everywhereID], home: home, homeTiles: homeTiles), layout: .small)
                     }

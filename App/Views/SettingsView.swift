@@ -124,6 +124,27 @@ struct BulbDetailView: View {
                     TextField("Name", text: $name)
                         .onSubmit { model.rename(bulb, to: name) }
                 }
+                Section("Icon") {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 10) {
+                        ForEach(LightIcon.choices, id: \.self) { symbol in
+                            let picked = bulb.symbol == symbol
+                            Button {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                model.setIcon(bulb.id, symbol)
+                            } label: {
+                                Image(systemName: symbol)
+                                    .font(.system(size: 20, weight: .medium))
+                                    .frame(width: 48, height: 48)
+                                    .foregroundStyle(picked ? Color.black : Color.primary)
+                                    .background(Circle().fill(picked ? AnyShapeStyle(Color(red: 1, green: 0.78, blue: 0.23)) : AnyShapeStyle(Color.primary.opacity(0.08))))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(symbol.replacingOccurrences(of: ".fill", with: "").replacingOccurrences(of: ".", with: " "))
+                            .accessibilityAddTraits(picked ? .isSelected : [])
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
                 Section("Room") {
                     Picker("Room", selection: Binding(get: { bulb.roomID }, set: { model.move(bulb.id, to: $0) })) {
                         Text("No room").tag(UUID?.none)
