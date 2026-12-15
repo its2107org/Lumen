@@ -1206,9 +1206,50 @@ enum LightControl {
         }
     }
 
+    /// For a widget tap: which way a room's switch goes, judged from what the widget shows (any light on,
+    /// Apple Home's included, means off), and what to show straight away. Keys as WidgetPending's.
+    static func plannedToggle(_ roomID: String) -> (turnOn: Bool, looks: [String: (on: Bool, brightness: Int?)]) {
+        let home = HomeStore.loadForWidget()
+        let tiles = HomeTileStore.loadForWidget()
+        let lights = home.withPartners(ids(forRoom: roomID, in: home))
+        let shown: [HomeTile]
+        switch shownRoom(roomID, in: home) {
+        case .some(nil): shown = tiles.filter(\.withRoom)
+        case .some(let name?): shown = tiles.filter { $0.withRoom && $0.room.lowercased() == name.lowercased() }
+        case .none: shown = []
+        }
+        let lit = home.bulbs.contains { lights.contains($0.id) && $0.state.on } || shown.contains(where: \.isOn)
+        var looks: [String: (on: Bool, brightness: Int?)] = [:]
+        for id in lights { looks[id] = (!lit, nil) }
+        for tile in shown { looks["home:" + tile.id] = (!lit, nil) }
+        return (!lit, looks)
+    }
+
+    /// For a widget tap: what a room's new brightness looks like straight away.
+    static func plannedBrightness(_ roomID: String, _ level: Int) -> [String: (on: Bool, brightness: Int?)] {
+        let home = HomeStore.loadForWidget()
+        var looks: [String: (on: Bool, brightness: Int?)] = [:]
+        for id in home.withPartners(ids(forRoom: roomID, in: home)) {
+            guard let bulb = home.bulbs.first(where: { $0.id == id }), bulb.kind.hasBrightness else { continue }
+            looks[id] = (true, max(bulb.lowestBrightness, level))
+        }
+        return looks
+    }
+
+    /// For a widget tap: how a mood looks straight away.
+    static func plannedMood(_ moodID: String) -> [String: (on: Bool, brightness: Int?)] {
+        let home = HomeStore.loadForWidget()
+        guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return [:] }
+        var looks: [String: (on: Bool, brightness: Int?)] = [:]
+        for (id, look) in mood.settings { looks[id] = (look.on, look.on ? look.brightness : nil) }
+        for (id, look) in mood.homeLooks ?? [:] { looks["home:" + id] = (look.on, look.on ? look.brightness : nil) }
+        return looks
+    }
+
     /// Switches a room off if any light is on, including those shown from Apple Home.
     @discardableResult
-    static func toggleRoom(_ roomID: String) async -> (on: Bool, report: Report) {
+    /// `decided`: the direction a widget already showed (it isn't asked again; the lights aren't read first).
+    static func toggleRoom(_ roomID: String, decided: Bool? = nil) async -> (on: Bool, report: Report) {
         let box = Box((false, Report()))
         await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }) { saved in
             let ids = ids(forRoom: roomID, in: saved)
@@ -1216,9 +1257,14 @@ enum LightControl {
             // asked (All off from the app or another widget) wins, and this tap leaves that light alone.
             let reserved = Dictionary(saved.withPartners(ids).map { ($0, Sequencer.next(for: $0)) }, uniquingKeysWith: { a, _ in a })
             let homeCounts = await homeActionCounts()
-            let home = await powerForToggle(ids, in: saved)
-            let lit = isOn(roomID: roomID, in: home)
-            let turnOn = lit ? false : await !shownSnapshot(roomID, in: home).contains(where: \.on)
+            let home = decided == nil ? await powerForToggle(ids, in: saved) : saved
+            let turnOn: Bool
+            if let decided {
+                turnOn = decided
+            } else {
+                let lit = isOn(roomID: roomID, in: home)
+                turnOn = lit ? false : await !shownSnapshot(roomID, in: home).contains(where: \.on)
+            }
             // (Every reserved place is passed on, stale ones too: a light overtaken meanwhile is then skipped,
             // never given a fresh place that would let this older tap win.)
             let still = ids.filter { Sequencer.latest(for: $0) == reserved[$0] }

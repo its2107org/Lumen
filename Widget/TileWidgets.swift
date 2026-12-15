@@ -26,9 +26,9 @@ enum TileSource {
                                        dimmable: false, brightness: 0, withRoom: true)]
 
     static func load(preview: Bool) -> (HomeSetup, [HomeTile]) {
-        let home = HomeStore.load()
+        let home = HomeStore.loadForWidget()
         if home.bulbs.isEmpty && preview { return (WidgetSample.home, samplePlugs) }
-        return (home, HomeTileStore.load())
+        return (home, HomeTileStore.loadForWidget())
     }
 
 }
@@ -334,8 +334,8 @@ struct ItemControlProvider: AppIntentControlValueProvider {
 
     func currentValue(configuration: ItemControlConfiguration) async throws -> ItemControlValue {
         guard let item = configuration.item else { return ItemControlValue(isOn: false, item: nil) }
-        let home = HomeStore.load()
-        let tile = TileInfo.tiles(for: [item.id], home: home, homeTiles: HomeTileStore.load()).first
+        let home = HomeStore.loadForWidget()
+        let tile = TileInfo.tiles(for: [item.id], home: home, homeTiles: HomeTileStore.loadForWidget()).first
         return ItemControlValue(isOn: tile?.isOn ?? false, item: item)
     }
 }

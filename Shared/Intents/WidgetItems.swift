@@ -95,7 +95,17 @@ struct WidgetToggleHomeIntent: LiveActivityIntent {
     init(homeID: String) { self.homeID = homeID }
 
     func perform() async throws -> some IntentResult {
-        await Self.switchPower(homeID)
+        // Shown switched at once (from what the widget shows); Apple Home is told just after.
+        let homeID = homeID
+        guard let tile = HomeTileStore.loadForWidget().first(where: { $0.id == homeID }) else {
+            await Self.switchPower(homeID)
+            return .result()
+        }
+        let on = !tile.isOn
+        let tap = WidgetPending.show(["home:" + homeID: (on, nil)])
+        await WidgetPending.finishInBackground(clearing: ["home:" + homeID], tap: tap) {
+            await Self.switchPower(homeID, to: on)
+        }
         return .result()
     }
 

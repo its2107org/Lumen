@@ -36,12 +36,12 @@ struct HomeProvider: TimelineProvider {
     func placeholder(in context: Context) -> HomeEntry { HomeEntry(date: .now, home: WidgetSample.home) }
 
     func getSnapshot(in context: Context, completion: @escaping (HomeEntry) -> Void) {
-        let home = HomeStore.load()
+        let home = HomeStore.loadForWidget()
         completion(HomeEntry(date: .now, home: home.bulbs.isEmpty && context.isPreview ? WidgetSample.home : home))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<HomeEntry>) -> Void) {
-        let entry = HomeEntry(date: .now, home: HomeStore.load())
+        let entry = HomeEntry(date: .now, home: HomeStore.loadForWidget())
         // Check back now and then in case lights were changed elsewhere (the app updates this whenever it's used).
         completion(Timeline(entries: [entry], policy: .after(.now.addingTimeInterval(30 * 60))))
     }
@@ -97,13 +97,13 @@ struct LightsProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> LightsEntry { LightsEntry(date: .now, home: WidgetSample.home, picked: []) }
 
     func snapshot(for configuration: LightsWidgetConfiguration, in context: Context) async -> LightsEntry {
-        let home = HomeStore.load()
+        let home = HomeStore.loadForWidget()
         return LightsEntry(date: .now, home: home.bulbs.isEmpty && context.isPreview ? WidgetSample.home : home,
-                           picked: configuration.lights?.map(\.id) ?? [], homeTiles: home.bulbs.isEmpty && context.isPreview ? [] : HomeTileStore.load())
+                           picked: configuration.lights?.map(\.id) ?? [], homeTiles: home.bulbs.isEmpty && context.isPreview ? [] : HomeTileStore.loadForWidget())
     }
 
     func timeline(for configuration: LightsWidgetConfiguration, in context: Context) async -> Timeline<LightsEntry> {
-        let entry = LightsEntry(date: .now, home: HomeStore.load(), picked: configuration.lights?.map(\.id) ?? [], homeTiles: HomeTileStore.load())
+        let entry = LightsEntry(date: .now, home: HomeStore.loadForWidget(), picked: configuration.lights?.map(\.id) ?? [], homeTiles: HomeTileStore.loadForWidget())
         return Timeline(entries: [entry], policy: .after(.now.addingTimeInterval(30 * 60)))
     }
 }
@@ -174,10 +174,10 @@ struct RoomProvider: AppIntentTimelineProvider {
     }
 
     private func entry(for configuration: RoomWidgetConfiguration) -> RoomEntry {
-        let home = HomeStore.load()
+        let home = HomeStore.loadForWidget()
         let target = WidgetTarget(room: configuration.room, lights: configuration.lights)
         return RoomEntry(date: .now, room: RoomInfo.make(roomID: target.id, name: target.name, symbol: target.symbol, home: home,
-                                                         homeTiles: HomeTileStore.load()))
+                                                         homeTiles: HomeTileStore.loadForWidget()))
     }
 }
 
@@ -287,19 +287,19 @@ struct DimmerProvider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: DimmerWidgetConfiguration, in context: Context) async -> DimmerEntry {
-        let home = HomeStore.load()
+        let home = HomeStore.loadForWidget()
         if home.bulbs.isEmpty && context.isPreview { return placeholder(in: context) }
         return entry(for: configuration, home: home)
     }
 
     func timeline(for configuration: DimmerWidgetConfiguration, in context: Context) async -> Timeline<DimmerEntry> {
-        Timeline(entries: [entry(for: configuration, home: HomeStore.load())], policy: .after(.now.addingTimeInterval(30 * 60)))
+        Timeline(entries: [entry(for: configuration, home: HomeStore.loadForWidget())], policy: .after(.now.addingTimeInterval(30 * 60)))
     }
 
     private func entry(for configuration: DimmerWidgetConfiguration, home: HomeSetup) -> DimmerEntry {
         let target = WidgetTarget(room: configuration.room, lights: configuration.lights)
         return DimmerEntry(date: .now, room: RoomInfo.make(roomID: target.id, name: target.name, symbol: target.symbol, home: home,
-                                                           homeTiles: HomeTileStore.load()), home: home)
+                                                           homeTiles: HomeTileStore.loadForWidget()), home: home)
     }
 }
 
@@ -344,10 +344,10 @@ struct RoomControlProvider: AppIntentControlValueProvider {
 
     func currentValue(configuration: RoomControlConfiguration) async throws -> RoomControlValue {
         let room = configuration.room ?? .everywhere
-        let home = HomeStore.load()
+        let home = HomeStore.loadForWidget()
         // Apple Home lights and plugs that switch with the room count too (a plug-only room, say).
         let name = home.rooms.first { $0.id.uuidString == room.id }?.name.lowercased()
-        let tiles = HomeTileStore.load().filter { $0.withRoom && $0.isOn }
+        let tiles = HomeTileStore.loadForWidget().filter { $0.withRoom && $0.isOn }
         let homeLit = room.id == RoomEntity.everywhereID ? !tiles.isEmpty
             : name.map { name in tiles.contains { $0.room.lowercased() == name } } ?? false
         return RoomControlValue(isOn: LightControl.isOn(roomID: room.id, in: home) || homeLit, room: room)

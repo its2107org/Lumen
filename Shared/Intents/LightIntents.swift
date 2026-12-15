@@ -242,7 +242,14 @@ struct WidgetToggleRoomIntent: LiveActivityIntent {
     init(roomID: String) { self.roomID = roomID }
 
     func perform() async throws -> some IntentResult {
-        await LightControl.toggleRoom(roomID)
+        // The widget shows the new state at once; the lights are switched just after (shown back as they
+        // really are if one doesn't take it).
+        let roomID = roomID
+        let (turnOn, looks) = LightControl.plannedToggle(roomID)
+        let tap = WidgetPending.show(looks)
+        await WidgetPending.finishInBackground(clearing: Array(looks.keys), tap: tap) {
+            await LightControl.toggleRoom(roomID, decided: turnOn)
+        }
         return .result()
     }
 }
@@ -259,7 +266,12 @@ struct WidgetMoodIntent: LiveActivityIntent {
     init(moodID: String) { self.moodID = moodID }
 
     func perform() async throws -> some IntentResult {
-        await LightControl.applyMood(moodID)
+        let moodID = moodID
+        let looks = LightControl.plannedMood(moodID)
+        let tap = WidgetPending.show(looks)
+        await WidgetPending.finishInBackground(clearing: Array(looks.keys), tap: tap) {
+            await LightControl.applyMood(moodID)
+        }
         return .result()
     }
 }
@@ -284,7 +296,12 @@ struct WidgetBrightnessIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        await LightControl.setRoom(roomID, .brightness(level))
+        let roomID = roomID, level = level
+        let looks = LightControl.plannedBrightness(roomID, level)
+        let tap = WidgetPending.show(looks)
+        await WidgetPending.finishInBackground(clearing: Array(looks.keys), tap: tap) {
+            await LightControl.setRoom(roomID, .brightness(level))
+        }
         return .result()
     }
 }
