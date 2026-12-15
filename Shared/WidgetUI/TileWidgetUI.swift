@@ -292,11 +292,12 @@ struct TileView: View {
             if compact {
                 VStack(spacing: 4) {
                     icon
+                    // One size for every small tile (a long name is cut short, not shrunk).
                     Text(tile.name)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(lit ? Color.black : Color.primary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .truncationMode(.tail)
                 }
                 .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -413,8 +414,8 @@ struct ControlRow: View {
     var layout: TileLayout = .medium
 
     static let levels = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
-    static let whites = [2200, 2700, 4000, 6500]
-    static let allWhites = [2200, 2700, 3000, 3500, 4000, 5000, 6500]
+    static let whites = [2200, 3000, 4500, 6500]
+    static let allWhites = [2200, 2500, 2900, 3400, 4200, 5200, 6500]
 
     private enum Swatch: Hashable { case white(Int), deep(WhitePreset.DeepWarm) }
 
@@ -455,8 +456,8 @@ struct ControlRow: View {
                         .fill(LinearGradient(colors: [fill.opacity(0.85), fill], startPoint: .leading, endPoint: .trailing))
                         .frame(width: level == 0 ? 0 : max(height, geometry.size.width * CGFloat(level) / 100))
                         .animation(.smooth(duration: 0.4), value: level)
-                    // Tapping along the bar sets that level.
-                    HStack(spacing: 0) {
+                    // Tapping along the bar sets that level (not in a small widget: too short to aim).
+                    if layout != .small { HStack(spacing: 0) {
                         ForEach(Self.levels, id: \.self) { step in
                             Button(intent: WidgetBrightnessIntent(roomID: target, level: step)) {
                                 Color.clear.contentShape(Rectangle())
@@ -464,7 +465,7 @@ struct ControlRow: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("\(tile.name) \(step) percent")
                         }
-                    }
+                    } }
                 }
                 .frame(height: height)
                 .frame(maxHeight: .infinity)
@@ -491,9 +492,10 @@ struct ControlRow: View {
         let deep = Array(WhitePreset.deepWarm.dropFirst())
         if layout == .small {
             return tile.hasColour ? [Swatch.deep(deep[0])] + Self.whites.map(Swatch.white)
-                : [2200, 2700, 3000, 4000, 6500].map(Swatch.white)
+                : [2200, 2700, 3500, 5000, 6500].map(Swatch.white)
         }
-        return tile.hasColour ? deep.map(Swatch.deep) + [2200, 2700, 3000, 4000, 6500].map(Swatch.white)
+        // Steps far enough apart to tell at a glance.
+        return tile.hasColour ? deep.map(Swatch.deep) + [2200, 2700, 3500, 5000, 6500].map(Swatch.white)
             : Self.allWhites.map(Swatch.white)
     }
 
