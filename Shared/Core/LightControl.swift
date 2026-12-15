@@ -185,6 +185,9 @@ enum LightChange: Hashable {
             // Only the dimmer changes: the light keeps its exact colour-and-white mix. The level is the one
             // worked out for this light (it already stops at what the light takes; a scene at 10).
             return ["state": true, "dimming": min(100, max(1, newState.brightness))]
+        case .state where !newState.on && newState.lookPending == true && !LightLink.isGovee(bulb.id):
+            // Put back off in another look: the light stores it while staying dark, so it comes on in it.
+            return newState.presetParams(for: bulb.kind) ?? ["state": false]
         case .mode, .state:
             return newState.pilotParams(for: bulb.kind)
         }

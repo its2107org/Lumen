@@ -135,6 +135,19 @@ struct LightState: Codable, Hashable {
         return params
     }
 
+    /// For a WiZ light that's off: its look sent with "off", which it stores without lighting up (firmware
+    /// 1.38, tested on the bench), so its next plain "on" comes on in it. nil where that isn't known to work
+    /// (scenes, plugs). Never sent without "state": a look alone switches an off light on.
+    func presetParams(for kind: LightKind) -> [String: Any]? {
+        guard !on, !kind.switchOnly else { return nil }
+        if case .scene = mode { return nil }
+        var lit = self
+        lit.on = true
+        var params = lit.pilotParams(for: kind)
+        params["state"] = false
+        return params
+    }
+
     /// Rough warm/cool match for a colour, for lights that can only do white.
     static func nearestKelvin(red: Int, green: Int, blue: Int) -> Int {
         let warmth = Double(red - blue) / 255

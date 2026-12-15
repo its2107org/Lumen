@@ -148,6 +148,14 @@ enum SelfTest {
         if warmHeld.lookPending != nil { problems.append("owed look kept although the light already holds it") }
         let silent = LightState(pilot: ["state": false], fallback: warmOff)
         if silent.lookPending != true { problems.append("owed look dropped on a reading without a look") }
+        // Put back off in another look: the look goes with "off" (stored while dark), never without a state.
+        let preset = warmOff.presetParams(for: .colour)
+        if preset?["state"] as? Bool != false || preset?["temp"] as? Int != 2700 || preset?["dimming"] as? Int != 15 { problems.append("off look preset wrong: \(String(describing: preset))") }
+        let offBulb = Bulb(id: "y", name: "y", address: "127.0.0.1", kind: .colour, model: "", minKelvin: 2200, maxKelvin: 6500,
+                           roomID: nil, state: LightState(on: false, brightness: 40, mode: .colour(red: 255, green: 0, blue: 0)), reachable: true, signal: nil)
+        let putBack = LightChange.state(LightState(on: false, brightness: 15, mode: .white(kelvin: 2700)))
+        let putBackParams = putBack.params(for: offBulb, newState: putBack.applied(to: offBulb))
+        if putBackParams["state"] as? Bool != false || putBackParams["temp"] as? Int != 2700 { problems.append("put back off doesn't store its look: \(putBackParams)") }
         if let oldMark = try? JSONDecoder().decode(LightState.self, from: Data(#"{"on":false,"brightness":20,"mode":{"white":{"kelvin":2700}},"lookPending":true}"#.utf8)),
            oldMark.lookPending != nil { problems.append("old saved owed-look mark kept") }
         // The bench's direct put-back never mixes looks or names scene 0 (the lights refuse that).

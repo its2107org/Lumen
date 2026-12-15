@@ -1354,10 +1354,15 @@ final class LightsModel {
             // sends the whole look too, in case that was missed.
             let restore = self.bulb(id)?.state ?? original
             if !restore.on {
-                var look = restore
-                look.on = true
-                look.lookPending = nil
-                guard await step(look.pilotParams(for: kind), schedule: WizLink.steadySchedule) else { return }
+                // Its own look is stored while it stays dark (sent with "off"); a Govee lamp is shown it lit.
+                if !govee, let preset = restore.presetParams(for: kind) {
+                    guard await step(preset, schedule: WizLink.steadySchedule) else { return }
+                } else {
+                    var look = restore
+                    look.on = true
+                    look.lookPending = nil
+                    guard await step(look.pilotParams(for: kind), schedule: WizLink.steadySchedule) else { return }
+                }
                 if let index = self.home.bulbs.firstIndex(where: { $0.id == id }), !self.home.bulbs[index].state.on {
                     self.home.bulbs[index].state.lookPending = true
                     self.scheduleSave()
