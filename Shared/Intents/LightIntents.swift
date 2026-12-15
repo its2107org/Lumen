@@ -420,3 +420,14 @@ struct ControlColourIntent: LiveActivityIntent {
         return .result()
     }
 }
+
+/// Opens Lumen (a Control Centre, Lock Screen or Action button button).
+struct OpenLumenIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Lumen"
+    static let description = IntentDescription("Opens Lumen.")
+    static let openAppWhenRun = true
+
+    init() {}
+
+    func perform() async throws -> some IntentResult { .result() }
+}
