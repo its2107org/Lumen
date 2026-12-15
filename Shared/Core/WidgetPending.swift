@@ -21,11 +21,18 @@ enum WidgetPending {
     private static let lock = NSLock()
     nonisolated(unsafe) static var demo: [String: Look]?
 
-    private static func load() -> [String: Look] {
+    private static func load() -> [String: Look] { loadChecked() ?? [:] }
+
+    /// nil if it couldn't be read just now (so a write doesn't wipe other taps' entries).
+    private static func loadChecked() -> [String: Look]? {
         if let demo { return demo }
-        guard let data = SharedVault.read(service: service, account: account),
-              let all = try? JSONDecoder().decode([String: Look].self, from: data) else { return [:] }
-        return all.filter { $0.value.until > Date() }
+        switch SharedVault.readChecked(service: service, account: account) {
+        case .found(let data):
+            let all = (try? JSONDecoder().decode([String: Look].self, from: data)) ?? [:]
+            return all.filter { $0.value.until > Date() }
+        case .missing: return [:]
+        case .unavailable: return nil
+        }
     }
 
     private static func save(_ all: [String: Look]) {
@@ -34,29 +41,32 @@ enum WidgetPending {
         SharedVault.write(data, service: service, account: account)
     }
 
-    /// Shows these on widgets now. Keys: a light's id, or "home:" + an Apple Home light's id.
-    @discardableResult
-    static func show(_ looks: [String: (on: Bool, brightness: Int?)]) -> UUID {
-        let tap = UUID()
-        guard !looks.isEmpty else { return tap }
-        lock.lock()
-        var all = load()
+    typealias Looks = [String: (on: Bool, brightness: Int?)]
+
+    /// Writes a tap's looks (already holding `lock`).
+    private static func write(_ looks: Looks, tap: UUID) {
+        guard !looks.isEmpty, var all = loadChecked() else { return }
         let until = Date().addingTimeInterval(15)
         for (id, look) in looks { all[id] = Look(on: look.on, brightness: look.brightness, until: until, tap: tap) }
         save(all)
-        lock.unlock()
-        WidgetCenter.shared.reloadAllTimelines()
-        return tap
     }
 
-    /// The change has gone out: widgets show the real state again.
+    /// The change has gone out (or was dropped): widgets show the real state again.
     static func clear(_ ids: some Sequence<String>, tap: UUID) {
         lock.lock()
-        var all = load()
-        for id in ids where all[id]?.tap == tap { all[id] = nil }
-        save(all)
+        if var all = loadChecked() {
+            for id in ids where all[id]?.tap == tap { all[id] = nil }
+            save(all)
+        }
         lock.unlock()
         HomeStore.refreshSystemSurfaces()
+    }
+
+    /// When widgets should next be drawn again by themselves: as a shown tap runs out, or in half an hour.
+    static func nextRefresh() -> Date {
+        let later = Date().addingTimeInterval(30 * 60)
+        guard let soonest = load().values.map(\.until).min() else { return later }
+        return min(later, soonest.addingTimeInterval(0.5))
     }
 
     static func apply(to home: inout HomeSetup) {
@@ -80,44 +90,77 @@ enum WidgetPending {
         }
     }
 
-    /// Runs a widget's change after the widget has been told to redraw: the tap returns at once, and the
-    /// app is given time (up to about 30 s) to finish sending, even though no screen is open.
-    static func finishInBackground(clearing ids: [String], tap: UUID, _ work: @escaping @Sendable () async -> Void) async {
-        // Asked for before the tap returns, so the app isn't put to sleep before it starts.
+    /// A widget tap: works out what it does from what the widgets show now (a quick second tap starts from
+    /// the first one's result), shows that at once, and queues the real change behind any earlier tap's,
+    /// all in one step. The tap then returns, and the app is given time to finish sending. If iOS won't
+    /// give it that time, the tap waits for the change itself.
+    static func tap(_ plan: () -> (looks: Looks, work: @Sendable () async -> Void)?) async {
+        guard let queued = enqueue(plan) else { return }
+        let (begin, work) = queued
+        WidgetCenter.shared.reloadAllTimelines()
+        ControlCenter.shared.reloadAllControls()
         #if LUMEN_APP && canImport(UIKit)
-        let token = await MainActor.run { () -> BackgroundToken in
+        if await begin.value.isInvalid { await work.value }
+        #else
+        _ = begin
+        await work.value
+        #endif
+    }
+
+    #if LUMEN_APP && canImport(UIKit)
+    private typealias Token = BackgroundToken
+    #else
+    private final class Token: Sendable {}
+    #endif
+
+    private static func enqueue(_ plan: () -> (looks: Looks, work: @Sendable () async -> Void)?) -> (Task<Token, Never>, Task<Void, Never>)? {
+        chainLock.lock()
+        defer { chainLock.unlock() }
+        lock.lock()
+        guard let planned = plan() else { lock.unlock(); return nil }
+        let (looks, job) = planned
+        let tap = UUID()
+        write(looks, tap: tap)
+        lock.unlock()
+        let ids = Array(looks.keys)
+        // A change still waiting this long after its tap is dropped (the phone may have been asleep).
+        let deadline = Date().addingTimeInterval(20)
+        #if LUMEN_APP && canImport(UIKit)
+        let begin = Task { @MainActor () -> Token in
             let token = BackgroundToken()
             token.id = UIApplication.shared.beginBackgroundTask(withName: "Lumen widget") {
+                // Out of time: what was shown goes back to the real state.
                 MainActor.assumeIsolated { token.end() }
+                clear(ids, tap: tap)
             }
             return token
         }
+        #else
+        let begin = Task { Token() }
         #endif
-        // One after another, in the order tapped (a quick second tap must land after the first).
-        enqueue { previous in
-            Task.detached {
-                await previous?.value
-                await work()
-                clear(ids, tap: tap)
-                #if LUMEN_APP && canImport(UIKit)
-                await MainActor.run { token.end() }
-                #endif
-            }
+        let previous = last
+        let work = Task.detached {
+            let token = await begin.value
+            await previous?.value
+            if Date() < deadline { await job() }
+            clear(ids, tap: tap)
+            #if LUMEN_APP && canImport(UIKit)
+            await MainActor.run { token.end() }
+            #else
+            _ = token
+            #endif
         }
-    }
-
-    private static func enqueue(_ make: (Task<Void, Never>?) -> Task<Void, Never>) {
-        chainLock.lock()
-        last = make(last)
-        chainLock.unlock()
+        last = work
+        return (begin, work)
     }
 
     private static let chainLock = NSLock()
     nonisolated(unsafe) private static var last: Task<Void, Never>?
 
     #if LUMEN_APP && canImport(UIKit)
-    @MainActor private final class BackgroundToken {
+    @MainActor final class BackgroundToken {
         var id: UIBackgroundTaskIdentifier = .invalid
+        var isInvalid: Bool { id == .invalid }
         func end() {
             guard id != .invalid else { return }
             UIApplication.shared.endBackgroundTask(id)

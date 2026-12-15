@@ -27,8 +27,11 @@ struct TileInfo: Identifiable {
     var isApp = false
     /// A brightness or whites row: takes a whole row of the widget.
     var isControl: Bool { if case .levels = action { true } else if case .whites = action { true } else { false } }
-    /// For a whites row: the white the lights are at now (to mark it).
+    /// For a whites row: the white the lights are at now, or the deep amber (to mark it), and whether
+    /// any of its lights do colour (the deep ambers are offered only then).
     var kelvin: Int?
+    var shade: String?
+    var hasColour = true
     /// For rooms and lights: what the brightness buttons act on.
     var roomID: String?
     var brightness = 0
@@ -111,10 +114,16 @@ struct TileInfo: Identifiable {
                 guard let found = target(id, home: home, homeTiles: homeTiles) else { return nil }
                 let (name, info) = found
                 var kelvin: Int?
-                if case .white(let k)? = info.mode { kelvin = k }
+                var shade: String?
+                switch info.mode {
+                case .white(let k)?: kelvin = k
+                case .colour(let r, let g, let b)?: shade = WhitePreset.deepWarm.first { $0.red == r && $0.green == g && $0.blue == b }?.name
+                default: break
+                }
                 return TileInfo(id: item, name: name, symbol: parts[0] == "dim" ? "sun.max.fill" : "thermometer.sun.fill",
                                 isOn: info.isOn, status: info.isOn ? "\(info.brightness)%" : "Off", colors: info.colors,
-                                action: parts[0] == "dim" ? .levels(id) : .whites(id), kelvin: kelvin, roomID: id,
+                                action: parts[0] == "dim" ? .levels(id) : .whites(id), kelvin: kelvin, shade: shade,
+                                hasColour: info.hasColour, roomID: id,
                                 brightness: info.isOn ? info.brightness : 0)
             case "app":
                 return TileInfo(id: "app:open", name: "Lumen", symbol: "arrow.up.forward.app", isOn: false, status: "Open",
@@ -196,7 +205,8 @@ struct TileButton<Label: View>: View {
         case .mood(let id):
             Button(intent: WidgetMoodIntent(moodID: id)) { label() }.buttonStyle(.plain)
         case .openApp:
-            Button(intent: OpenLumenIntent()) { label() }.buttonStyle(.plain)
+            // A plain link: opens Lumen straight away, with nothing to run first.
+            Link(destination: URL(string: "lumen://open")!) { label() }
         case .levels, .whites:
             label()
         }
@@ -208,6 +218,8 @@ struct TileView: View {
     let tile: TileInfo
     /// Small widgets: icon beside the name, so two tiles fit one above the other.
     var wide = false
+    /// Small tiles: icon above a one-line name, four across.
+    var compact = false
 
     var body: some View {
         TileButton(tile: tile) { face }
@@ -267,7 +279,18 @@ struct TileView: View {
 
     private var face: some View {
         Group {
-            if wide {
+            if compact {
+                VStack(spacing: 4) {
+                    icon
+                    Text(tile.name)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(lit ? Color.black : Color.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                .padding(.horizontal, 4)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if wide {
                 HStack(spacing: 8) {
                     icon
                     labels
@@ -300,144 +323,177 @@ struct TileView: View {
 struct TileGrid: View {
     let tiles: [TileInfo]
     let layout: TileLayout
+    /// Small tiles: four across (two in a small widget).
+    var compact = false
 
+    /// Rows top to bottom. A brightness or whites row is two rows tall (its buttons in two lines; the whole
+    /// of a small widget, in three lines there).
     private var rows: [[TileInfo]] {
-        let perRow = layout == .small ? 1 : 2
-        let count = layout == .large ? 4 : 2
+        let perRow = compact ? (layout == .small ? 2 : 4) : (layout == .small ? 1 : 2)
         var rows: [[TileInfo]] = []
+        var used = 0
         var current: [TileInfo] = []
+        func flush() { if !current.isEmpty { rows.append(current); used += 1; current = [] } }
         for tile in tiles {
             if tile.isControl {
-                if !current.isEmpty { rows.append(current); current = [] }
+                flush()
+                guard used + 2 <= capacity else { break }
                 rows.append([tile])
+                used += 2
             } else {
                 current.append(tile)
-                if current.count == perRow { rows.append(current); current = [] }
+                if current.count == perRow { flush() }
             }
-            if rows.count >= count { break }
+            if used >= capacity { break }
         }
-        if !current.isEmpty && rows.count < count { rows.append(current) }
-        return Array(rows.prefix(count))
+        if used < capacity { flush() }
+        return rows
     }
+
+    private var capacity: Int { layout == .large ? 4 : 2 }
+    private var perRow: Int { compact ? (layout == .small ? 2 : 4) : (layout == .small ? 1 : 2) }
 
     var body: some View {
         let rows = rows
-        let count = layout == .large ? 4 : 2
         if rows.isEmpty {
             VStack(spacing: 6) {
                 Image(systemName: "lightbulb.2").font(.title2).foregroundStyle(.secondary)
                 Text("Open Lumen to find your lights").font(.caption).multilineTextAlignment(.center).foregroundStyle(.secondary)
             }
         } else {
+            let used = rows.reduce(0) { $0 + (($1.first?.isControl ?? false) ? 2 : 1) }
+            GeometryReader { geometry in
+            let rowHeight = max(30, (geometry.size.height - 8 * CGFloat(capacity - 1)) / CGFloat(capacity))
             VStack(spacing: 8) {
-                ForEach(0..<count, id: \.self) { index in
-                    if index < rows.count {
-                        let row = rows[index]
-                        if let control = row.first, control.isControl {
-                            ControlRow(tile: control, compact: layout == .small)
-                        } else {
-                            HStack(spacing: 8) {
-                                // Icon beside the name, as in Apple Home: a widget row is too short for icon above.
-                                ForEach(row) { TileView(tile: $0, wide: true) }
-                                if layout != .small && row.count == 1 { Color.clear }
-                            }
-                        }
+                ForEach(rows.indices, id: \.self) { index in
+                    let row = rows[index]
+                    if let control = row.first, control.isControl {
+                        // Two rows tall: twice the height of a tile row, plus the gap between.
+                        ControlRow(tile: control, layout: layout)
+                            .frame(height: rowHeight * 2 + 8)
                     } else {
-                        Color.clear
+                        HStack(spacing: 8) {
+                            // Icon beside the name, as in Apple Home: a widget row is too short for icon above.
+                            ForEach(row) { TileView(tile: $0, wide: !compact, compact: compact) }
+                            // A short row keeps the same tile width.
+                            ForEach(0..<max(0, perRow - row.count), id: \.self) { _ in Color.clear }
+                        }
+                        .frame(height: rowHeight)
                     }
                 }
+                ForEach(0..<max(0, capacity - used), id: \.self) { _ in Color.clear.frame(height: rowHeight) }
+            }
             }
         }
     }
 }
 
-/// A row of brightness levels (1%, 5%, then every 10%) or of whites (warm to cool), for all lights, a room
-/// or one light. Each is a button; the one it's at now is marked.
+/// Brightness levels (1%, 5%, then every 10%) or shades (deep ambers, then warm to cool whites) for all
+/// lights, a room or one light, as a block of buttons. The one it's at now is marked.
 struct ControlRow: View {
     let tile: TileInfo
-    var compact = false
+    var layout: TileLayout = .medium
 
     static let levels = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
-    static let compactLevels = [1, 5, 20, 50, 100]
-    static let whites = [2200, 2500, 2700, 3000, 3500, 4000, 5000, 6500]
-    static let compactWhites = [2200, 3000, 6500]
+    static let whites = [2200, 2700, 3000, 3500, 4000, 5000, 6500]
+
+    private enum Choice: Hashable { case level(Int), white(Int), deep(WhitePreset.DeepWarm) }
 
     private var target: String { tile.roomID ?? RoomEntity.everywhereID }
+    private var isWhites: Bool { if case .whites = tile.action { true } else { false } }
+
+    private var choices: [Choice] {
+        if !isWhites { return Self.levels.map(Choice.level) }
+        return (tile.hasColour ? WhitePreset.deepWarm.map(Choice.deep) : []) + Self.whites.map(Choice.white)
+    }
+
+    /// Buttons per line: two lines in a medium or large widget, three in a small one.
+    private var perLine: Int {
+        let lines = layout == .small ? 3 : 2
+        return max(1, Int((Double(choices.count) / Double(lines)).rounded(.up)))
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let all = choices
+        let count = perLine
+        let lines = stride(from: 0, to: all.count, by: count).map { Array(all[$0..<min($0 + count, all.count)]) }
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
                 Image(systemName: tile.symbol).font(.system(size: 10, weight: .bold))
-                Text(tile.name).font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                Spacer(minLength: 2)
-                Text(tile.status).font(.system(size: 11, weight: .medium).monospacedDigit())
+                Text(tile.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text(tile.status).font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(1)
                     .contentTransition(.numericText())
                     .foregroundStyle(.secondary)
             }
             .foregroundStyle(.primary)
-            HStack(spacing: 3) {
-                if case .whites = tile.action {
-                    // Warmest first: deep ambers (colour bulbs only), then whites.
-                    ForEach(compact ? [WhitePreset.deepWarm[1]] : WhitePreset.deepWarm) { shade in deepWarmButton(shade) }
-                    ForEach(compact ? Self.compactWhites : Self.whites, id: \.self) { kelvin in whiteButton(kelvin) }
-                } else {
-                    ForEach(compact ? Self.compactLevels : Self.levels, id: \.self) { level in levelButton(level) }
+            ForEach(lines.indices, id: \.self) { index in
+                HStack(spacing: 4) {
+                    ForEach(lines[index], id: \.self) { button($0) }
+                    // A short last line keeps the same button width.
+                    ForEach(0..<(count - lines[index].count), id: \.self) { _ in Color.clear }
                 }
+                .frame(maxHeight: .infinity)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.primary.opacity(0.08)))
     }
 
-    /// The level shown as current: the nearest one to how bright it is.
-    private var current: Int? {
+    /// The one marked: the nearest level, the nearest white within reach, or the deep amber it's at.
+    private var marked: Choice? {
         guard tile.isOn else { return nil }
-        let list = compact ? Self.compactLevels : Self.levels
-        return list.min { abs($0 - tile.brightness) < abs($1 - tile.brightness) }
+        if !isWhites {
+            return Self.levels.min { abs($0 - tile.brightness) < abs($1 - tile.brightness) }.map(Choice.level)
+        }
+        if let name = tile.shade, let shade = WhitePreset.deepWarm.first(where: { $0.name == name }) { return .deep(shade) }
+        guard let kelvin = tile.kelvin, let nearest = Self.whites.min(by: { abs($0 - kelvin) < abs($1 - kelvin) }),
+              abs(nearest - kelvin) <= 300 else { return nil }
+        return .white(nearest)
     }
 
-    private func levelButton(_ level: Int) -> some View {
-        let picked = current == level
-        return Button(intent: WidgetBrightnessIntent(roomID: target, level: level)) {
-            Text("\(level)")
-                .font(.system(size: compact ? 12 : 11, weight: .semibold).monospacedDigit())
-                .minimumScaleFactor(0.6)
-                .lineLimit(1)
-                .foregroundStyle(picked ? Color.black : Color.primary)
+    @ViewBuilder
+    private func button(_ choice: Choice) -> some View {
+        let picked = marked == choice
+        switch choice {
+        case .level(let level):
+            Button(intent: WidgetBrightnessIntent(roomID: target, level: level)) {
+                Text("\(level)")
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .foregroundStyle(picked ? Color.black : Color.primary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(picked ? AnyShapeStyle(Color(red: 1, green: 0.8, blue: 0.35)) : AnyShapeStyle(Color.primary.opacity(0.08))))
+                    .animation(.smooth(duration: 0.35), value: picked)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(tile.name) \(level) percent")
+        case .white(let kelvin):
+            swatch(Color.kelvin(kelvin), picked: picked,
+                   intent: WidgetColourIntent(roomID: target, kelvin: kelvin, red: 0, green: 0, blue: 0))
+                .accessibilityLabel("\(tile.name) \(WhitePreset.name(for: kelvin))")
+        case .deep(let shade):
+            swatch(shade.color, picked: picked,
+                   intent: WidgetColourIntent(roomID: target, kelvin: 0, red: shade.red, green: shade.green, blue: shade.blue))
+                .accessibilityLabel("\(tile.name) \(shade.name)")
+        }
+    }
+
+    private func swatch(_ color: Color, picked: Bool, intent: WidgetColourIntent) -> some View {
+        Button(intent: intent) {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(color)
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(picked ? Color.primary : Color.primary.opacity(0.12), lineWidth: picked ? 2.5 : 1))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(picked ? AnyShapeStyle(Color(red: 1, green: 0.8, blue: 0.35)) : AnyShapeStyle(Color.primary.opacity(0.08))))
                 .animation(.smooth(duration: 0.35), value: picked)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(tile.name) \(level) percent")
-    }
-
-    private func deepWarmButton(_ shade: WhitePreset.DeepWarm) -> some View {
-        Button(intent: WidgetColourIntent(roomID: target, kelvin: 0, red: shade.red, green: shade.green, blue: shade.blue)) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(shade.color)
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(tile.name) \(shade.name)")
-    }
-
-    private func whiteButton(_ kelvin: Int) -> some View {
-        let picked = tile.isOn && tile.kelvin.map { abs($0 - kelvin) <= 150 } == true
-        return Button(intent: WidgetColourIntent(roomID: target, kelvin: kelvin, red: 0, green: 0, blue: 0)) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.kelvin(kelvin))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(picked ? Color.primary : Color.primary.opacity(0.12), lineWidth: picked ? 2 : 1))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(.smooth(duration: 0.35), value: picked)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(tile.name) white \(kelvin) kelvin")
     }
 }
 

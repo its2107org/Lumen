@@ -57,6 +57,13 @@ struct WidgetItemEntity: AppEntity, Identifiable {
     }
 }
 
+/// Only what can be switched on and off (for a Control Centre switch: not a brightness row or Open Lumen).
+struct SwitchableItems: DynamicOptionsProvider {
+    func results() async throws -> [WidgetItemEntity] {
+        WidgetItemEntity.all().filter { item in ["room:", "light:", "home:", "mood:"].contains { item.id.hasPrefix($0) } }
+    }
+}
+
 struct WidgetItemQuery: EntityStringQuery {
     func entities(for identifiers: [String]) async throws -> [WidgetItemEntity] {
         let all = WidgetItemEntity.all()
@@ -78,6 +85,9 @@ struct AnyTilesConfiguration: WidgetConfigurationIntent {
 
     @Parameter(title: "Show", description: "Rooms, lights, plugs and moods, in order.")
     var items: [WidgetItemEntity]?
+
+    @Parameter(title: "Small tiles", description: "Four across, so more fit.", default: false)
+    var smallTiles: Bool
 
     init() {}
 }
@@ -111,14 +121,12 @@ struct WidgetToggleHomeIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         // Shown switched at once (from what the widget shows); Apple Home is told just after.
         let homeID = homeID
-        guard let tile = HomeTileStore.loadForWidget().first(where: { $0.id == homeID }) else {
-            await Self.switchPower(homeID)
-            return .result()
-        }
-        let on = !tile.isOn
-        let tap = WidgetPending.show(["home:" + homeID: (on, nil)])
-        await WidgetPending.finishInBackground(clearing: ["home:" + homeID], tap: tap) {
-            await Self.switchPower(homeID, to: on)
+        await WidgetPending.tap {
+            guard let tile = HomeTileStore.loadForWidget().first(where: { $0.id == homeID }) else {
+                return ([:], { await Self.switchPower(homeID) })
+            }
+            let on = !tile.isOn
+            return (["home:" + homeID: (on, nil)], { await Self.switchPower(homeID, to: on) })
         }
         return .result()
     }
@@ -166,7 +174,7 @@ struct SetItemPowerIntent: SetValueIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Switch Light or Plug"
     static let isDiscoverable = false
 
-    @Parameter(title: "Light, plug or room")
+    @Parameter(title: "Light, plug or room", optionsProvider: SwitchableItems())
     var item: WidgetItemEntity?
 
     @Parameter(title: "On")

@@ -5,21 +5,12 @@ import WidgetKit
 @main
 struct LumenWidgets: WidgetBundle {
     var body: some Widget {
+        // One widget for every size and the Lock Screen: Pick and mix covers what the old single-purpose widgets did.
         AnythingWidget()
-        RoomsWidget()
-        LightsWidget()
-        MoodsWidget()
-        RoomLightsWidget()
-        TileDimmerWidget()
-        PlugsWidget()
-        RoomWidget()
-        DimmerWidget()
-        RoomToggleControl()
         ItemToggleControl()
+        MoodControl()
         BrighterControl()
         DimmerControl()
-        ColourControl()
-        MoodControl()
         AllOffControl()
         OpenLumenControl()
     }
@@ -43,7 +34,7 @@ struct HomeProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<HomeEntry>) -> Void) {
         let entry = HomeEntry(date: .now, home: HomeStore.loadForWidget())
         // Check back now and then in case lights were changed elsewhere (the app updates this whenever it's used).
-        completion(Timeline(entries: [entry], policy: .after(.now.addingTimeInterval(30 * 60))))
+        completion(Timeline(entries: [entry], policy: .after(WidgetPending.nextRefresh())))
     }
 }
 
@@ -104,7 +95,7 @@ struct LightsProvider: AppIntentTimelineProvider {
 
     func timeline(for configuration: LightsWidgetConfiguration, in context: Context) async -> Timeline<LightsEntry> {
         let entry = LightsEntry(date: .now, home: HomeStore.loadForWidget(), picked: configuration.lights?.map(\.id) ?? [], homeTiles: HomeTileStore.loadForWidget())
-        return Timeline(entries: [entry], policy: .after(.now.addingTimeInterval(30 * 60)))
+        return Timeline(entries: [entry], policy: .after(WidgetPending.nextRefresh()))
     }
 }
 
@@ -170,7 +161,7 @@ struct RoomProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: RoomWidgetConfiguration, in context: Context) async -> Timeline<RoomEntry> {
-        Timeline(entries: [entry(for: configuration)], policy: .after(.now.addingTimeInterval(30 * 60)))
+        Timeline(entries: [entry(for: configuration)], policy: .after(WidgetPending.nextRefresh()))
     }
 
     private func entry(for configuration: RoomWidgetConfiguration) -> RoomEntry {
@@ -293,7 +284,7 @@ struct DimmerProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: DimmerWidgetConfiguration, in context: Context) async -> Timeline<DimmerEntry> {
-        Timeline(entries: [entry(for: configuration, home: HomeStore.loadForWidget())], policy: .after(.now.addingTimeInterval(30 * 60)))
+        Timeline(entries: [entry(for: configuration, home: HomeStore.loadForWidget())], policy: .after(WidgetPending.nextRefresh()))
     }
 
     private func entry(for configuration: DimmerWidgetConfiguration, home: HomeSetup) -> DimmerEntry {

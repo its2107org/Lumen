@@ -908,8 +908,11 @@ enum LightControl {
         #if LUMEN_APP
         // Lights this change reached, with no newer change since, show it even if the app was holding an
         // older look of its own on screen.
-        let newest = Set(sentTickets.filter { $0.value != 0 && Sequencer.latest(for: $0.key) == $0.value }.keys)
-        await MainActor.run { LightsModel.shared.adoptLightStates(from: updated, newer: newest) }
+        // (Judged on the main thread, together with the adopting, so an app tap in between always wins.)
+        await MainActor.run {
+            let newest = Set(sentTickets.filter { $0.value != 0 && Sequencer.latest(for: $0.key) == $0.value }.keys)
+            LightsModel.shared.adoptLightStates(from: updated, newer: newest)
+        }
         #endif
         return updated
     }

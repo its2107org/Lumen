@@ -245,10 +245,9 @@ struct WidgetToggleRoomIntent: LiveActivityIntent {
         // The widget shows the new state at once; the lights are switched just after (shown back as they
         // really are if one doesn't take it).
         let roomID = roomID
-        let (turnOn, looks) = LightControl.plannedToggle(roomID)
-        let tap = WidgetPending.show(looks)
-        await WidgetPending.finishInBackground(clearing: Array(looks.keys), tap: tap) {
-            await LightControl.toggleRoom(roomID, decided: turnOn)
+        await WidgetPending.tap {
+            let (turnOn, looks) = LightControl.plannedToggle(roomID)
+            return (looks, { await LightControl.toggleRoom(roomID, decided: turnOn) })
         }
         return .result()
     }
@@ -267,10 +266,8 @@ struct WidgetMoodIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         let moodID = moodID
-        let looks = LightControl.plannedMood(moodID)
-        let tap = WidgetPending.show(looks)
-        await WidgetPending.finishInBackground(clearing: Array(looks.keys), tap: tap) {
-            await LightControl.applyMood(moodID)
+        await WidgetPending.tap {
+            (LightControl.plannedMood(moodID), { await LightControl.applyMood(moodID) })
         }
         return .result()
     }
@@ -297,10 +294,8 @@ struct WidgetBrightnessIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         let roomID = roomID, level = level
-        let looks = LightControl.plannedBrightness(roomID, level)
-        let tap = WidgetPending.show(looks)
-        await WidgetPending.finishInBackground(clearing: Array(looks.keys), tap: tap) {
-            await LightControl.setRoom(roomID, .brightness(level))
+        await WidgetPending.tap {
+            (LightControl.plannedBrightness(roomID, level), { await LightControl.setRoom(roomID, .brightness(level)) })
         }
         return .result()
     }
@@ -362,10 +357,8 @@ struct WidgetColourIntent: LiveActivityIntent {
         let mode: LightMode = kelvin > 0 ? .white(kelvin: kelvin) : .colour(red: red, green: green, blue: blue)
         // Shown on at once; the lights are sent the look just after.
         let roomID = roomID
-        let looks = LightControl.plannedBrightness(roomID, nil)
-        let tap = WidgetPending.show(looks)
-        await WidgetPending.finishInBackground(clearing: Array(looks.keys), tap: tap) {
-            await LightControl.setRoom(roomID, .mode(mode))
+        await WidgetPending.tap {
+            (LightControl.plannedBrightness(roomID, nil), { await LightControl.setRoom(roomID, .mode(mode)) })
         }
         return .result()
     }

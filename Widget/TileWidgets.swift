@@ -7,6 +7,7 @@ import WidgetKit
 struct TilesEntry: TimelineEntry {
     let date: Date
     let tiles: [TileInfo]
+    var compact = false
 }
 
 extension TileLayout {
@@ -46,7 +47,7 @@ struct FixedTilesProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<TilesEntry>) -> Void) {
         let (home, tiles) = TileSource.load(preview: false)
-        completion(Timeline(entries: [TilesEntry(date: .now, tiles: make(home, tiles))], policy: .after(.now.addingTimeInterval(30 * 60))))
+        completion(Timeline(entries: [TilesEntry(date: .now, tiles: make(home, tiles))], policy: .after(WidgetPending.nextRefresh())))
     }
 }
 
@@ -59,7 +60,7 @@ struct TilesView: View {
         case .accessoryCircular, .accessoryRectangular, .accessoryInline:
             AccessoryTileView(tile: entry.tiles.first)
         default:
-            TileGrid(tiles: entry.tiles, layout: TileLayout(family))
+            TileGrid(tiles: entry.tiles, layout: TileLayout(family), compact: entry.compact)
         }
     }
 }
@@ -115,12 +116,13 @@ struct AnyTilesProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: AnyTilesConfiguration, in context: Context) async -> Timeline<TilesEntry> {
-        Timeline(entries: [entry(configuration, preview: false)], policy: .after(.now.addingTimeInterval(30 * 60)))
+        Timeline(entries: [entry(configuration, preview: false)], policy: .after(WidgetPending.nextRefresh()))
     }
 
     private func entry(_ configuration: AnyTilesConfiguration, preview: Bool) -> TilesEntry {
         let (home, homeTiles) = TileSource.load(preview: preview)
-        return TilesEntry(date: .now, tiles: TileInfo.tiles(for: configuration.items?.map(\.id) ?? [], home: home, homeTiles: homeTiles))
+        return TilesEntry(date: .now, tiles: TileInfo.tiles(for: configuration.items?.map(\.id) ?? [], home: home, homeTiles: homeTiles),
+                          compact: configuration.smallTiles)
     }
 }
 
@@ -232,7 +234,7 @@ struct RoomLightsProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: RoomLightsConfiguration, in context: Context) async -> Timeline<TilesEntry> {
-        Timeline(entries: [entry(configuration, preview: false)], policy: .after(.now.addingTimeInterval(30 * 60)))
+        Timeline(entries: [entry(configuration, preview: false)], policy: .after(WidgetPending.nextRefresh()))
     }
 
     private func entry(_ configuration: RoomLightsConfiguration, preview: Bool) -> TilesEntry {
@@ -271,7 +273,7 @@ struct TileDimmerProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: RoomWidgetConfiguration, in context: Context) async -> Timeline<TileDimmerEntry> {
-        Timeline(entries: [entry(configuration, preview: false)], policy: .after(.now.addingTimeInterval(30 * 60)))
+        Timeline(entries: [entry(configuration, preview: false)], policy: .after(WidgetPending.nextRefresh()))
     }
 
     private func entry(_ configuration: RoomWidgetConfiguration, preview: Bool) -> TileDimmerEntry {
@@ -316,7 +318,7 @@ struct ItemControlConfiguration: ControlConfigurationIntent {
     static let title: LocalizedStringResource = "Light or plug"
     static let isDiscoverable = false
 
-    @Parameter(title: "Light, plug or room")
+    @Parameter(title: "Light, plug or room", optionsProvider: SwitchableItems())
     var item: WidgetItemEntity?
 
     init() {}

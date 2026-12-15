@@ -802,13 +802,28 @@ final class HomeHub: NSObject {
     /// which didn't always happen. Ones set up that way get their own switch-off step, once.
     @ObservationIgnored private var upgradedTimers = false
     private func upgradeOldTimers() {
-        guard !upgradedTimers, !Demo.isDemo else { return }
-        let old = automations.filter { $0.kind == .timedOn && $0.minutes > 0 && registered($0).total == 1 }
-        guard !old.isEmpty else { return }
+        guard !upgradedTimers, !Demo.isDemo, let home else { return }
+        // Not while an interrupted change is still being put right (tried again on the next refresh).
+        guard !AutomationStore.replacements.contains(where: { $0.homeID == home.uniqueIdentifier }) else { return }
+        let ids = automations.filter { Self.needsOwnSwitchOff($0, registered: registered($0)) }.map(\.id)
+        guard !ids.isEmpty else { return }
         upgradedTimers = true
         Task {
-            for automation in old { await save(automation) }
+            for id in ids {
+                await queue.run { @MainActor in
+                    await self.ensureReady()
+                    guard self.reloadAutomationsIfHeld(), !self.busy,
+                          // Read again here: it may have been changed or deleted since.
+                          let current = self.automations.first(where: { $0.id == id }),
+                          Self.needsOwnSwitchOff(current, registered: self.registered(current)) else { return }
+                    await self.install(current)
+                }
+            }
         }
+    }
+
+    private static func needsOwnSwitchOff(_ automation: Automation, registered: (total: Int, enabled: Int)) -> Bool {
+        automation.kind == .timedOn && automation.minutes > 0 && registered.total == 1
     }
 
     func save(_ automation: Automation) async {
