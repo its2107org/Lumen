@@ -360,7 +360,7 @@ struct Bulb: Codable, Identifiable, Hashable {
 
     var symbol: String {
         if let icon, LightIcon.choices.contains(icon) { return icon }
-        switch kind {
+        return switch kind {
         case .plug: "powerplug.fill"
         case .unknown: "questionmark.circle"
         case .dimmable: "lightbulb.led.fill"
