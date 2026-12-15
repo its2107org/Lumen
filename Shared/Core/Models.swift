@@ -616,9 +616,9 @@ enum WhitePreset: CaseIterable, Identifiable {
         var hueSaturation: (hue: Double, saturation: Double) { Color.hueSaturation(red: red, green: green, blue: blue) }
     }
     static let deepWarm = [
-        DeepWarm(name: "Ember", red: 255, green: 38, blue: 0),
-        DeepWarm(name: "Firelight", red: 255, green: 70, blue: 0),
-        DeepWarm(name: "Amber", red: 255, green: 105, blue: 8),
+        DeepWarm(name: "Ember", red: 255, green: 55, blue: 0),
+        DeepWarm(name: "Firelight", red: 255, green: 85, blue: 0),
+        DeepWarm(name: "Amber", red: 255, green: 118, blue: 10),
     ]
 
     static func name(for kelvin: Int) -> String {
