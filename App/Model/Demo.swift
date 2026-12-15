@@ -144,8 +144,11 @@ enum SelfTest {
         warmOff.lookPending = true
         let redHeld = LightState(pilot: ["state": false, "r": 255, "g": 0, "b": 0, "sceneId": 0], fallback: warmOff)
         if redHeld.lookPending != true || redHeld.mode != warmOff.mode { problems.append("owed look lost while off: \(redHeld)") }
-        let warmHeld = LightState(pilot: ["state": false, "temp": 2700, "sceneId": 0], fallback: warmOff)
+        let warmHeld = LightState(pilot: ["state": false, "temp": 2700, "dimming": 15, "sceneId": 0], fallback: warmOff)
         if warmHeld.lookPending != nil { problems.append("owed look kept although the light already holds it") }
+        // Holding the same white but brighter still owes the dimmer look (it would come on brighter otherwise).
+        let brighterHeld = LightState(pilot: ["state": false, "temp": 2700, "dimming": 80, "sceneId": 0], fallback: warmOff)
+        if brighterHeld.lookPending != true || brighterHeld.brightness != 15 { problems.append("owed look dropped although the light holds it brighter") }
         let silent = LightState(pilot: ["state": false], fallback: warmOff)
         if silent.lookPending != true { problems.append("owed look dropped on a reading without a look") }
         // Put back off in another look: the look goes with "off" (stored while dark), never without a state.

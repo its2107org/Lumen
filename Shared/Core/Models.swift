@@ -233,7 +233,8 @@ struct LightState: Codable, Hashable {
         if !on && fallback.lookPending == true {
             // Unless it's already holding exactly that look (it took it some other way): nothing is owed then.
             let saysLook = sceneID > 0 || strongest > 0 || int("temp") != nil
-            if saysLook && mode == fallback.mode && mix == fallback.mix {
+            // Brightness too, from the light's own dimmer (holding the look brighter would come on brighter).
+            if saysLook, int("dimming") == fallback.brightness, mode == fallback.mode, mix == fallback.mix {
                 lookPending = nil
             } else {
                 mode = fallback.mode

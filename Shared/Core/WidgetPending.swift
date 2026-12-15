@@ -43,10 +43,14 @@ enum WidgetPending {
 
     typealias Looks = [String: (on: Bool, brightness: Int?)]
 
+    /// How long a tap is shown as asked, and how long its change may wait to be sent (no longer than it's
+    /// shown: a change sent after the widget has gone back would surprise).
+    static let life: TimeInterval = 15
+
     /// Writes a tap's looks (already holding `lock`).
     private static func write(_ looks: Looks, tap: UUID) {
         guard !looks.isEmpty, var all = loadChecked() else { return }
-        let until = Date().addingTimeInterval(15)
+        let until = Date().addingTimeInterval(life)
         for (id, look) in looks { all[id] = Look(on: look.on, brightness: look.brightness, until: until, tap: tap) }
         save(all)
     }
@@ -54,13 +58,17 @@ enum WidgetPending {
     /// The change has gone out (or was dropped): widgets show the real state again.
     static func clear(_ ids: some Sequence<String>, tap: UUID) {
         lock.lock()
+        var removed = false
         if var all = loadChecked() {
-            for id in ids where all[id]?.tap == tap { all[id] = nil }
-            save(all)
+            for id in ids where all[id]?.tap == tap { all[id] = nil; removed = true }
+            if removed { save(all) }
         }
         lock.unlock()
-        HomeStore.refreshSystemSurfaces()
+        if removed { HomeStore.refreshSystemSurfaces() }
     }
+
+    /// When the soonest shown tap runs out, if any is shown.
+    static func soonestExpiry() -> Date? { load().values.map(\.until).min() }
 
     /// When widgets should next be drawn again by themselves: as a shown tap runs out, or in half an hour.
     static func nextRefresh() -> Date {
@@ -124,7 +132,7 @@ enum WidgetPending {
         lock.unlock()
         let ids = Array(looks.keys)
         // A change still waiting this long after its tap is dropped (the phone may have been asleep).
-        let deadline = Date().addingTimeInterval(20)
+        let deadline = Date().addingTimeInterval(life)
         #if LUMEN_APP && canImport(UIKit)
         let begin = Task { @MainActor () -> Token in
             let token = BackgroundToken()

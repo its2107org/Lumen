@@ -25,6 +25,9 @@ enum TileSource {
     static let samplePlugs = [HomeTile(id: "sample-plug", name: "Floor lamp", room: "Living room", isPlug: true, isOn: true,
                                        dimmable: false, brightness: 0, withRoom: true)]
 
+    /// Without any taps still shown as asked (how widgets look once those run out).
+    static func loadSaved() -> (HomeSetup, [HomeTile]) { (HomeStore.load(), HomeTileStore.load()) }
+
     static func load(preview: Bool) -> (HomeSetup, [HomeTile]) {
         let home = HomeStore.loadForWidget()
         if home.bulbs.isEmpty && preview { return (WidgetSample.home, samplePlugs) }
@@ -115,12 +118,19 @@ struct AnyTilesProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: AnyTilesConfiguration, in context: Context) async -> Timeline<TilesEntry> {
-        Timeline(entries: [entry(configuration, preview: false)], policy: .after(WidgetPending.nextRefresh()))
+        var entries = [entry(configuration, preview: false)]
+        // A tap shown as asked: a second entry already lined up for when it runs out (iOS may not redraw the
+        // widget that soon if asked), showing the saved state by then.
+        if let expiry = WidgetPending.soonestExpiry(), expiry > .now {
+            entries.append(entry(configuration, preview: false, at: expiry.addingTimeInterval(0.5), saved: TileSource.loadSaved()))
+        }
+        return Timeline(entries: entries, policy: .after(WidgetPending.nextRefresh()))
     }
 
-    private func entry(_ configuration: AnyTilesConfiguration, preview: Bool) -> TilesEntry {
-        let (home, homeTiles) = TileSource.load(preview: preview)
-        return TilesEntry(date: .now, tiles: TileInfo.tiles(for: configuration.items?.map(\.id) ?? [], home: home, homeTiles: homeTiles,
+    private func entry(_ configuration: AnyTilesConfiguration, preview: Bool, at date: Date = .now,
+                       saved: (HomeSetup, [HomeTile])? = nil) -> TilesEntry {
+        let (home, homeTiles) = saved ?? TileSource.load(preview: preview)
+        return TilesEntry(date: date, tiles: TileInfo.tiles(for: configuration.items?.map(\.id) ?? [], home: home, homeTiles: homeTiles,
                                                             small: Set(configuration.small?.map(\.id) ?? [])))
     }
 }

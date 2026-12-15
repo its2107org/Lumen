@@ -241,11 +241,11 @@ struct TileView: View {
         ZStack {
             Circle().fill(iconFill)
             Image(systemName: tile.symbol)
-                .font(.system(size: wide ? 15 : 17, weight: .semibold))
+                .font(.system(size: compact ? 14 : wide ? 15 : 17, weight: .semibold))
                 .foregroundStyle(glyph)
                 .shadow(color: .black.opacity(glyph == .white ? 0.25 : 0), radius: 1)
         }
-        .frame(width: wide ? 34 : 38, height: wide ? 34 : 38)
+        .frame(width: compact ? 30 : wide ? 34 : 38, height: compact ? 30 : wide ? 34 : 38)
         // Lit and unlit fade into each other, as Apple Home's tiles do.
         .animation(.smooth(duration: 0.45), value: lit)
     }
@@ -271,11 +271,12 @@ struct TileView: View {
 
     private var labels: some View {
         VStack(alignment: .leading, spacing: 1) {
+            // One fixed size on every tile: a long name is cut short, never shrunk.
             Text(tile.name)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(lit ? Color.black : Color.primary)
                 .lineLimit(wide ? 1 : 2)
-                .minimumScaleFactor(0.7)
+                .truncationMode(.tail)
             Text(tile.status)
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .contentTransition(.numericText())
@@ -443,47 +444,61 @@ struct ControlRow: View {
 
     private var dimmer: some View {
         let level = tile.isOn ? tile.brightness : 0
-        let index = Self.levels.lastIndex(where: { $0 <= max(1, level) }) ?? 0
-        let down = level <= 1 ? 1 : Self.levels[max(0, (Self.levels.firstIndex(where: { $0 >= level }) ?? index) - 1)]
-        let up = tile.isOn ? Self.levels[min(Self.levels.count - 1, index + 1)] : Self.levels[0]
+        let levels = Self.levels
+        let index = levels.lastIndex(where: { $0 <= max(1, level) }) ?? 0
+        let down = levels[max(0, (levels.firstIndex(where: { $0 >= level }) ?? index) - 1)]
+        let up = tile.isOn ? levels[min(levels.count - 1, index + 1)] : levels[0]
         let height: CGFloat = layout == .small ? 22 : 26
         return HStack(spacing: layout == .small ? 5 : 8) {
-            stepButton("minus", level: down, label: "Dimmer")
+            // Off, minus does nothing (it never switches a light on).
+            stepButton("minus", level: tile.isOn ? down : nil, label: "Dimmer")
             GeometryReader { geometry in
+                let width = geometry.size.width
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.14))
+                        .frame(height: height)
                     Capsule()
                         .fill(LinearGradient(colors: [fill.opacity(0.85), fill], startPoint: .leading, endPoint: .trailing))
-                        .frame(width: level == 0 ? 0 : max(height, geometry.size.width * CGFloat(level) / 100))
+                        .frame(width: level == 0 ? 0 : max(height, width * CGFloat(level) / 100), height: height)
                         .animation(.smooth(duration: 0.4), value: level)
-                    // Tapping along the bar sets that level (not in a small widget: too short to aim).
-                    if layout != .small { HStack(spacing: 0) {
-                        ForEach(Self.levels, id: \.self) { step in
-                            Button(intent: WidgetBrightnessIntent(roomID: target, level: step)) {
-                                Color.clear.contentShape(Rectangle())
+                    // Tapping along the bar sets the level under the finger: each level's slice runs from halfway
+                    // to the one below to halfway to the one above, matching the fill. The whole row's height
+                    // can be tapped. Not in a small widget: too short to aim.
+                    if layout != .small {
+                        HStack(spacing: 0) {
+                            ForEach(levels.indices, id: \.self) { i in
+                                let low = i == 0 ? 0 : Double(levels[i - 1] + levels[i]) / 2
+                                let high = i == levels.count - 1 ? 100 : Double(levels[i] + levels[i + 1]) / 2
+                                Button(intent: WidgetBrightnessIntent(roomID: target, level: levels[i])) {
+                                    Color.clear.contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .frame(width: width * CGFloat(high - low) / 100)
+                                .accessibilityLabel("\(tile.name) \(levels[i]) percent")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(tile.name) \(step) percent")
                         }
-                    } }
+                    }
                 }
-                .frame(height: height)
                 .frame(maxHeight: .infinity)
             }
             stepButton("plus", level: up, label: "Brighter")
         }
     }
 
-    private func stepButton(_ symbol: String, level: Int, label: String) -> some View {
-        Button(intent: WidgetBrightnessIntent(roomID: target, level: level)) {
-            Image(systemName: symbol)
-                .font(.system(size: layout == .small ? 11 : 13, weight: .bold))
-                .foregroundStyle(.primary)
-                .frame(width: layout == .small ? 24 : 30, height: layout == .small ? 24 : 30)
-                .background(Circle().fill(Color.primary.opacity(0.14)))
+    @ViewBuilder
+    private func stepButton(_ symbol: String, level: Int?, label: String) -> some View {
+        let face = Image(systemName: symbol)
+            .font(.system(size: layout == .small ? 11 : 13, weight: .bold))
+            .foregroundStyle(level == nil ? Color.secondary : Color.primary)
+            .frame(width: layout == .small ? 24 : 30, height: layout == .small ? 24 : 30)
+            .background(Circle().fill(Color.primary.opacity(level == nil ? 0.07 : 0.14)))
+        if let level {
+            Button(intent: WidgetBrightnessIntent(roomID: target, level: level)) { face }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(tile.name) \(label.lowercased())")
+        } else {
+            face.accessibilityLabel("\(tile.name) \(label.lowercased()), off")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(tile.name) \(label.lowercased())")
     }
 
     // MARK: Colour
@@ -491,7 +506,7 @@ struct ControlRow: View {
     private var choices: [Swatch] {
         let deep = Array(WhitePreset.deepWarm.dropFirst())
         if layout == .small {
-            return tile.hasColour ? [Swatch.deep(deep[0])] + Self.whites.map(Swatch.white)
+            return tile.hasColour ? deep.prefix(1).map(Swatch.deep) + Self.whites.map(Swatch.white)
                 : [2200, 2700, 3500, 5000, 6500].map(Swatch.white)
         }
         // Steps far enough apart to tell at a glance.
@@ -538,6 +553,7 @@ struct ControlRow: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.black.opacity(0.15), lineWidth: 0.5))
                 .padding(picked ? 3 : 0)
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary, lineWidth: picked ? 2 : 0))
+                .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .animation(.smooth(duration: 0.35), value: picked)
         }

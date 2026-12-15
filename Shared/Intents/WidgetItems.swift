@@ -48,8 +48,16 @@ struct WidgetItemEntity: AppEntity, Identifiable {
         for (id, name) in targets {
             items.append(WidgetItemEntity(id: "dim:" + id, name: name + " brightness", kindLabel: "Brightness row", symbol: "sun.max.fill"))
         }
-        for (id, name) in targets {
-            items.append(WidgetItemEntity(id: "white:" + id, name: name + " whites", kindLabel: "Whites row", symbol: "thermometer.sun.fill"))
+        // Whites only where a light can change its white.
+        var whiteTargets: [(String, String)] = [(RoomEntity.everywhereID, "All lights")]
+        for room in home.rooms where home.bulbs.contains(where: { $0.roomID == room.id && $0.kind.hasWhiteTuning }) {
+            whiteTargets.append((room.id.uuidString, room.name))
+        }
+        for bulb in home.shownBulbs where bulb.kind.hasWhiteTuning {
+            whiteTargets.append((LightControl.lightsPrefix + bulb.id, bulb.name))
+        }
+        for (id, name) in whiteTargets {
+            items.append(WidgetItemEntity(id: "white:" + id, name: name + " colours", kindLabel: "Colour row", symbol: "paintpalette.fill"))
         }
         // A tile that opens the app (Pick and mix; a Control Centre switch ignores it).
         items.append(WidgetItemEntity(id: "app:open", name: "Open Lumen", kindLabel: "App", symbol: "arrow.up.forward.app"))

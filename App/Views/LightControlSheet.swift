@@ -237,8 +237,13 @@ struct LightControlSheet: View {
                         }
                     }
                 }
-                ForEach(WhitePreset.allCases.filter { kelvinRange.contains($0.kelvin) || $0 == .candle || $0 == .cool }) { preset in
-                    let selected = currentKelvin.map { abs($0 - preset.kelvin) < 120 } ?? false
+                let shownWhites = WhitePreset.allCases.filter { kelvinRange.contains($0.kelvin) || $0 == .candle || $0 == .cool }
+                // Only the nearest white is marked (they're as little as 300 K apart), and only when close.
+                let nearestWhite = currentKelvin.flatMap { now in
+                    shownWhites.min { abs($0.kelvin - now) < abs($1.kelvin - now) }.flatMap { abs($0.kelvin - now) <= 250 ? $0 : nil }
+                }
+                ForEach(shownWhites) { preset in
+                    let selected = nearestWhite == preset
                     shadeButton(name: preset.name, color: Color.kelvin(preset.kelvin), selected: selected) {
                         let change = LightChange.mode(.white(kelvin: min(kelvinRange.upperBound, max(kelvinRange.lowerBound, preset.kelvin))))
                         model.apply(change, to: ids)
