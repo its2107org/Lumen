@@ -1002,6 +1002,31 @@ enum RealCheck {
         await expect("Switched on: comes on in the kept look (warm white 15%)") { all($0, "not the kept look") { s in
             if s.on, case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 15) <= 1 } else { return false } } }
 
+        // Ian's report: lights came back red after All off and on. A mood saved with the lights off (while they
+        // held red) must only switch them off, never bring the red back at the next switch-on.
+        model.apply(.state(LightState(on: true, brightness: 20, mode: .colour(red: 255, green: 0, blue: 0))), to: ids)
+        await expect("Red 20% before the off mood") { all($0, "not red") { if case .colour(let r, let g, let b) = $0.mode { return $0.on && r > 200 && g < 60 && b < 60 } else { return false } } }
+        model.toggle(ids)
+        await expect("Off (holding red)") { all($0, "not off") { !$0.on } }
+        let offMood = model.saveMood(name: "Lumen test off \(Int(Date().timeIntervalSince1970) % 10000)", symbol: "moon", lightIDs: ids)
+        model.apply(.state(LightState(on: true, brightness: 20, mode: .white(kelvin: 2700))), to: ids)
+        await expect("Warm white 20%") { all($0, "not warm white 20%") { s in
+            if s.on, case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 20) <= 1 } else { return false } } }
+        model.applyMood(offMood)
+        await expect("Off mood: off, still holding warm white (not red)") { s in
+            all(s, "not off") { !$0.on } ?? all(s, "holding red") { if case .colour(let r, _, let b) = $0.mode { return !(r > 200 && b < 60) } else { return true } }
+        }
+        model.saveWaitingNow()
+        _ = await LightControl.toggleRoom(roomID, decided: true)
+        await expect("All on after the off mood: warm white 20%, not red") { all($0, "not warm white 20%") { s in
+            if s.on, case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 20) <= 1 } else { return false } } }
+        model.toggle(ids)
+        await expect("Off again (app)") { all($0, "not off") { !$0.on } }
+        model.toggle(ids)
+        await expect("On again (app): warm white 20%, not red") { all($0, "not warm white 20%") { s in
+            if s.on, case .white(let k) = s.mode { return abs(k - 2700) <= 200 && abs(s.brightness - 20) <= 1 } else { return false } } }
+        model.deleteMood(offMood)
+
         // As widgets, Control Centre and Siri do it (through the saved home).
         model.saveWaitingNow()
         _ = await LightControl.setRoom(roomID, .brightness(20))
