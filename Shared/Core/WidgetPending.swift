@@ -146,10 +146,13 @@ enum WidgetPending {
         #else
         let begin = Task { Token() }
         #endif
-        let previous = last
+        // Waits only for earlier taps on the same lights (a slow room never holds up another room).
+        var earlier = ids.compactMap { lastByID[$0] }
+        if ids.isEmpty, let last { earlier.append(last) }
+        let previous = earlier
         let work = Task.detached {
             let token = await begin.value
-            await previous?.value
+            for task in previous { await task.value }
             if Date() < deadline { await job() }
             clear(ids, tap: tap)
             #if LUMEN_APP && canImport(UIKit)
@@ -159,18 +162,20 @@ enum WidgetPending {
             #endif
         }
         last = work
+        for id in ids { lastByID[id] = work }
         return (begin, work)
     }
 
     private static let chainLock = NSLock()
     nonisolated(unsafe) private static var last: Task<Void, Never>?
+    nonisolated(unsafe) private static var lastByID: [String: Task<Void, Never>] = [:]
 
     /// Waits until every tap so far has been sent (for the self-test, which checks the light afterwards).
     static func finished() async {
         chainLock.lock()
-        let task = last
+        let tasks = Array(lastByID.values) + (last.map { [$0] } ?? [])
         chainLock.unlock()
-        await task?.value
+        for task in tasks { await task.value }
     }
 
     #if LUMEN_APP && canImport(UIKit)
