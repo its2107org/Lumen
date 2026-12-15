@@ -1309,7 +1309,7 @@ final class LightsModel {
     func applyMood(_ mood: Mood) {
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         offerUndo(mood.name, for: Array(mood.settings.keys), homeLights: Array(mood.homeLooks?.keys.map { $0 } ?? []))
-        if !mood.settings.isEmpty { apply(mood.settings.mapValues { LightChange.state($0) }) }
+        if !mood.settings.isEmpty { apply(mood.settings.mapValues(\.change)) }
         if let looks = mood.homeLooks { HomeHub.shared.apply(looks) }
     }
 

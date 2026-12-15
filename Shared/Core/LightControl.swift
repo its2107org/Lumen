@@ -113,6 +113,12 @@ enum HomeStore {
     }
 }
 
+extension LightState {
+    /// How a mood applies this saved look: an "off" only switches the light off. (It never carries the look
+    /// the light last had when the mood was saved, which would bring the light back in that old look later.)
+    var change: LightChange { on ? .state(self) : .power(false) }
+}
+
 /// A change to make to one or more lights.
 enum LightChange: Hashable {
     case power(Bool)
@@ -1293,7 +1299,7 @@ enum LightControl {
             let looks = mood.homeLooks ?? [:]
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
             async let homeSent: HomeOutcome = sendHomeLooks(looks)
-            var (updated, report) = await applyFromWidget(mood.settings.mapValues { LightChange.state($0) }, in: home)
+            var (updated, report) = await applyFromWidget(mood.settings.mapValues(\.change), in: home)
             report.add(await homeSent)
             box.value = report
             return (updated, report.tickets)

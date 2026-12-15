@@ -136,6 +136,20 @@ enum SelfTest {
         if whiteBack["w"] as? Int != 140 || whiteBack["c"] as? Int != 0 || whiteBack["r"] as? Int != 0 || whiteBack["temp"] != nil || whiteBack["dimming"] as? Int != 70 {
             problems.append("white-channel light not put back exactly: \(whiteBack)")
         }
+        // A mood's "off" only switches off: it never leaves a light owing the look it had when the mood was saved
+        // (Ian's report: lights came back red after All off and on).
+        let moodOff = LightState(on: false, brightness: 30, mode: .colour(red: 255, green: 0, blue: 0))
+        if moodOff.change != .power(false) { problems.append("a mood's off carries a look") }
+        var warmOff = LightState(on: false, brightness: 15, mode: .white(kelvin: 2700))
+        warmOff.lookPending = true
+        let redHeld = LightState(pilot: ["state": false, "r": 255, "g": 0, "b": 0, "sceneId": 0], fallback: warmOff)
+        if redHeld.lookPending != true || redHeld.mode != warmOff.mode { problems.append("owed look lost while off: \(redHeld)") }
+        let warmHeld = LightState(pilot: ["state": false, "temp": 2700, "sceneId": 0], fallback: warmOff)
+        if warmHeld.lookPending != nil { problems.append("owed look kept although the light already holds it") }
+        let silent = LightState(pilot: ["state": false], fallback: warmOff)
+        if silent.lookPending != true { problems.append("owed look dropped on a reading without a look") }
+        if let oldMark = try? JSONDecoder().decode(LightState.self, from: Data(#"{"on":false,"brightness":20,"mode":{"white":{"kelvin":2700}},"lookPending":true}"#.utf8)),
+           oldMark.lookPending != nil { problems.append("old saved owed-look mark kept") }
         // The bench's direct put-back never mixes looks or names scene 0 (the lights refuse that).
         let backMix = RealCheck.restoreParams(["state": true, "sceneId": 0, "dimming": 70, "r": 78, "g": 35, "b": 0, "c": 15, "w": 125])
         if backMix["sceneId"] != nil || backMix["temp"] != nil || backMix["w"] as? Int != 125 { problems.append("direct put-back wrong: \(backMix)") }

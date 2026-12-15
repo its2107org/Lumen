@@ -84,8 +84,11 @@ struct LightState: Codable, Hashable {
     // Saved under a new name: older versions saved a rescaled mix (with a matching, lower brightness)
     // that must never be sent back to a light, so it's dropped and the next reading replaces it.
     private enum CodingKeys: String, CodingKey {
-        case on, brightness, mode, lookPending
+        case on, brightness, mode
         case mix = "channels"
+        // Saved under a new name: older versions could keep a stale mark that brought a light back on in an
+        // old colour (a mood's "off" carried a look), so those marks are dropped.
+        case lookPending = "owesLook"
     }
 
     /// The message a WiZ light understands, for this state.
@@ -215,9 +218,15 @@ struct LightState: Codable, Hashable {
         // Off and owing its saved look: what it reports is the old look it's holding, not the one it'll
         // come on in, so the saved look stays.
         if !on && fallback.lookPending == true {
+            // Unless it's already holding exactly that look (it took it some other way): nothing is owed then.
+            let saysLook = sceneID > 0 || strongest > 0 || int("temp") != nil
+            if saysLook && mode == fallback.mode && mix == fallback.mix {
+                lookPending = nil
+            } else {
+                mode = fallback.mode
+                mix = fallback.mix
+            }
             brightness = fallback.brightness
-            mode = fallback.mode
-            mix = fallback.mix
         }
     }
 
