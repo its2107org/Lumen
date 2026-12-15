@@ -230,6 +230,8 @@ struct TileView: View {
     var wide = false
     /// Small tiles: icon above a one-line name, four across.
     var compact = false
+    /// In a small widget: a smaller icon and name, so names fit whole.
+    var narrow = false
 
     var body: some View {
         TileButton(tile: tile) { face }
@@ -245,10 +247,13 @@ struct TileView: View {
                 .foregroundStyle(glyph)
                 .shadow(color: .black.opacity(glyph == .white ? 0.25 : 0), radius: 1)
         }
-        .frame(width: compact ? 30 : wide ? 34 : 38, height: compact ? 30 : wide ? 34 : 38)
+        .frame(width: iconSize, height: iconSize)
         // Lit and unlit fade into each other, as Apple Home's tiles do.
         .animation(.smooth(duration: 0.45), value: lit)
     }
+
+    private var iconSize: CGFloat { narrow ? 28 : compact ? 30 : wide ? 34 : 38 }
+    private var nameSize: CGFloat { narrow ? 12 : 13 }
 
     /// White on strong colours, dark on pale ones (cool white, pastels), grey when off.
     private var glyph: Color {
@@ -273,7 +278,7 @@ struct TileView: View {
         VStack(alignment: .leading, spacing: 1) {
             // One fixed size on every tile: a long name is cut short, never shrunk.
             Text(tile.name)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: nameSize, weight: .semibold))
                 .foregroundStyle(lit ? Color.black : Color.primary)
                 .lineLimit(wide ? 1 : 2)
                 .truncationMode(.tail)
@@ -295,7 +300,7 @@ struct TileView: View {
                     icon
                     // One size for every small tile (a long name is cut short, not shrunk).
                     Text(tile.name)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: narrow ? 11 : 12, weight: .semibold))
                         .foregroundStyle(lit ? Color.black : Color.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -303,12 +308,12 @@ struct TileView: View {
                 .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if wide {
-                HStack(spacing: 8) {
+                HStack(spacing: narrow ? 6 : 8) {
                     icon
                     labels
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, narrow ? 7 : 8)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     icon
@@ -391,7 +396,7 @@ struct TileGrid: View {
                                     if item.tile.isControl {
                                         ControlRow(tile: item.tile, layout: layout)
                                     } else {
-                                        TileView(tile: item.tile, wide: !item.tile.small, compact: item.tile.small)
+                                        TileView(tile: item.tile, wide: !item.tile.small, compact: item.tile.small, narrow: layout == .small)
                                     }
                                 }
                                 .frame(width: cell * CGFloat(item.width) + gap * CGFloat(item.width - 1))
