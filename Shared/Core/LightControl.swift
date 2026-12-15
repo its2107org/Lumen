@@ -882,17 +882,17 @@ enum LightControl {
         // Running inside the app: its own latest edits go in first.
         await MainActor.run { LightsModel.shared.saveWaitingNow() }
         #endif
-        let updated = await storeQueue.run {
+        let (updated, sentTickets) = await storeQueue.run { () -> (HomeSetup, [String: Int]) in
             HomeStore.finishSaving()
             // If the saved home can't be read just now, don't touch anything (saving would wipe the rooms).
-            guard let saved = HomeStore.loadChecked() else { return HomeSetup() }
+            guard let saved = HomeStore.loadChecked() else { return (HomeSetup(), [:]) }
             let (changed, sent) = await job(saved)
-            guard !sent.isEmpty else { return HomeStore.loadChecked() ?? saved }
+            guard !sent.isEmpty else { return (HomeStore.loadChecked() ?? saved, [:]) }
             // The job took a while (lights answering): anything saved meanwhile (a mood, a room, a rename)
             // is kept. Each light this change was sent to gets its outcome written as is (a light that said
             // no goes back to how it was, over the look shown first), unless a newer change to it was made.
             let outcome = Dictionary(changed.bulbs.filter { sent[$0.id] != nil }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            return HomeStore.merge { latest in
+            return (HomeStore.merge { latest in
                 for index in latest.bulbs.indices {
                     let id = latest.bulbs[index].id
                     guard let bulb = outcome[id], let ticket = sent[id] else { continue }
@@ -903,10 +903,13 @@ enum LightControl {
                     latest.bulbs[index].issue = bulb.issue
                     latest.bulbs[index].lowFloor = bulb.lowFloor
                 }
-            } ?? changed
+            } ?? changed, sent)
         }
         #if LUMEN_APP
-        await MainActor.run { LightsModel.shared.adoptLightStates(from: updated) }
+        // Lights this change reached, with no newer change since, show it even if the app was holding an
+        // older look of its own on screen.
+        let newest = Set(sentTickets.filter { $0.value != 0 && Sequencer.latest(for: $0.key) == $0.value }.keys)
+        await MainActor.run { LightsModel.shared.adoptLightStates(from: updated, newer: newest) }
         #endif
         return updated
     }

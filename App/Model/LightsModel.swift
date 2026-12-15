@@ -474,12 +474,18 @@ final class LightsModel {
     }
 
     /// Takes on how lights look after a widget, Control Centre button or shortcut changed them.
-    func adoptLightStates(from saved: HomeSetup) {
+    /// `newer`: lights whose saved state comes from a change made after any of the app's own (a widget or
+    /// Siri just now): shown even while the app holds its own older look on screen.
+    func adoptLightStates(from saved: HomeSetup, newer: Set<String> = []) {
         changeCounter += 1
         for bulb in saved.bulbs {
             guard let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }) else { continue }
+            if newer.contains(bulb.id) {
+                holdLook[bulb.id] = nil
+                confirmed[bulb.id] = nil
+            }
             // A light changed here a moment ago keeps all of that (the widget's or Siri's copy may be older).
-            if isBusy(bulb.id) { continue }
+            if isBusy(bulb.id) && !newer.contains(bulb.id) { continue }
             home.bulbs[index].state = bulb.state
             home.bulbs[index].reachable = bulb.reachable
             home.bulbs[index].address = bulb.address
