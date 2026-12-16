@@ -678,21 +678,27 @@ enum LightControl {
                     if !LightLink.isGovee(bulb.id) && (!bulb.reachable || !AddressProof.proven(bulb.id, at: bulb.address)) {
                         // From the app, a light that wasn't answering is asked patiently (it may be dozing), so it
                         // isn't written off without a real try.
-                        let asked = await WizLink.send("getPilot", to: bulb.address, schedule: patient ? WizLink.patientSchedule : WizLink.readSchedule,
+                        let asked = await WizLink.send("getPilot", to: bulb.address, schedule: patient ? WizLink.patientSchedule : WizLink.quickSchedule,
                                                        stopIf: { ticket.map { !Sequencer.isCurrent($0, for: bulb.id) } ?? false })
                         if case .superseded = asked { return (bulb.id, newState, .superseded, false) }
                         guard let pilot = asked.reply?["result"] as? [String: Any] else { return (bulb.id, newState, .noAnswer, false) }
-                        guard let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id else { return (bulb.id, newState, .noAnswer, false) }
+                        // Some bulbs leave their hardware address out of this reply: asked for it separately then.
+                        var mac = pilot["mac"] as? String
+                        if mac == nil {
+                            let system = await WizLink.send("getSystemConfig", to: bulb.address, schedule: patient ? WizLink.patientSchedule : WizLink.quickSchedule)
+                            mac = (system.reply?["result"] as? [String: Any])?["mac"] as? String
+                        }
+                        guard let mac, WizKey.normalisedMac(mac) == bulb.id else { return (bulb.id, newState, .noAnswer, false) }
                         AddressProof.record(bulb.id, at: bulb.address)
                     }
                     // All lights at practically the same moment, so a group switches together.
-                    if position > 0 { try? await Task.sleep(for: .milliseconds(2 * min(position, 12))) }
+                    if position > 0 { try? await Task.sleep(for: .milliseconds(5 * min(position, 12))) }
                     // From widgets and Siri, a light already known not to be answering gets a short try, so it
                     // can't hold the others up. In the app (which never waits on it) every light keeps being
                     // sent the change until it takes it: one that missed the last change mustn't get only a
                     // few tries at the next, or a flaky light falls further and further behind.
                     let schedule = patient ? (bulb.reachable ? WizLink.steadySchedule : WizLink.patientSchedule)
-                        : (bulb.reachable ? WizLink.quickSchedule : WizLink.briefSchedule)
+                        : WizLink.quickSchedule
                     func result(_ outcome: WizLink.Outcome, _ state: LightState, floored: Bool) -> (String, LightState, LightResult, Bool) {
                         switch outcome {
                         case .succeeded: return (bulb.id, state, .done, floored)

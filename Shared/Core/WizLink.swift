@@ -196,8 +196,10 @@ enum WizLink {
     }
 
     private static func exchange(_ payload: Data, method: String, address: String,
-                                 schedule: [TimeInterval], ticket: (String, Int)?, stopIf: (@Sendable () -> Bool)? = nil) -> Outcome {
+                                 schedule given: [TimeInterval], ticket: (String, Int)?, stopIf: (@Sendable () -> Bool)? = nil) -> Outcome {
         guard let socket = UDPSocket() else { return .timedOut }
+        // A light that has been losing most of what it's sent gets more tries, for longer, whoever asks.
+        let schedule = LossyLights.schedule(given, for: address)
         for (round, wait) in schedule.enumerated() {
             if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
             if let stopIf, stopIf() { return .superseded }
@@ -226,16 +228,20 @@ enum WizLink {
                 if let replyMethod = object["method"] as? String, replyMethod != method { continue }
                 if let error = object["error"] as? [String: Any] {
                     LinkHealth.heard()
+                    LossyLights.answered(address, round: round)
                     let code = (error["code"] as? Int) ?? (error["code"] as? Double).map { Int($0) } ?? 0
                     return .rejected(code: code, message: error["message"] as? String ?? "")
                 }
                 if let result = object["result"] as? [String: Any] {
                     LinkHealth.heard()
+                    LossyLights.answered(address, round: round)
                     if result["success"] as? Bool == false { return .rejected(code: 0, message: "Not done") }
                     return .succeeded(object)
                 }
             }
         }
+        if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
+        LossyLights.missed(address)
         return .timedOut
     }
 
@@ -645,5 +651,44 @@ enum Blocking {
             thread.stackSize = 512 * 1024
             thread.start()
         }
+    }
+}
+
+
+/// Learns, per light, how many sends it takes before one gets through (some bulbs lose most of what
+/// they're sent: seen on the bench, a getPilot answered only on the ninth try). A light that has needed
+/// several tries lately, or missed altogether, gets a longer, steadier run of resends on every message,
+/// so a widget or a quick check doesn't give up on it while it would still have answered.
+enum LossyLights {
+    private static let lock = NSLock()
+    /// Recent tries-needed per address (a miss counts as 12), newest last.
+    nonisolated(unsafe) private static var recent: [String: [Int]] = [:]
+
+    static func answered(_ address: String, round: Int) { note(address, round + 1) }
+    static func missed(_ address: String) { note(address, 12) }
+
+    private static func note(_ address: String, _ tries: Int) {
+        lock.lock(); defer { lock.unlock() }
+        var list = recent[address] ?? []
+        list.append(tries)
+        if list.count > 8 { list.removeFirst(list.count - 8) }
+        recent[address] = list
+    }
+
+    /// Lossy: lately it has needed four or more tries, or missed, at least twice.
+    static func isLossy(_ address: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (recent[address] ?? []).filter { $0 >= 4 }.count >= 2
+    }
+
+    /// The schedule to use: as given, or for a lossy light at least eight seconds of steady resends.
+    static func schedule(_ given: [TimeInterval], for address: String) -> [TimeInterval] {
+        guard isLossy(address) else { return given }
+        let total = given.reduce(0, +)
+        guard total < 8 else { return given }
+        var longer = given
+        var sum = total
+        while sum < 8 { longer.append(0.3); sum += 0.3 }
+        return longer
     }
 }
