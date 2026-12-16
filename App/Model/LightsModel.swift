@@ -858,7 +858,7 @@ final class LightsModel {
                 if !merged.bulbs[index].reachable && bulb.reachable { merged.bulbs[index].reachable = true; visibleChange = true }
                 continue
             }
-            // One missed answer can just be Wi-Fi; only call a light "not responding" after two in a row.
+            // A missed answer or two can just be Wi-Fi; only call a light "not responding" after three in a row.
             // A Govee lamp's Wi-Fi dozes, so it gets longer (about 12 seconds), and Lumen goes looking for it
             // (it may also have moved address).
             var reachable = bulb.reachable
@@ -867,7 +867,9 @@ final class LightsModel {
             } else {
                 misses[bulb.id, default: 0] += 1
                 let govee = LightLink.isGovee(bulb.id)
-                if misses[bulb.id, default: 0] < (govee ? 6 : 2) && merged.bulbs[index].reachable { reachable = true }
+                // A light that drops a lot of what it's sent (some bulbs lose a quarter) gets three checks.
+                let allowed = govee ? 6 : LossyLights.isLossy(bulb.address) ? 4 : 3
+                if misses[bulb.id, default: 0] < allowed && merged.bulbs[index].reachable { reachable = true }
                 if govee { lookForGoveeSoon() }
             }
             if LightLink.isGovee(bulb.id) {
