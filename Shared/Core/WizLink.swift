@@ -205,7 +205,10 @@ enum WizLink {
             if let stopIf, stopIf() { return .superseded }
             // A change goes out twice at once the first time: some bulbs lose a third of what they're sent,
             // and a lost first message is what makes one light switch a beat after the others.
-            if round == 0, method == "setPilot", socket.send(payload, to: address, port: port) {
+            // A lossy light gets two more at once (each one is a fresh chance to land).
+            let extra = round == 0 && method == "setPilot" ? (LossyLights.isLossy(address) ? 3 : 1) : 0
+            for _ in 0..<extra {
+                guard socket.send(payload, to: address, port: port) else { break }
                 Thread.sleep(forTimeInterval: 0.004)
                 // A newer change may have been made in those 4 ms: don't send this older one again over it.
                 if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
