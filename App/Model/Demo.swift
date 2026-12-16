@@ -969,6 +969,60 @@ enum RealCheck {
             let caughtUp = (upLevels[a.id] ?? 0) - (startUp[a.id] ?? 0) >= 10 - 1
             return wrong ? "levels wrong" : (caughtUp ? nil : "dimmer light didn't catch up")
         }
+        // Ian's report: dragging all lights at once down to about 5% turned one blue. Every light at warm white,
+        // at different levels, dragged down together like a finger to 5% and back up: each must stay warm white
+        // at its share, and nothing but white may be sent to any light.
+        model.apply(.state(LightState(on: true, brightness: 30, mode: .white(kelvin: 2700))), to: ids)
+        try? await Task.sleep(for: .seconds(2))
+        let shares = Dictionary(uniqueKeysWithValues: bulbs.enumerated().map { ($1.id, [30, 20, 15, 25][$0 % 4]) })
+        model.commit(shares.mapValues { .brightness($0) })
+        await expect("Warm white at different levels") { s in
+            bulbs.allSatisfy { abs((s[$0.id]?.brightness ?? -9) - (shares[$0.id] ?? 0)) <= 1 } ? nil : "levels wrong"
+        }
+        SentLog.enabled = true
+        let dragStart = Date()
+        for level in stride(from: 29, through: 6, by: -1) {
+            model.preview(LightsModel.roomLevels(ids: ids, startLevels: shares, lead: 30, level: level).mapValues { .brightness($0) })
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        let lowLevels = LightsModel.roomLevels(ids: ids, startLevels: shares, lead: 30, level: 5)
+        model.commit(lowLevels.mapValues { .brightness($0) })
+        await expect("All dragged down to 5%: each at its share, still warm white", wait: 5) { s in
+            let wrongLevel = bulbs.filter { abs((s[$0.id]?.brightness ?? -9) - (lowLevels[$0.id] ?? -99)) > 1 }.map(\.name)
+            let notWhite = bulbs.filter { bulb in
+                guard let state = s[bulb.id] else { return true }
+                if case .white(let k) = state.mode { return abs(k - 2700) > 300 } else { return true }
+            }.map(\.name)
+            if !notWhite.isEmpty { return "NOT WARM WHITE: " + notWhite.joined(separator: ", ") }
+            return wrongLevel.isEmpty ? nil : "levels wrong: " + wrongLevel.joined(separator: ", ")
+        }
+        for level in stride(from: 6, through: 30, by: 2) {
+            model.preview(LightsModel.roomLevels(ids: ids, startLevels: lowLevels, lead: lowLevels.values.max() ?? 5, level: level).mapValues { .brightness($0) })
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        let backLevels = LightsModel.roomLevels(ids: ids, startLevels: lowLevels, lead: lowLevels.values.max() ?? 5, level: 30)
+        model.commit(backLevels.mapValues { .brightness($0) })
+        await expect("Dragged back up to 30%: still warm white", wait: 5) { s in
+            let notWhite = bulbs.filter { bulb in
+                guard let state = s[bulb.id] else { return true }
+                if case .white(let k) = state.mode { return abs(k - 2700) > 300 } else { return true }
+            }.map(\.name)
+            return notWhite.isEmpty ? nil : "NOT WARM WHITE: " + notWhite.joined(separator: ", ")
+        }
+        // Everything sent during the drags: brightness alone, or white; never a colour or a scene.
+        for bulb in bulbs {
+            let sent = SentLog.since(dragStart, to: bulb.address)
+            let odd = sent.filter { params in
+                ["r", "g", "b"].contains { (params[$0] as? Int ?? 0) > 0 } || params["sceneId"] != nil
+                    || (params["temp"] as? Int).map { abs($0 - 2700) > 300 } == true
+            }
+            let lowest = sent.compactMap { $0["dimming"] as? Int }.min()
+            lines.append(odd.isEmpty ? "OK   \(bulb.name): \(sent.count) messages sent during the drags, all white, lowest dimmer \(lowest.map(String.init) ?? "-")"
+                                     : "FAIL \(bulb.name): sent a colour or scene during the drags: \(odd.prefix(3))")
+            if !odd.isEmpty { failures += 1 }
+        }
+        SentLog.enabled = false
+
         model.commit(.brightness(25), to: ids)
         model.apply(.mode(.white(kelvin: 2700)), to: ids)
         await expect("Warm white (app)") { all($0, "not warm white") { if case .white(let k) = $0.mode { return abs(k - 2700) <= 200 } else { return false } } }

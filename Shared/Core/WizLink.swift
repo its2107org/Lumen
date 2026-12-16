@@ -71,6 +71,7 @@ enum WizLink {
         guard let payload else { return .timedOut }
         let lineKey = key ?? address
         let ticket = isChange ? (ticket ?? Sequencer.next(for: lineKey)) : nil
+        if isChange { SentLog.note(address, params) }
         return await withCheckedContinuation { continuation in
             // Its own thread: each exchange waits on the network for up to seconds, and a shared pool of
             // threads can run out when many are waiting at once (a search, status checks, a light check),
@@ -90,6 +91,7 @@ enum WizLink {
     /// a place in line, so any older change still resending to that light stops.
     static func fire(_ params: [String: Any], to address: String, key: String) {
         if offline { return }
+        SentLog.note(address, params)
         let payload = WizKey.current.flatMap { WizKey.signedMessage(method: "setPilot", params: params, key: $0) } ?? message("setPilot", params)
         guard let payload else { return }
         _ = Sequencer.next(for: key)
@@ -693,5 +695,26 @@ enum LossyLights {
         var sum = total
         while sum < 8 { longer.append(0.3); sum += 0.3 }
         return longer
+    }
+}
+
+
+/// For the test bench: every change sent, per address, so a test can check nothing unexpected (a colour,
+/// a scene) went to a light. Off unless a test switches it on.
+enum SentLog {
+    private static let lock = NSLock()
+    nonisolated(unsafe) static var enabled = false
+    nonisolated(unsafe) private static var entries: [(Date, String, [String: Any])] = []
+
+    static func note(_ address: String, _ params: [String: Any]) {
+        guard enabled else { return }
+        lock.lock(); defer { lock.unlock() }
+        entries.append((Date(), address, params))
+        if entries.count > 5000 { entries.removeFirst(entries.count - 5000) }
+    }
+
+    static func since(_ date: Date, to address: String) -> [[String: Any]] {
+        lock.lock(); defer { lock.unlock() }
+        return entries.filter { $0.0 >= date && $0.1 == address }.map(\.2)
     }
 }
