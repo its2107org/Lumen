@@ -564,7 +564,8 @@ struct LightTile: View {
     @State private var renaming = false
     @State private var newName = ""
 
-    private var isLit: Bool { bulb.state.on && bulb.reachable }
+    /// Shown as it last was while it's being reconnected (a lossy light isn't drawn as gone).
+    private var isLit: Bool { bulb.state.on }
     /// Shown only if a light takes a while to confirm, so quick taps don't flicker.
     @State private var slowToConfirm = false
     private var isSending: Bool { model.sending.contains(bulb.id) }
@@ -591,7 +592,7 @@ struct LightTile: View {
                     .buttonStyle(PressableStyle(scale: 0.88))
                     .accessibilityLabel(bulb.state.on ? "Turn off \(bulb.name)" : "Turn on \(bulb.name)")
                     Spacer()
-                    if bulb.state.on && bulb.kind.hasBrightness && bulb.reachable {
+                    if bulb.state.on && bulb.kind.hasBrightness {
                         Text("\(bulb.state.brightness)%")
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.secondary)
@@ -609,7 +610,7 @@ struct LightTile: View {
                     }
                     Text(slowToConfirm ? "Sending…" : bulb.statusLine)
                         .font(.caption)
-                        .foregroundStyle(bulb.issue != nil || !bulb.reachable ? Color.orange : Color.secondary)
+                        .foregroundStyle(bulb.issue != nil ? Color.orange : Color.secondary)
                         .lineLimit(1)
                 }
             }
@@ -638,7 +639,7 @@ struct LightTile: View {
                         }
                     }
             }
-            .opacity(bulb.reachable ? 1 : 0.6)
+            .opacity(bulb.reachable || bulb.issue == nil ? 1 : 0.75)
         }
         .buttonStyle(PressableStyle())
         .task(id: isSending) {

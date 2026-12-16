@@ -191,7 +191,7 @@ struct LightControlSheet: View {
     }
 
     private var subtitle: String {
-        if lights.allSatisfy({ !$0.reachable }) && homeLights.isEmpty { return "Not responding" }
+        if lights.allSatisfy({ !$0.reachable }) && homeLights.isEmpty { return "Reconnecting…" }
         if !isOn { return "Off" }
         let onCount = lights.filter { $0.state.on }.count + homeLights.filter(\.isOn).count
         let total = lights.count + homeLights.count
@@ -288,7 +288,7 @@ struct LightControlSheet: View {
                             .overlay(Image(systemName: bulb.symbol).font(.caption.weight(.bold)).foregroundStyle(bulb.state.on ? Color.black.opacity(0.7) : .secondary))
                         VStack(alignment: .leading, spacing: 1) {
                             Text(bulb.name).font(.body)
-                            Text(bulb.reachable ? (bulb.state.on ? "\(bulb.state.brightness)% · \(bulb.state.summary)" : "Off") : "Not responding")
+                            Text(bulb.reachable ? (bulb.state.on ? "\(bulb.state.brightness)% · \(bulb.state.summary)" : "Off") : "Reconnecting…")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

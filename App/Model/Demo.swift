@@ -885,17 +885,37 @@ enum RealCheck {
             }
             candidates = model.home.bulbs(inRoomID: room.id)
         }
-        // Not combined bulbs: a change would reach a partner this test doesn't read back or put back.
-        let bulbs = candidates.filter {
-            !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.reachable && $0.joinedTo == nil && model.home.partners(of: $0.id).isEmpty
+        // "-LumenCombine 184,185": those two are combined for the sweep (as two bulbs in one lamp are on Ian's
+        // phone), driven as one light, and the second is read back too: it must always match the first.
+        var pairs: [(lead: Bulb, partner: Bulb)] = []
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "-LumenCombine"), index + 1 < arguments.count {
+            let parts = arguments[index + 1].split(separator: ",").map(String.init)
+            func find(_ part: String) -> Bulb? { model.home.bulbs.first { $0.address.hasSuffix("." + part) || $0.id.lowercased() == part.lowercased() } }
+            if parts.count == 2, let lead = find(parts[0]), let partner = find(parts[1]), lead.reachable, partner.reachable {
+                model.combine(partner.id, into: lead.id)
+                try? await Task.sleep(for: .seconds(1))
+                pairs.append((lead, partner))
+                lines.append("     Combined for this sweep: \(lead.name) + \(partner.name)")
+            } else {
+                lines.append("FAIL -LumenCombine: couldn't find both answering lights")
+            }
         }
+        let partnerIDs = Set(pairs.map(\.partner.id))
+        let leadIDs = Set(pairs.map(\.lead.id))
+        // Other combined bulbs are left out: a change would reach a partner this test doesn't read back or put back.
+        let bulbs = candidates.filter {
+            !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.reachable && $0.joinedTo == nil
+                && (leadIDs.contains($0.id) || model.home.partners(of: $0.id).isEmpty)
+        }
+        let partners = pairs.map(\.partner).filter { partnerIDs.contains($0.id) }
         guard bulbs.count >= 2 else { return lines + ["Skipped: needs two answering lights in \(scope)"] }
         let ids = bulbs.map(\.id)
         // Widget and Siri paths are driven on exactly these lights (picked lights, as a widget can be set
         // up), so nothing else in the room (a plug, an Apple Home lamp, a Govee lamp) is ever touched.
         let roomID = LightControl.lightsPrefix + ids.joined(separator: ",")
-        let originals = await readAll(bulbs)
-        guard originals.count == bulbs.count else { return lines + ["Skipped: not every light answered"] }
+        let originals = await readAll(bulbs + partners)
+        guard originals.count == bulbs.count + partners.count else { return lines + ["Skipped: not every light answered"] }
         var failures = 0
         var createdMood: Mood?
 
@@ -924,6 +944,16 @@ enum RealCheck {
                 guard let now = states[bulb.id], let screen = model.bulb(bulb.id)?.state else { continue }
                 if !LightControl.matches(now, screen, change: .state(screen), kind: bulb.kind) {
                     problems.append("\(bulb.name) screen shows \(screen.on ? "\(screen.summary) \(screen.brightness)%" : "off") but the light is \(now.on ? "\(now.summary) \(now.brightness)%" : "off")")
+                }
+            }
+            // A combined partner must look exactly like its lead.
+            for pair in pairs {
+                var partnerPilot: [String: Any]?
+                for _ in 0..<4 where partnerPilot == nil { partnerPilot = await read(pair.partner) }
+                guard let partnerPilot, let lead = states[pair.lead.id] else { problems.append("\(pair.partner.name) (combined) no answer"); continue }
+                let partner = LightState(pilot: partnerPilot)
+                if partner.on != lead.on || (lead.on && (abs(partner.brightness - lead.brightness) > 1 || partner.mode != lead.mode)) {
+                    problems.append("\(pair.partner.name) (combined) is \(partner.on ? "\(partner.summary) \(partner.brightness)%" : "off"), its lead \(lead.on ? "\(lead.summary) \(lead.brightness)%" : "off")")
                 }
             }
             if problems.isEmpty {
@@ -1103,14 +1133,16 @@ enum RealCheck {
         // Plugs and Apple Home lights are never switched by this test (it can't know what a plug runs).
         lines.append("     Plugs and Apple Home lights: not touched")
 
-        // Put everything back exactly.
+        // Put everything back exactly (combined pairs separated first, so each goes back to its own look).
         if let createdMood { model.deleteMood(createdMood) }
-        for bulb in bulbs {
+        for pair in pairs { model.separate(pair.partner.id) }
+        if !pairs.isEmpty { try? await Task.sleep(for: .seconds(1)) }
+        for bulb in bulbs + partners {
             guard let before = originals[bulb.id] else { continue }
             model.commit(.state(LightState(pilot: before, fallback: bulb.state)), to: [bulb.id])
         }
         try? await Task.sleep(for: .seconds(3))
-        for bulb in bulbs {
+        for bulb in bulbs + partners {
             guard let before = originals[bulb.id] else { continue }
             var after = await read(bulb)
             if before["state"] as? Bool == false {

@@ -162,7 +162,7 @@ struct BulbDetailView: View {
                 }
                 combineSection(bulb)
                 if !bulb.reachable {
-                    Section { Label("Not responding", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                    Section { Label("Reconnecting… (taps still go to it)", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.secondary) }
                 }
                 Section {
                     Button("Forget this light", role: .destructive) { confirmForget = true }

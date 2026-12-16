@@ -286,7 +286,7 @@ struct LightIssue: Codable, Hashable {
         case .needsPermission: "Needs WiZ permission"
         case .keyRejected: "WiZ key not accepted"
         case .refused: "Refused" + (code.map { " (\($0))" } ?? "")
-        case .noAnswer: "Didn't respond"
+        case .noAnswer: "Didn't respond · tap to retry"
         case .didntChange: "Didn't change"
         }
     }
@@ -354,7 +354,9 @@ struct Bulb: Codable, Identifiable, Hashable {
     /// One line for under the light's name.
     var statusLine: String {
         if let issue { return issue.short }
-        return reachable ? state.summary : "Not responding"
+        // A light missing a few checks is usually just dropping messages: it's still being tried, and taps
+        // still go to it, so it isn't called disconnected.
+        return reachable ? state.summary : "Reconnecting…"
     }
 
     var kelvinRange: ClosedRange<Int> { minKelvin...max(minKelvin + 100, maxKelvin) }
