@@ -1374,7 +1374,9 @@ enum RealCheck {
         if hub.homeOnlyLights.contains(where: \.isOn) || hub.plugs.contains(where: \.isOn) {
             lines.append("Skipped All off/Undo: it would also switch Apple Home lights or plugs")
         } else {
-            let others = model.bulbs.filter { !ids.contains($0.id) && $0.state.on }
+            // A combined partner of a picked light counts as picked (it always does what its lead does).
+            let picked = Set(model.home.withPartners(ids))
+            let others = model.bulbs.filter { !picked.contains($0.id) && $0.state.on }
             if others.isEmpty {
                 model.allOff()
                 try? await Task.sleep(for: .seconds(1.5))
