@@ -1104,18 +1104,6 @@ final class LightsModel {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         case .noAnswer:
             guard latest else { return }
-            // The Govee lamp's Wi-Fi naps: if it didn't take the change directly, it's sent through Apple Home
-            // straight away (the lamp is also in Apple Home), rather than shown as not having changed.
-            if LightLink.isGovee(id), Self.goveeFallsBackToHome, let change, goveeTwin(home.bulbs[index]) != nil {
-                goveeViaHome.insert(id)
-                if sendThroughHome([id: change]).isEmpty {
-                    home.bulbs[index].issue = nil
-                    home.bulbs[index].reachable = true
-                    confirmed[id] = nil
-                    return
-                }
-                goveeViaHome.remove(id)
-            }
             // It never said yes. The screen mustn't claim it did: it's asked how it really looks, and shows
             // that; if it doesn't answer that either, it goes back to how it was, marked as not responding.
             let fallback = confirmed[id] ?? original

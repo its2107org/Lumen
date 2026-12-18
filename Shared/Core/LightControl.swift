@@ -699,7 +699,10 @@ enum LightControl {
                     // can't hold the others up. In the app (which never waits on it) every light keeps being
                     // sent the change until it takes it: one that missed the last change mustn't get only a
                     // few tries at the next, or a flaky light falls further and further behind.
-                    let schedule = patient ? (bulb.reachable ? WizLink.steadySchedule : WizLink.patientSchedule)
+                    // The Govee lamp's Wi-Fi naps for about two seconds at a time, so it's always given the long,
+                    // patient run of resends (each round wakes it and checks it took the change), widgets included.
+                    let schedule = LightLink.isGovee(bulb.id) ? WizLink.patientSchedule
+                        : patient ? (bulb.reachable ? WizLink.steadySchedule : WizLink.patientSchedule)
                         : WizLink.quickSchedule
                     func result(_ outcome: WizLink.Outcome, _ state: LightState, floored: Bool) -> (String, LightState, LightResult, Bool) {
                         switch outcome {
