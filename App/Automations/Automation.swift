@@ -85,7 +85,7 @@ struct Automation: Codable, Identifiable, Hashable {
     var onlyAfterDark = true
 
     private enum CodingKeys: String, CodingKey {
-        case id, installationID, generation, kind, enabled, lightIDs, days, hour, minute, minutes, startBrightness, endBrightness, kelvin, onlyAfterDark
+        case id, installationID, generation, homeID, kind, enabled, lightIDs, days, hour, minute, minutes, startBrightness, endBrightness, kelvin, onlyAfterDark
     }
 
     /// Reads saved automations, filling in defaults for anything missing so a future change can't lose them.
@@ -95,6 +95,7 @@ struct Automation: Codable, Identifiable, Hashable {
         id = try c.decode(UUID.self, forKey: .id)
         generation = try c.decodeIfPresent(Generation.self, forKey: .generation)
         installationID = try c.decodeIfPresent(UUID.self, forKey: .installationID)
+        homeID = try c.decodeIfPresent(UUID.self, forKey: .homeID)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         lightIDs = try c.decodeIfPresent([String].self, forKey: .lightIDs) ?? []
         days = try c.decodeIfPresent(Set<Int>.self, forKey: .days) ?? []

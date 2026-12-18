@@ -1038,7 +1038,7 @@ final class HomeHub: NSObject {
             return nil
         }
         // Steps made in another home can't be seen from this one: change nothing rather than lose track of them.
-        if let saved, saved.homeID.map({ $0 != home.uniqueIdentifier }) ?? belongsElsewhere(saved, than: home) {
+        if let saved, belongsElsewhere(saved, than: home) {
             automationFailed("This automation was set up in another Apple Home home. Switch to that home to change it.")
             return nil
         }
@@ -1072,8 +1072,12 @@ final class HomeHub: NSObject {
         return entry
     }
 
-    /// An older automation (no home recorded) whose recorded steps are in another home, not this one.
+    /// Whether its steps are in another home, not this one. A home that's no longer in Apple Home at all doesn't
+    /// count (its automations could otherwise never be deleted). Older ones (no home recorded) go by their steps.
     private func belongsElsewhere(_ saved: Automation, than home: HMHome) -> Bool {
+        if let owner = saved.homeID {
+            return owner != home.uniqueIdentifier && manager?.homes.contains { $0.uniqueIdentifier == owner } == true
+        }
         guard let generation = saved.generation, !generation.triggers.isEmpty, let manager else { return false }
         let mine = Set(generation.triggers)
         if home.triggers.contains(where: { mine.contains($0.uniqueIdentifier) }) { return false }
@@ -1227,7 +1231,13 @@ final class HomeHub: NSObject {
                 return name == prefix + String(n)
             }
             let triggers = home.triggers.filter { numbered($0.name) }
-            let sets = home.actionSets.filter { numbered($0.name) }
+            var sets = home.actionSets.filter { numbered($0.name) }
+            if installation == nil {
+                // The oldest names have only a short tag, which isn't proof on its own: take a scene only if one
+                // of these triggers uses it. Any other is left alone.
+                let used = Set(triggers.flatMap(\.actionSets).map(\.uniqueIdentifier))
+                sets.removeAll { !used.contains($0.uniqueIdentifier) }
+            }
             // Names must be unique: two steps with one name can't be told apart.
             guard Set(triggers.map(\.name)).count == triggers.count, Set(sets.map(\.name)).count == sets.count else { return nil }
             func order<T>(_ items: [T], _ name: (T) -> String) -> [T] {
