@@ -688,12 +688,14 @@ enum LightControl {
         // Lumen on the hub Mac changed these itself: an older change from a phone mustn't undo it.
         if relay { HubService.shared.changedHere(bulbs.map(\.id)) }
         #endif
+        // Decided once: lights proven at their address (or the Govee lamp, which has no hardware-address
+        // check) go to the hub now; any other light only once it has proven itself below.
+        let relayedFirst = Set(bulbs.filter { LightLink.isGovee($0.id) || ($0.reachable && AddressProof.proven($0.id, at: $0.address)) }.map(\.id))
         if relay && !WizLink.offline {
             // (Not a light whose change has already been overtaken: the hub would make the older one land.)
             // Only lights proven to be at their address lately: the hub mustn't drive another device there.
             HubLink.relay(bulbs.filter { bulb in
-                (tickets[bulb.id].map { Sequencer.isCurrent($0, for: bulb.id) } ?? true)
-                    && (LightLink.isGovee(bulb.id) || (bulb.reachable && AddressProof.proven(bulb.id, at: bulb.address)))
+                (tickets[bulb.id].map { Sequencer.isCurrent($0, for: bulb.id) } ?? true) && relayedFirst.contains(bulb.id)
             }.compactMap { bulb in
                 planned[bulb.id].map { HubLink.Item(id: bulb.id, address: bulb.address, params: $0.1) }
             })
@@ -714,7 +716,7 @@ enum LightControl {
                     // hands addresses out again), so it's asked who it is before being changed.
                     // So is any light not yet seen at this address on this Wi-Fi (once per network).
                     var provenNow = false
-                    if !LightLink.isGovee(bulb.id) && (!bulb.reachable || !AddressProof.proven(bulb.id, at: bulb.address)) {
+                    if !LightLink.isGovee(bulb.id) && (!relayedFirst.contains(bulb.id) || !AddressProof.proven(bulb.id, at: bulb.address)) {
                         // From the app, a light that wasn't answering is asked patiently (it may be dozing), so it
                         // isn't written off without a real try.
                         let asked = await WizLink.send("getPilot", to: bulb.address, schedule: patient ? WizLink.patientSchedule : WizLink.quickSchedule,
@@ -761,7 +763,7 @@ enum LightControl {
                     // A widget tap whose time ran out while this light was being identified isn't sent.
                     if let sendBy = LightControl.sendBy, Date() >= sendBy { return (bulb.id, newState, .superseded, false) }
                     // Proven just now (it wasn't in the first relay), so the hub may help with it too.
-                    if provenNow, relay, !WizLink.offline, ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
+                    if provenNow, !relayedFirst.contains(bulb.id), relay, !WizLink.offline, ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
                         HubLink.relay([HubLink.Item(id: bulb.id, address: bulb.address, params: params)])
                     }
                     let outcome = await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket,
@@ -1147,21 +1149,26 @@ enum LightControl {
                 return (changes, homeChanges, reserved)
             }
             #if LUMEN_APP
-            var (changes, homeChanges, reserved) = await MainActor.run { () -> ([String: LightChange], [String: LightChange], [String: Int]) in
+            // The app's live looks are also what the step is applied to (a colour just changed in the app and
+            // not yet saved is kept, not replaced by the saved one).
+            let (live, decided) = await MainActor.run { () -> (HomeSetup, ([String: LightChange], [String: LightChange], [String: Int])) in
                 var live = home
                 for index in live.bulbs.indices {
                     if let shownHere = LightsModel.shared.bulb(live.bulbs[index].id) { live.bulbs[index].state = shownHere.state }
                 }
-                return decide(live)
+                return (live, decide(live))
             }
+            var (changes, homeChanges, reserved) = decided
             #else
+            // (Widget intents run in the app; this is only the extension's own fallback.)
+            let live = home
             var (changes, homeChanges, reserved) = decide(home)
             #endif
             // A light changed since its place was taken is left to that newer change.
             changes = changes.filter { Sequencer.latest(for: $0.key) == reserved[$0.key] }
             if changes.isEmpty && homeChanges.isEmpty { return (home, [:]) }
             async let homeSent: HomeOutcome = sendShown(homeChanges)
-            var (updated, report) = await applyFromWidget(changes, in: home, tickets: reserved)
+            var (updated, report) = await applyFromWidget(changes, in: live, tickets: reserved)
             report.add(await homeSent)
             box.value = report
             return (updated, report.tickets)
