@@ -29,6 +29,7 @@ struct SharedSetup: Codable {
     var favouriteColours: [RGB]
 
     static let fileExtension = "lumensetup"
+    static let maxBytes = 2_000_000
 
     init(home: HomeSetup, from: String) {
         self.from = from
@@ -51,11 +52,23 @@ struct SharedSetup: Codable {
         return url
     }
 
+    /// Reads a shared file; nil if it's too big, not a Lumen setup, or from a newer Lumen.
     static func read(_ url: URL) -> SharedSetup? {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), data.count < 2_000_000 else { return nil }
-        return try? JSONDecoder().decode(SharedSetup.self, from: data)
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < maxBytes,
+              let data = try? Data(contentsOf: url), data.count < maxBytes,
+              let setup = try? JSONDecoder().decode(SharedSetup.self, from: data), setup.version <= 1 else { return nil }
+        return setup
+    }
+
+    /// Only a private home-network address is taken from a file; anything else is left for this phone to find.
+    static func homeAddress(_ address: String) -> String {
+        let parts = address.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }),
+              address.split(separator: ".").count == 4 else { return "" }
+        let isPrivate = parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1])) || (parts[0] == 192 && parts[1] == 168)
+        return isPrivate ? address : ""
     }
 
     /// Takes it in: rooms, names, combined lamps, icons and moods as shared. Lights this phone already has keep
@@ -65,7 +78,9 @@ struct SharedSetup: Codable {
             if let index = home.rooms.firstIndex(where: { $0.id == room.id }) { home.rooms[index] = room } else { home.rooms.append(room) }
         }
         for light in lights {
-            if let index = home.bulbs.firstIndex(where: { $0.id == light.id }) {
+            let id = LightLink.isGovee(light.id) ? light.id : WizKey.normalisedMac(light.id)
+            guard !id.isEmpty else { continue }
+            if let index = home.bulbs.firstIndex(where: { $0.id == id }) {
                 home.bulbs[index].name = light.name
                 home.bulbs[index].roomID = light.roomID
                 home.bulbs[index].joinedTo = light.joinedTo
@@ -73,7 +88,7 @@ struct SharedSetup: Codable {
                 home.bulbs[index].inAllOff = light.inAllOff
                 if home.bulbs[index].model.isEmpty { home.bulbs[index].model = light.model; home.bulbs[index].kind = light.kind }
             } else {
-                var bulb = Bulb(id: light.id, name: light.name, address: light.address, kind: light.kind, model: light.model,
+                var bulb = Bulb(id: id, name: light.name, address: Self.homeAddress(light.address), kind: light.kind, model: light.model,
                                 minKelvin: light.minKelvin, maxKelvin: light.maxKelvin, roomID: light.roomID,
                                 state: LightState(on: false, brightness: 50, mode: .white(kelvin: 2700)), reachable: false, signal: nil)
                 bulb.joinedTo = light.joinedTo
@@ -83,14 +98,40 @@ struct SharedSetup: Codable {
                 home.bulbs.append(bulb)
             }
         }
-        // A light combined into one this phone doesn't know is left on its own.
-        let known = Set(home.bulbs.map(\.id))
-        for index in home.bulbs.indices where home.bulbs[index].joinedTo.map({ !known.contains($0) }) == true {
-            home.bulbs[index].joinedTo = nil
+        // Combined lamps: only one step (a light joined to a lead that is itself on its own), never to itself,
+        // and never to a light this phone doesn't know. Anything else is left on its own.
+        let byID = Dictionary(home.bulbs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for index in home.bulbs.indices {
+            guard let lead = home.bulbs[index].joinedTo else { continue }
+            if lead == home.bulbs[index].id || byID[lead] == nil || byID[lead]?.joinedTo != nil { home.bulbs[index].joinedTo = nil }
         }
+        // Moods: theirs replace the same moods here, but this phone's Apple Home looks are kept.
         for mood in moods {
-            if let index = home.moods.firstIndex(where: { $0.id == mood.id }) { home.moods[index] = mood } else { home.moods.append(mood) }
+            if let index = home.moods.firstIndex(where: { $0.id == mood.id }) {
+                var merged = mood
+                merged.homeLooks = home.moods[index].homeLooks
+                home.moods[index] = merged
+            } else {
+                home.moods.append(mood)
+            }
         }
-        home.favouriteColours = favouriteColours
+        for colour in favouriteColours where !home.favouriteColours.contains(colour) { home.favouriteColours.append(colour) }
     }
+}
+
+
+/// Makes the shared file only when it's actually shared (not every time Settings redraws).
+struct SetupExport: Transferable {
+    let home: HomeSetup
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .lumenSetup) { export in
+            guard let url = SharedSetup(home: export.home, from: "").file() else { throw CocoaError(.fileWriteUnknown) }
+            return SentTransferredFile(url)
+        }
+    }
+}
+
+extension UTType {
+    static let lumenSetup = UTType(exportedAs: (Bundle.main.bundleIdentifier ?? "lumen") + ".setup")
 }

@@ -42,15 +42,20 @@ jobs:
       - name: Install fastlane
         run: bundle install
       - name: Run
+        env:
+          STEP: ${{ inputs.step }}
         run: |
-          if [ "${{ inputs.step }}" = invite ]; then
+          if [ "$STEP" = invite ]; then
             # Read from the event file so the address never appears in the printed script or settings.
-            TESTER_EMAIL=$(jq -r '.inputs.email // ""' "$GITHUB_EVENT_PATH")
+            TESTER_EMAIL=$(jq -r '.inputs.email // ""' "$GITHUB_EVENT_PATH" | tr -d '[:space:]')
+            TESTER_NAME=$(jq -r '.inputs.name // ""' "$GITHUB_EVENT_PATH")
             echo "::add-mask::$TESTER_EMAIL"
-            export TESTER_EMAIL
-            export TESTER_NAME=$(jq -r '.inputs.name // ""' "$GITHUB_EVENT_PATH")
+            echo "::add-mask::$(printf '%s' "$TESTER_EMAIL" | tr '[:upper:]' '[:lower:]')"
+            for part in $TESTER_NAME; do echo "::add-mask::$part"; done
+            if ! printf '%s' "$TESTER_EMAIL" | grep -Eq '^[^@ ]+@[^@ ]+\.[^@ ]+$'; then echo "::error::Not an email address"; exit 1; fi
+            export TESTER_EMAIL TESTER_NAME
           fi
-          case "${{ inputs.step }}" in
+          case "$STEP" in
             identifiers) bundle exec fastlane identifiers ;;
             certificates) bundle exec fastlane certs force:true ;;
             testers) bundle exec fastlane testers ;;

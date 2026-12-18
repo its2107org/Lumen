@@ -868,7 +868,7 @@ final class LightsModel {
                 misses[bulb.id, default: 0] += 1
                 let govee = LightLink.isGovee(bulb.id)
                 // A light that drops a lot of what it's sent (some bulbs lose a quarter) gets three checks.
-                let allowed = govee ? 6 : LossyLights.isLossy(bulb.address) ? 4 : 3
+                let allowed = govee ? 6 : LossyLights.answersLate(bulb.address) ? 4 : 3
                 if misses[bulb.id, default: 0] < allowed && merged.bulbs[index].reachable { reachable = true }
                 if govee { lookForGoveeSoon() }
             }

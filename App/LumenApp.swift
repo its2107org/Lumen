@@ -89,11 +89,14 @@ final class Router {
 
     /// A shared setup opened from Messages, Mail or AirDrop, waiting for a yes.
     var incomingSetup: SharedSetup?
+    /// A file was opened that couldn't be read as a Lumen setup.
+    var unreadableSetup = false
 
     /// lumen://room/<id> opens a room's controls; a .lumensetup file asks to load that setup.
     func handle(_ url: URL) {
         if url.isFileURL, url.pathExtension.lowercased() == SharedSetup.fileExtension {
             incomingSetup = SharedSetup.read(url)
+            unreadableSetup = incomingSetup == nil
             return
         }
         guard url.scheme == "lumen" else { return }
@@ -120,17 +123,23 @@ struct SetupImportPrompt: ViewModifier {
     @State private var router = Router.shared
 
     func body(content: Content) -> some View {
-        content.alert(router.incomingSetup.map { "Load \($0.from)'s setup?" } ?? "",
-                      isPresented: Binding(get: { router.incomingSetup != nil }, set: { if !$0 { router.incomingSetup = nil } })) {
-            Button("Load") {
-                if let setup = router.incomingSetup { LightsModel.shared.importSetup(setup) }
-                router.incomingSetup = nil
+        content
+            .alert("Load this Lumen setup?",
+                   isPresented: Binding(get: { router.incomingSetup != nil }, set: { if !$0 { router.incomingSetup = nil } })) {
+                Button("Load") {
+                    if let setup = router.incomingSetup { LightsModel.shared.importSetup(setup) }
+                    router.incomingSetup = nil
+                }
+                Button("Cancel", role: .cancel) { router.incomingSetup = nil }
+            } message: {
+                if let setup = router.incomingSetup {
+                    Text("\(setup.rooms.count) rooms, \(setup.lights.count) lights and \(setup.moods.count) moods. Names, rooms, combined lamps, icons and matching moods here are replaced with these. No light is switched.")
+                }
             }
-            Button("Cancel", role: .cancel) { router.incomingSetup = nil }
-        } message: {
-            if let setup = router.incomingSetup {
-                Text("\(setup.rooms.count) rooms, \(setup.lights.count) lights with their names, combined lamps and icons, and \(setup.moods.count) moods. Your lights stay as they are.")
+            .alert("Couldn't open that setup", isPresented: Binding(get: { router.unreadableSetup }, set: { router.unreadableSetup = $0 })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("The file isn't a Lumen setup, or it's from a newer version of Lumen. Update Lumen in TestFlight and try again.")
             }
-        }
     }
 }

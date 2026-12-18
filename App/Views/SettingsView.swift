@@ -87,13 +87,11 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    if let file = SharedSetup(home: model.home, from: UIDevice.current.name.replacingOccurrences(of: "’s iPhone", with: "").replacingOccurrences(of: "'s iPhone", with: "")).file() {
-                        ShareLink(item: file) {
-                            Label("Share my setup", systemImage: "square.and.arrow.up")
-                        }
+                    ShareLink(item: SetupExport(home: model.home), preview: SharePreview("Lumen setup")) {
+                        Label("Share my setup", systemImage: "square.and.arrow.up")
                     }
                 } footer: {
-                    Text("Sends your rooms, light names, combined lamps, icons and moods. Whoever opens it in Lumen gets the same setup.")
+                    Text("For someone in your home: sends your rooms, light names, combined lamps, icons and moods. When they open it in Lumen, they get the same setup.")
                 }
 
                 Section {
@@ -172,7 +170,7 @@ struct BulbDetailView: View {
                 }
                 combineSection(bulb)
                 if !bulb.reachable {
-                    Section { Label("Reconnecting… (taps still go to it)", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.secondary) }
+                    Section { Label(bulb.longMissing ? "Not responding (taps still go to it)" : "Reconnecting… (taps still go to it)", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.secondary) }
                 }
                 Section {
                     Button("Forget this light", role: .destructive) { confirmForget = true }

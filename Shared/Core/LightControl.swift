@@ -685,7 +685,9 @@ enum LightControl {
                         // Some bulbs leave their hardware address out of this reply: asked for it separately then.
                         var mac = pilot["mac"] as? String
                         if mac == nil {
-                            let system = await WizLink.send("getSystemConfig", to: bulb.address, schedule: patient ? WizLink.patientSchedule : WizLink.quickSchedule)
+                            let system = await WizLink.send("getSystemConfig", to: bulb.address, schedule: patient ? WizLink.patientSchedule : WizLink.quickSchedule,
+                                                            stopIf: { ticket.map { !Sequencer.isCurrent($0, for: bulb.id) } ?? false })
+                            if case .superseded = system { return (bulb.id, newState, .superseded, false) }
                             mac = (system.reply?["result"] as? [String: Any])?["mac"] as? String
                         }
                         guard let mac, WizKey.normalisedMac(mac) == bulb.id else { return (bulb.id, newState, .noAnswer, false) }
@@ -708,7 +710,8 @@ enum LightControl {
                         case .timedOut: return (bulb.id, state, .noAnswer, false)
                         }
                     }
-                    let outcome = await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket)
+                    let outcome = await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket,
+                                                           allowLonger: patient)
                     // Firmware that doesn't take below 10% says no: send 10% instead and remember its floor.
                     if case .rejected = outcome, let dimming = params["dimming"] as? Int, dimming < 10, !LightLink.isGovee(bulb.id) {
                         var atTen = params

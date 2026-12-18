@@ -68,10 +68,12 @@ struct TileInfo: Identifiable {
 
     static func light(_ bulb: Bulb, home: HomeSetup) -> TileInfo {
         let target = LightControl.lightsPrefix + bulb.id
-        // Shown as it last was while it's being reconnected.
-        let on = bulb.state.on
+        // Shown as it last was while it's being reconnected; after a minute of no answers, as not responding.
+        let on = bulb.state.on && !bulb.longMissing
         let status: String
-        if !bulb.state.on {
+        if bulb.longMissing {
+            status = "Not responding"
+        } else if !bulb.state.on {
             status = "Off"
         } else {
             status = bulb.kind.hasBrightness ? "\(bulb.state.brightness)%" : "On"

@@ -62,7 +62,7 @@ enum WizLink {
     ///   signed whenever a WiZ key is set up.
     static func send(_ method: String, params: [String: Any] = [:], to address: String,
                      schedule: [TimeInterval] = quickSchedule, key: String? = nil, ticket: Int? = nil,
-                     signed: Bool? = nil, stopIf: (@Sendable () -> Bool)? = nil) async -> Outcome {
+                     signed: Bool? = nil, allowLonger: Bool = false, stopIf: (@Sendable () -> Bool)? = nil) async -> Outcome {
         if offline { return .timedOut }
         let isChange = method == "setPilot"
         let signingKey = (signed ?? isChange) ? WizKey.current : nil
@@ -77,7 +77,7 @@ enum WizLink {
             // threads can run out when many are waiting at once (a search, status checks, a light check),
             // leaving a tap queued behind them for tens of seconds.
             Blocking.run(qos: isChange ? .userInteractive : .utility) {
-                continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket.map { (lineKey, $0) }, stopIf: stopIf))
+                continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket.map { (lineKey, $0) }, allowLonger: allowLonger, stopIf: stopIf))
             }
         }
     }
@@ -198,17 +198,18 @@ enum WizLink {
     }
 
     private static func exchange(_ payload: Data, method: String, address: String,
-                                 schedule given: [TimeInterval], ticket: (String, Int)?, stopIf: (@Sendable () -> Bool)? = nil) -> Outcome {
+                                 schedule given: [TimeInterval], ticket: (String, Int)?, allowLonger: Bool = false,
+                                 stopIf: (@Sendable () -> Bool)? = nil) -> Outcome {
         guard let socket = UDPSocket() else { return .timedOut }
-        // A light that has been losing most of what it's sent gets more tries, for longer, whoever asks.
-        let schedule = LossyLights.schedule(given, for: address)
+        // A light that has been losing most of what it's sent gets more tries, for longer, when the app changes it.
+        let schedule = LossyLights.schedule(given, for: address, allowLonger: allowLonger)
         for (round, wait) in schedule.enumerated() {
             if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
             if let stopIf, stopIf() { return .superseded }
             // A change goes out twice at once the first time: some bulbs lose a third of what they're sent,
             // and a lost first message is what makes one light switch a beat after the others.
             // A lossy light gets two more at once (each one is a fresh chance to land).
-            let extra = round == 0 && method == "setPilot" ? (LossyLights.isLossy(address) ? 3 : 1) : 0
+            let extra = round == 0 && method == "setPilot" ? (allowLonger && LossyLights.isLossy(address) ? 3 : 1) : 0
             for _ in 0..<extra {
                 guard socket.send(payload, to: address, port: port) else { break }
                 Thread.sleep(forTimeInterval: 0.004)
@@ -661,16 +662,16 @@ enum Blocking {
 
 
 /// Learns, per light, how many sends it takes before one gets through (some bulbs lose most of what
-/// they're sent: seen on the bench, a getPilot answered only on the ninth try). A light that has needed
-/// several tries lately, or missed altogether, gets a longer, steadier run of resends on every message,
-/// so a widget or a quick check doesn't give up on it while it would still have answered.
+/// they're sent: seen on the bench, a getPilot answered only on the ninth try). Only a light that DID
+/// answer, but late, counts as lossy: a light that doesn't answer at all (switched off at the wall, or
+/// we're away) isn't helped by more resends, so it gets the normal schedule, never a longer one.
 enum LossyLights {
     private static let lock = NSLock()
-    /// Recent tries-needed per address (a miss counts as 12), newest last.
+    /// Recent tries-needed per address (0 = no answer), newest last.
     nonisolated(unsafe) private static var recent: [String: [Int]] = [:]
 
     static func answered(_ address: String, round: Int) { note(address, round + 1) }
-    static func missed(_ address: String) { note(address, 12) }
+    static func missed(_ address: String) { note(address, 0) }
 
     private static func note(_ address: String, _ tries: Int) {
         lock.lock(); defer { lock.unlock() }
@@ -680,15 +681,26 @@ enum LossyLights {
         recent[address] = list
     }
 
-    /// Lossy: lately it has needed four or more tries, or missed, at least twice.
+    /// Lossy: lately it has answered only after four or more tries at least twice, and it isn't
+    /// currently silent (its last two exchanges both got no answer).
     static func isLossy(_ address: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let list = recent[address] ?? []
+        if list.count >= 2 && list.suffix(2).allSatisfy({ $0 == 0 }) { return false }
+        return list.filter { $0 >= 4 }.count >= 2
+    }
+
+    /// Has answered late at least twice lately, even if it's silent now (so a slow light gets one more
+    /// missed check before it's shown as reconnecting).
+    static func answersLate(_ address: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return (recent[address] ?? []).filter { $0 >= 4 }.count >= 2
     }
 
-    /// The schedule to use: as given, or for a lossy light at least eight seconds of steady resends.
-    static func schedule(_ given: [TimeInterval], for address: String) -> [TimeInterval] {
-        guard isLossy(address) else { return given }
+    /// The schedule to use: as given, or, for a change from the app to a lossy light, at least eight seconds of
+    /// steady resends. Reads, polls, widgets and Siri always keep the schedule they asked for.
+    static func schedule(_ given: [TimeInterval], for address: String, allowLonger: Bool) -> [TimeInterval] {
+        guard allowLonger, isLossy(address) else { return given }
         let total = given.reduce(0, +)
         guard total < 8 else { return given }
         var longer = given

@@ -308,8 +308,19 @@ struct Bulb: Codable, Identifiable, Hashable {
     var maxKelvin: Int
     var roomID: UUID?
     var state: LightState
-    var reachable: Bool
+    var reachable: Bool {
+        didSet {
+            if reachable { missingSince = nil } else if missingSince == nil { missingSince = Date() }
+        }
+    }
     var signal: Int?
+    /// When it stopped answering (nil while it answers).
+    var missingSince: Date? = nil
+    /// Missed checks for over a minute: shown as not responding rather than reconnecting.
+    var longMissing: Bool {
+        guard !reachable, let missingSince else { return false }
+        return Date().timeIntervalSince(missingSince) > 60
+    }
     /// Why the last change didn't work, if it didn't. Cleared when a change works.
     var issue: LightIssue? = nil
     /// Combined with another bulb (e.g. two bulbs in one lamp): that bulb's id. This one then has no tile
@@ -356,7 +367,8 @@ struct Bulb: Codable, Identifiable, Hashable {
         if let issue { return issue.short }
         // A light missing a few checks is usually just dropping messages: it's still being tried, and taps
         // still go to it, so it isn't called disconnected.
-        return reachable ? state.summary : "Reconnecting…"
+        if reachable { return state.summary }
+        return longMissing ? "Not responding" : "Reconnecting…"
     }
 
     var kelvinRange: ClosedRange<Int> { minKelvin...max(minKelvin + 100, maxKelvin) }
