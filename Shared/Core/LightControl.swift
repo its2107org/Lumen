@@ -250,6 +250,10 @@ enum LightControl {
     /// A widget tap's last moment to be sent (it's shown as asked only that long); nil for Siri and the app.
     @TaskLocal static var sendBy: Date?
 
+    /// A Dimmer step: each light is read first, and only a light that's on and brighter than the step is
+    /// lowered, with no on/off in the message (so a light that's off, or already dimmer, is never touched).
+    @TaskLocal static var dimOnly = false
+
     /// How a change went for one light.
     enum LightResult: Sendable, Equatable {
         case done
@@ -691,7 +695,9 @@ enum LightControl {
         // Decided once: lights proven at their address (or the Govee lamp, which has no hardware-address
         // check) go to the hub now; any other light only once it has proven itself below.
         let relayedFirst = Set(bulbs.filter { LightLink.isGovee($0.id) || ($0.reachable && AddressProof.proven($0.id, at: $0.address)) }.map(\.id))
-        if relay && !WizLink.offline {
+        let dimOnly = LightControl.dimOnly
+        // (A Dimmer step is relayed per light, once its own reading has cleared it below.)
+        if relay && !WizLink.offline && !dimOnly {
             // (Not a light whose change has already been overtaken: the hub would make the older one land.)
             // Only lights proven to be at their address lately: the hub mustn't drive another device there.
             HubLink.relay(bulbs.filter { bulb in
@@ -760,10 +766,37 @@ enum LightControl {
                         case .timedOut: return (bulb.id, state, .noAnswer, false)
                         }
                     }
+                    var params = params
+                    if dimOnly {
+                        // Read the light now: only one that's on and brighter than the step is lowered.
+                        let stop: @Sendable () -> Bool = { ticket.map { !Sequencer.isCurrent($0, for: bulb.id) } ?? false }
+                        let reading: [String: Any]?
+                        if LightLink.isGovee(bulb.id) {
+                            reading = await GoveeLink.getPilot(bulb.address, schedule: WizLink.quickSchedule)
+                        } else {
+                            let asked = await WizLink.send("getPilot", to: bulb.address, schedule: WizLink.quickSchedule, stopIf: stop)
+                            if case .superseded = asked { return (bulb.id, newState, .superseded, false) }
+                            reading = asked.reply?["result"] as? [String: Any]
+                            if let mac = reading?["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id {
+                                AddressProof.forget(bulb.id)
+                                return (bulb.id, newState, .noAnswer, false)
+                            }
+                        }
+                        guard let reading else { return (bulb.id, newState, .noAnswer, false) }
+                        let target = params["dimming"] as? Int ?? 0
+                        guard reading["state"] as? Bool == true, let now = reading["dimming"] as? Int, now > target else {
+                            return (bulb.id, newState, .superseded, false)
+                        }
+                        params.removeValue(forKey: "state")
+                        if relay, !WizLink.offline, LightLink.isGovee(bulb.id) || AddressProof.proven(bulb.id, at: bulb.address),
+                           ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
+                            HubLink.relay([HubLink.Item(id: bulb.id, address: bulb.address, params: params)])
+                        }
+                    }
                     // A widget tap whose time ran out while this light was being identified isn't sent.
                     if let sendBy = LightControl.sendBy, Date() >= sendBy { return (bulb.id, newState, .superseded, false) }
                     // Proven just now (it wasn't in the first relay), so the hub may help with it too.
-                    if provenNow, !relayedFirst.contains(bulb.id), relay, !WizLink.offline, ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
+                    if !dimOnly, provenNow, !relayedFirst.contains(bulb.id), relay, !WizLink.offline, ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
                         HubLink.relay([HubLink.Item(id: bulb.id, address: bulb.address, params: params)])
                     }
                     let outcome = await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket,
@@ -1201,7 +1234,9 @@ enum LightControl {
             if changes.isEmpty && homeChanges.isEmpty { return (home, [:]) }
             // Apple Home lights side by side with the WiZ ones (see sendStepToHome).
             async let homeSent: HomeOutcome = sendStepToHome(homeChanges, step: step, roomID: roomID, in: live)
-            var (updated, report) = await applyFromWidget(changes, in: live, tickets: reserved)
+            var (updated, report) = await LightControl.$dimOnly.withValue(step < 0) {
+                await applyFromWidget(changes, in: live, tickets: reserved)
+            }
             #if LUMEN_APP
             // A whole look that landed settles what the light owed.
             let landed = pendingPromotion.filter { report.results[$0] == .done }
@@ -1228,7 +1263,7 @@ enum LightControl {
         guard step < 0, homeChanges.values.contains(where: { if case .brightness = $0 { return true } else { return false } }) else {
             return await sendShown(homeChanges, keepPower: step < 0)
         }
-        let fresh = Dictionary(await shownSnapshot(roomID, in: home).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let fresh = Dictionary(await shownSnapshot(roomID, in: home, freshOnly: true).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let size = max(1, abs(step))
         var checked: [String: LightChange] = [:]
         for (id, change) in homeChanges {
@@ -1353,10 +1388,10 @@ enum LightControl {
     }
 
     /// The Apple Home lights shown in a room (all of them for "everywhere"), read fresh; none for picked lights.
-    private static func shownSnapshot(_ roomID: String, in home: HomeSetup) async -> [ShownLight] {
+    private static func shownSnapshot(_ roomID: String, in home: HomeSetup, freshOnly: Bool = false) async -> [ShownLight] {
         #if LUMEN_APP
         guard case .some(let roomName) = shownRoom(roomID, in: home) else { return [] }
-        return await HomeHub.shared.shownSnapshot(inRoom: roomName)
+        return await HomeHub.shared.shownSnapshot(inRoom: roomName, freshOnly: freshOnly)
         #else
         return []
         #endif

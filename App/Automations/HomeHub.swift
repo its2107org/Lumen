@@ -294,14 +294,16 @@ final class HomeHub: NSObject {
 
     /// For widgets' Dimmer, Brighter and room switch: the Apple Home lights shown in a room, read fresh.
     /// (nil: every one, as "All lights" does.)
-    func shownSnapshot(inRoom room: String?) async -> [LightControl.ShownLight] {
+    /// `freshOnly`: only lights actually read just now (a Dimmer never acts on a remembered level).
+    func shownSnapshot(inRoom room: String?, freshOnly: Bool = false) async -> [LightControl.ShownLight] {
         if Demo.isDemo { return [] }
         await ensureReady()
         // "All lights" also counts the plugs it switches (those chosen for All off), as setShownPower does.
         let lights = room.map { switchesWithRoom($0) }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
-        await readAllFresh(lights.map(\.id), within: 2)
-        return lights.compactMap { light($0.id) }.map { .init(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
+        let fresh = await readAllFresh(lights.map(\.id), within: 2)
+        return lights.filter { !freshOnly || fresh.contains($0.id) }.compactMap { light($0.id) }
+            .map { .init(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
     }
 
     /// Sends each Apple Home light its own change (worked out by the widget's step), and says how it went.
@@ -508,14 +510,21 @@ final class HomeHub: NSObject {
 
     /// Reads these lights all at once, for at most `seconds` (one dead light can't hold everything up:
     /// what it last showed is used).
-    private func readAllFresh(_ ids: [String], within seconds: Double) async {
-        guard !ids.isEmpty else { return }
+    /// Returns the lights actually read in time.
+    @discardableResult
+    private func readAllFresh(_ ids: [String], within seconds: Double) async -> Set<String> {
+        guard !ids.isEmpty else { return [] }
         let once = OnceFlag()
+        let read = FreshIDs()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             Task { @MainActor in
                 await withTaskGroup(of: Void.self) { group in
                     // A reading that comes back after the time is up is dropped (it may be older than a tap since).
-                    for id in ids { group.addTask { _ = await self.readFresh(id, unlessDone: once) } }
+                    for id in ids {
+                        group.addTask {
+                            if await self.readFresh(id, unlessDone: once), !once.isDone { read.insert(id) }
+                        }
+                    }
                 }
                 if once.claim() { continuation.resume() }
             }
@@ -524,6 +533,15 @@ final class HomeHub: NSObject {
                 if once.claim() { continuation.resume() }
             }
         }
+        return read.all
+    }
+
+    /// Lights read in time, filled in from several reads at once.
+    private final class FreshIDs: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: Set<String> = []
+        func insert(_ id: String) { lock.lock(); ids.insert(id); lock.unlock() }
+        var all: Set<String> { lock.lock(); defer { lock.unlock() }; return ids }
     }
 
     /// Reads one light from Apple Home; false if nothing could be read (it isn't answering).
