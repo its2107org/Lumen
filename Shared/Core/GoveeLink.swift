@@ -143,6 +143,7 @@ enum GoveeLink {
         let ticket = ticket ?? Sequencer.next(for: key)
         let commands = self.commands(for: params)
         let wantOn = params["state"] as? Bool
+        SentLog.note(address, params)
         return await withCheckedContinuation { continuation in
             Blocking.run(qos: .userInteractive) {
                 for wait in schedule {

@@ -858,6 +858,10 @@ enum RealCheck {
         lines += await pressureTest()
         lines.append("")
         lines += await lowLightTest()
+        if ProcessInfo.processInfo.arguments.contains("-LumenTiming"), onlyLights != nil {
+            lines.append("")
+            lines += await timingTest()
+        }
         if ProcessInfo.processInfo.arguments.contains("-LumenFeatureSweep"), onlyLights != nil || onlyRoom != nil {
             lines.append("")
             lines += await featureSweep(roomName: onlyRoom ?? "")
@@ -869,6 +873,82 @@ enum RealCheck {
     }
 
     private static let compared = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId", "speed"]
+
+    /// "-LumenTiming" (with -LumenOnlyLights): how fast a change reaches each picked light, by three routes:
+    /// (a) the app's brightness, (b) a widget's Dimmer (the tap, then the step worked out and sent), (c) a
+    /// widget's brightness level. For each: tap → first message sent, and tap → the light said yes (the app)
+    /// or the tap's work finished (widgets). Only lights already on, kept at 30% or dimmer, never brighter
+    /// than they were; each put back exactly.
+    static func timingTest() async -> [String] {
+        let model = LightsModel.shared
+        var lines = ["== Timing (tap → first send · tap → done, ms)"]
+        let picked = model.home.bulbs.filter { mayChange($0) && $0.kind.hasBrightness && $0.reachable && $0.state.on && $0.joinedTo == nil }
+        if picked.isEmpty { return lines + ["Skipped: no picked light is on and answering"] }
+        SentLog.enabled = true
+        defer { SentLog.enabled = false }
+        var firsts: [String: [Int]] = ["a": [], "b": [], "c": []]
+        var dones: [String: [Int]] = ["a": [], "b": [], "c": []]
+        func ms(_ from: Date, _ to: Date?) -> Int { to.map { Int($0.timeIntervalSince(from) * 1000) } ?? -1 }
+        for bulb in picked {
+            var before: [String: Any]?
+            for _ in 0..<5 where before == nil { before = await LightLink.getPilot(id: bulb.id, address: bulb.address) }
+            guard let before else { lines.append("     \(bulb.name): no answer, skipped"); continue }
+            let original = LightState(pilot: before, fallback: bulb.state)
+            let base = min(original.brightness, 30)
+            guard base >= 19 || (base >= 16 && !LightLink.isGovee(bulb.id)) else {
+                lines.append("     \(bulb.name): skipped, at \(original.brightness)% (never made brighter)"); continue
+            }
+            var row: [String] = []
+            let target = LightControl.lightsPrefix + bulb.id
+            for run in 0..<2 {
+                // (a) The app.
+                let levelA = base - 3 - run
+                var tap = Date()
+                model.commit(.brightness(levelA), to: [bulb.id])
+                for _ in 0..<150 where model.sending.contains(bulb.id) { try? await Task.sleep(for: .milliseconds(20)) }
+                let a1 = ms(tap, SentLog.firstSent(since: tap, to: bulb.address)), a2 = ms(tap, Date())
+                try? await Task.sleep(for: .seconds(1.5))
+                // (b) A widget's Dimmer (a step of 2).
+                tap = Date()
+                _ = try? await WidgetStepBrightnessIntent(roomID: target, step: -2).perform()
+                await WidgetPending.finished()
+                let b1 = ms(tap, SentLog.firstSent(since: tap, to: bulb.address)), b2 = ms(tap, Date())
+                try? await Task.sleep(for: .seconds(1.5))
+                // (c) A widget's brightness level.
+                let levelC = base - 6 - run
+                tap = Date()
+                _ = try? await WidgetBrightnessIntent(roomID: target, level: levelC).perform()
+                await WidgetPending.finished()
+                let c1 = ms(tap, SentLog.firstSent(since: tap, to: bulb.address)), c2 = ms(tap, Date())
+                try? await Task.sleep(for: .seconds(1.5))
+                firsts["a"]!.append(a1); dones["a"]!.append(a2)
+                firsts["b"]!.append(b1); dones["b"]!.append(b2)
+                firsts["c"]!.append(c1); dones["c"]!.append(c2)
+                row.append("app \(a1)/\(a2) · Dimmer \(b1)/\(b2) · level \(c1)/\(c2)")
+            }
+            lines.append("     \(bulb.name) (\(bulb.address)): " + row.joined(separator: " | "))
+            // Put back exactly.
+            model.commit(.state(original), to: [bulb.id])
+            try? await Task.sleep(for: .seconds(2.5))
+            var after: [String: Any]?
+            for _ in 0..<5 where after == nil { after = await LightLink.getPilot(id: bulb.id, address: bulb.address) }
+            let keys = ["state", "dimming", "r", "g", "b", "c", "w", "temp", "sceneId"]
+            func value(_ pilot: [String: Any]?, _ key: String) -> String { pilot?[key].map { "\($0)" } ?? "-" }
+            let differs = keys.filter { value(before, $0) != value(after, $0) }
+            lines.append(differs.isEmpty ? "     put back exactly" : "FAIL put back differs: " + differs.map { "\($0) \(value(before, $0))→\(value(after, $0))" }.joined(separator: ", "))
+        }
+        func stats(_ values: [Int]) -> String {
+            let known = values.filter { $0 >= 0 }.sorted()
+            guard !known.isEmpty else { return "none" }
+            let median = known[known.count / 2]
+            let p95 = known[min(known.count - 1, Int((Double(known.count) * 0.95).rounded(.up)) - 1)]
+            return "median \(median) · p95 \(p95)" + (values.count != known.count ? " · \(values.count - known.count) not sent" : "")
+        }
+        for (key, name) in [("a", "App brightness"), ("b", "Widget Dimmer"), ("c", "Widget level")] {
+            lines.append("     \(name): first send \(stats(firsts[key]!)) · done \(stats(dones[key]!))")
+        }
+        return lines
+    }
 
     /// Every feature, driven the way the app, widgets and Siri drive it, on one room's lights (or the lights
     /// picked with -LumenOnlyLights); each light is read back after every step (on the light itself, and

@@ -733,4 +733,10 @@ enum SentLog {
         lock.lock(); defer { lock.unlock() }
         return entries.filter { $0.0 >= date && $0.1 == address }.map(\.2)
     }
+
+    /// When the first change since `date` went to this address (for the bench's timing).
+    static func firstSent(since date: Date, to address: String) -> Date? {
+        lock.lock(); defer { lock.unlock() }
+        return entries.first { $0.0 >= date && $0.1 == address }?.0
+    }
 }
