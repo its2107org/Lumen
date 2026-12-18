@@ -1167,6 +1167,15 @@ enum LightControl {
                 // gets that whole look at the new level; any other gets just the level. A scene look stays a
                 // plain level (a scene can't be sent with a level, and Apple Home can't do scenes).
                 var expanded = live.withPartners(changes)
+                // Dimmer never brightens or switches on: a combined partner that's off is left off, and one
+                // dimmer than its lead goes no higher than it is.
+                if step < 0 {
+                    for (id, change) in expanded where changes[id] == nil {
+                        guard case .brightness(let level) = change, let partner = live.bulbs.first(where: { $0.id == id }) else { continue }
+                        if !partner.state.on { expanded[id] = nil; continue }
+                        if partner.state.brightness <= level { expanded[id] = nil } else { expanded[id] = .brightness(level) }
+                    }
+                }
                 var promoted: Set<String> = []
                 for (id, change) in expanded {
                     guard unsettled.contains(id), case .brightness(let level) = change,
@@ -1190,7 +1199,8 @@ enum LightControl {
             // A light changed since its place was taken is left to that newer change.
             changes = changes.filter { Sequencer.latest(for: $0.key) == reserved[$0.key] }
             if changes.isEmpty && homeChanges.isEmpty { return (home, [:]) }
-            async let homeSent: HomeOutcome = sendShown(homeChanges, keepPower: step < 0)
+            // Apple Home lights side by side with the WiZ ones (see sendStepToHome).
+            async let homeSent: HomeOutcome = sendStepToHome(homeChanges, step: step, roomID: roomID, in: live)
             var (updated, report) = await applyFromWidget(changes, in: live, tickets: reserved)
             #if LUMEN_APP
             // A whole look that landed settles what the light owed.
@@ -1209,6 +1219,24 @@ enum LightControl {
             return (updated, report.tickets)
         }
         return box.value
+    }
+
+    /// A step's Apple Home part. For Dimmer, each light's level is worked out again from a fresh reading (the
+    /// saved one can be out of date): one that's really off, or already at the bottom, is left alone, and none
+    /// is ever set brighter than it is, or switched on.
+    private static func sendStepToHome(_ homeChanges: [String: LightChange], step: Int, roomID: String, in home: HomeSetup) async -> HomeOutcome {
+        guard step < 0, homeChanges.values.contains(where: { if case .brightness = $0 { return true } else { return false } }) else {
+            return await sendShown(homeChanges, keepPower: step < 0)
+        }
+        let fresh = Dictionary(await shownSnapshot(roomID, in: home).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let size = max(1, abs(step))
+        var checked: [String: LightChange] = [:]
+        for (id, change) in homeChanges {
+            guard case .brightness = change else { checked[id] = change; continue }
+            guard let now = fresh[id], now.on, now.dimmable, now.brightness > 10 else { continue }
+            checked[id] = .brightness(max(10, ((now.brightness + size - 1) / size - 1) * size))
+        }
+        return await sendShown(checked, keepPower: true)
     }
 
     /// What one Brighter or Dimmer step does to each light, from how they are (or are shown) now.
@@ -1272,12 +1300,17 @@ enum LightControl {
         }
         for (id, change) in changes {
             looks[id] = look(change)
-            // A combined partner shows what its lead does.
-            for partner in home.bulbs where partner.joinedTo == id { looks[partner.id] = look(change) }
+            // A combined partner shows what its lead does (Dimmer: never switched on or made brighter).
+            for partner in home.bulbs where partner.joinedTo == id {
+                if step < 0, case .brightness(let level) = change {
+                    guard partner.state.on, partner.state.brightness > level else { continue }
+                }
+                looks[partner.id] = look(change)
+            }
         }
         for (id, change) in homeChanges { looks["home:" + id] = look(change) }
-        // The real step is worked out again when it's sent, from the lights as last known (and Apple Home read
-        // fresh), not from the widget's picture: taps on the same lights run one after another and each saves
+        // The real step is worked out again when it's sent, from the app's live view (and, for Dimmer, Apple Home
+        // read fresh), not from the widget's picture: taps on the same lights run one after another and each saves
         // its result, so quick taps still add up, but a light changed meanwhile elsewhere is stepped from where
         // it really is (never switched on by Dimmer, never jumped back).
         // (Places in line are taken when the step is worked out for real, not here: taking them now would stop
