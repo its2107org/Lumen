@@ -305,12 +305,12 @@ final class HomeHub: NSObject {
     }
 
     /// Sends each Apple Home light its own change (worked out by the widget's step), and says how it went.
-    func sendShown(_ changes: [String: LightChange]) async -> Outcome {
+    /// `keepPower`: a Dimmer step, whose level never switches a light on (it may have been switched off meanwhile).
+    func sendShown(_ changes: [String: LightChange], keepPower: Bool = false) async -> Outcome {
         if Demo.isDemo || changes.isEmpty { return Outcome() }
         await ensureReady()
         let result = await outcomeCounting(for: Array(changes.keys)) { () -> [String]? in
-            // A step's level never switches a light on (it may have been switched off meanwhile).
-            changes.flatMap { id, change in LightsModel.shared.applyToHomeLights(change, ids: [id], keepPower: true) }
+            changes.flatMap { id, change in LightsModel.shared.applyToHomeLights(change, ids: [id], keepPower: keepPower) }
         }
         await flushWidgetCache(force: true)
         return result

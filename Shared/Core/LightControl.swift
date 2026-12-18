@@ -1190,7 +1190,7 @@ enum LightControl {
             // A light changed since its place was taken is left to that newer change.
             changes = changes.filter { Sequencer.latest(for: $0.key) == reserved[$0.key] }
             if changes.isEmpty && homeChanges.isEmpty { return (home, [:]) }
-            async let homeSent: HomeOutcome = sendShown(homeChanges)
+            async let homeSent: HomeOutcome = sendShown(homeChanges, keepPower: step < 0)
             var (updated, report) = await applyFromWidget(changes, in: live, tickets: reserved)
             #if LUMEN_APP
             // A whole look that landed settles what the light owed.
@@ -1329,9 +1329,9 @@ enum LightControl {
         #endif
     }
 
-    private static func sendShown(_ changes: [String: LightChange]) async -> HomeOutcome {
+    private static func sendShown(_ changes: [String: LightChange], keepPower: Bool = false) async -> HomeOutcome {
         #if LUMEN_APP
-        return await HomeHub.shared.sendShown(changes)
+        return await HomeHub.shared.sendShown(changes, keepPower: keepPower)
         #else
         return HomeOutcome()
         #endif
