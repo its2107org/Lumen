@@ -1142,6 +1142,8 @@ enum LightControl {
         report.tickets = tickets
         let frozen = tickets
         let bulbs = home.bulbs
+        // (Apple Home must have loaded first, or no light would have a twin yet.)
+        await HomeHub.shared.ensureReady()
         let (targets, offs, twinOf) = await MainActor.run { () -> ([String: Int], [String: String], [String: String]) in
             var targets: [String: Int] = [:], offs: [String: String] = [:], twinOf: [String: String] = [:]
             let hub = HomeHub.shared
@@ -1323,6 +1325,7 @@ enum LightControl {
         guard step < 0, homeChanges.values.contains(where: { if case .brightness = $0 { return true } else { return false } }) else {
             return await sendShown(homeChanges, keepPower: step < 0)
         }
+        let started = Date()
         let fresh = Dictionary(await shownSnapshot(roomID, in: home, freshOnly: true).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let size = max(1, abs(step))
         var checked: [String: LightChange] = [:]
@@ -1331,7 +1334,7 @@ enum LightControl {
             guard let now = fresh[id], now.on, now.dimmable, now.brightness > 10 else { continue }
             checked[id] = .brightness(max(10, ((now.brightness + size - 1) / size - 1) * size))
         }
-        return await sendShown(checked, keepPower: true)
+        return await sendShown(checked, keepPower: true, readSince: started)
     }
 
     /// What one Brighter or Dimmer step does to each light, from how they are (or are shown) now.
@@ -1457,9 +1460,9 @@ enum LightControl {
         #endif
     }
 
-    private static func sendShown(_ changes: [String: LightChange], keepPower: Bool = false) async -> HomeOutcome {
+    private static func sendShown(_ changes: [String: LightChange], keepPower: Bool = false, readSince: Date? = nil) async -> HomeOutcome {
         #if LUMEN_APP
-        return await HomeHub.shared.sendShown(changes, keepPower: keepPower)
+        return await HomeHub.shared.sendShown(changes, keepPower: keepPower, readSince: readSince)
         #else
         return HomeOutcome()
         #endif

@@ -120,7 +120,9 @@ final class HomeHub: NSObject {
     func twin(named name: String) -> Light? {
         let wanted = name.lowercased().trimmingCharacters(in: .whitespaces)
         guard status == .ready, !wanted.isEmpty else { return nil }
-        return lights.first { !$0.isPlug && $0.name.lowercased().trimmingCharacters(in: .whitespaces) == wanted }
+        // Two or more with that name: no telling which is meant, so none.
+        let matches = lights.filter { !$0.isPlug && $0.name.lowercased().trimmingCharacters(in: .whitespaces) == wanted }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     /// The same light in Apple Home, used to reach a Lumen light when away from home: the one Ian picked,
@@ -308,9 +310,12 @@ final class HomeHub: NSObject {
 
     /// Sends each Apple Home light its own change (worked out by the widget's step), and says how it went.
     /// `keepPower`: a Dimmer step, whose level never switches a light on (it may have been switched off meanwhile).
-    func sendShown(_ changes: [String: LightChange], keepPower: Bool = false) async -> Outcome {
+    /// `readSince`: when the readings these changes came from started; a light Lumen changed since is left out.
+    func sendShown(_ changes: [String: LightChange], keepPower: Bool = false, readSince: Date? = nil) async -> Outcome {
         if Demo.isDemo || changes.isEmpty { return Outcome() }
         await ensureReady()
+        let changes = readSince.map { since in changes.filter { untouched($0.key, since: since) } } ?? changes
+        if changes.isEmpty { return Outcome() }
         let result = await outcomeCounting(for: Array(changes.keys)) { () -> [String]? in
             changes.flatMap { id, change in LightsModel.shared.applyToHomeLights(change, ids: [id], keepPower: keepPower) }
         }
@@ -425,10 +430,18 @@ final class HomeHub: NSObject {
         guard let index = lights.firstIndex(where: { $0.id == id }) else { return }
         // How it looked before the changes now on their way, to go back to if they fail and it can't be read.
         if asked && lastGood[id] == nil { lastGood[id] = lights[index] }
+        if asked { changedAt[id] = Date() }
         change(&lights[index])
     }
 
     @ObservationIgnored private var lastGood: [String: Light] = [:]
+    /// When Lumen last changed each light (a fresh reading taken before that is out of date).
+    @ObservationIgnored private var changedAt: [String: Date] = [:]
+
+    /// Nothing of ours has changed this light since `date`, and no change of ours is on its way.
+    func untouched(_ id: String, since date: Date) -> Bool {
+        !pending(for: id) && (changedAt[id].map { $0 < date } ?? true)
+    }
 
     /// Writes go one at a time per setting; while one is on its way, only the newest value waits, so a
     /// slider never builds up a queue.
@@ -543,10 +556,12 @@ final class HomeHub: NSObject {
     func dimIfLit(_ targets: [String: Int], within seconds: Double = 1.5) async -> (lowered: Set<String>, left: Set<String>) {
         guard !targets.isEmpty, !Demo.isDemo else { return ([], []) }
         await ensureReady()
+        let started = Date()
         let read = await readAllFresh(Array(targets.keys), within: seconds)
         var sent: Set<String> = [], left: Set<String> = []
         for (id, target) in targets {
-            guard read.contains(id), !pending(for: id), let light = light(id) else { continue }
+            // Rechecked just before sending: changed by the app while the others were read, it's left alone.
+            guard read.contains(id), untouched(id, since: started), let light = light(id) else { continue }
             guard light.isOn, light.dimmable, light.brightness > target else { left.insert(id); continue }
             setBrightness(id, target, switchOn: false)
             sent.insert(id)
@@ -578,9 +593,8 @@ final class HomeHub: NSObject {
                 characteristic.readValue { error in continuation.resume(returning: error == nil) }
             }
             if ok && !(cutoff?.isDone ?? false) {
-                apply(characteristic, to: id)
                 any = true
-                needed.remove(characteristic.characteristicType)
+                if apply(characteristic, to: id) { needed.remove(characteristic.characteristicType) }
             }
         }
         // (A change of ours still on its way hides what was read: not fresh then.)
@@ -606,9 +620,11 @@ final class HomeHub: NSObject {
                                                HMCharacteristicTypeHue, HMCharacteristicTypeSaturation,
                                                HMCharacteristicTypeColorTemperature]
 
-    fileprivate func apply(_ characteristic: HMCharacteristic, to id: String) {
+    /// Returns whether the reading was taken in (not when a change of ours hid it, or it had no value).
+    @discardableResult
+    fileprivate func apply(_ characteristic: HMCharacteristic, to id: String) -> Bool {
         // While a change of ours is on its way, the newest tap wins over an older reading.
-        guard !writing.contains(id + characteristic.characteristicType) else { return }
+        guard !writing.contains(id + characteristic.characteristicType) else { return false }
         let number = characteristic.value as? NSNumber
         if !pending(for: id) { lastGood[id] = nil }
         update(id, asked: false) { light in
@@ -627,6 +643,7 @@ final class HomeHub: NSObject {
             default: break
             }
         }
+        return number != nil
     }
 
     fileprivate func serviceID(for characteristic: HMCharacteristic) -> String? {
