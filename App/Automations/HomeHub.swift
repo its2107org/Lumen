@@ -536,6 +536,25 @@ final class HomeHub: NSObject {
         return read.all
     }
 
+    /// A Dimmer step through Apple Home: each light is read fresh first (on/off and brightness, with no
+    /// change of ours on its way) and only one that's on and brighter than its target is lowered, without
+    /// any on/off. Returns the lights lowered, and those left alone because they were off or already dimmer
+    /// (any other light couldn't be read).
+    func dimIfLit(_ targets: [String: Int], within seconds: Double = 1.5) async -> (lowered: Set<String>, left: Set<String>) {
+        guard !targets.isEmpty, !Demo.isDemo else { return ([], []) }
+        await ensureReady()
+        let read = await readAllFresh(Array(targets.keys), within: seconds)
+        var sent: Set<String> = [], left: Set<String> = []
+        for (id, target) in targets {
+            guard read.contains(id), !pending(for: id), let light = light(id) else { continue }
+            guard light.isOn, light.dimmable, light.brightness > target else { left.insert(id); continue }
+            setBrightness(id, target, switchOn: false)
+            sent.insert(id)
+        }
+        await waitForWrites()
+        return (sent.subtracting(failedOrPending(Array(sent))), left)
+    }
+
     /// Lights read in time, filled in from several reads at once.
     private final class FreshIDs: @unchecked Sendable {
         private let lock = NSLock()
@@ -564,7 +583,8 @@ final class HomeHub: NSObject {
                 needed.remove(characteristic.characteristicType)
             }
         }
-        return whole ? any && needed.isEmpty : any
+        // (A change of ours still on its way hides what was read: not fresh then.)
+        return whole ? any && needed.isEmpty && !pending(for: id) : any
     }
 
     /// Reads plugs' and lights' current state from Apple Home.

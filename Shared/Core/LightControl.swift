@@ -1106,6 +1106,12 @@ enum LightControl {
                                           tickets: [String: Int] = [:]) async -> (HomeSetup, Report) {
         #if LUMEN_APP
         let (away, home_) = await MainActor.run { (LightsModel.shared.isAway, LightsModel.shared.isHome) }
+        // A Dimmer step never takes the Apple Home fallback at home (a light that didn't answer says so);
+        // away it goes through Apple Home only light by light, from a fresh reading.
+        if LightControl.dimOnly {
+            if away && !changes.isEmpty { return await dimAway(changes, in: home, tickets: tickets) }
+            return await applyReporting(changes, in: home, tickets: tickets, showFirst: true)
+        }
         if away && !changes.isEmpty { return await sendAway(changes, in: home, force: false, tickets: tickets.isEmpty ? nil : tickets) }
         var (updated, report) = await applyReporting(changes, in: home, tickets: tickets, showFirst: true)
         // (Never the Govee lamp: at home it's direct only, and its naps look like missed answers.)
@@ -1123,6 +1129,57 @@ enum LightControl {
     }
 
     #if LUMEN_APP
+    /// A Dimmer step away from home: each light's Apple Home twin is read fresh, and only one that's on and
+    /// brighter than the step is lowered (never switched on, never brighter, no colour). The bottom step's
+    /// "off" is sent as it is.
+    private static func dimAway(_ changes: [String: LightChange], in home: HomeSetup,
+                                tickets given: [String: Int]) async -> (HomeSetup, Report) {
+        var home = home
+        var report = Report()
+        var tickets = given
+        let all = home.withPartners(changes)
+        for id in all.keys where tickets[id] == nil { tickets[id] = Sequencer.next(for: id) }
+        report.tickets = tickets
+        let frozen = tickets
+        let bulbs = home.bulbs
+        let (targets, offs, twinOf) = await MainActor.run { () -> ([String: Int], [String: String], [String: String]) in
+            var targets: [String: Int] = [:], offs: [String: String] = [:], twinOf: [String: String] = [:]
+            let hub = HomeHub.shared
+            for (id, change) in all {
+                guard frozen[id].map({ Sequencer.isCurrent($0, for: id) }) ?? true,
+                      let bulb = bulbs.first(where: { $0.id == id }), let twin = hub.twin(for: bulb), !twin.isPlug else { continue }
+                switch change {
+                case .power(false): offs[id] = twin.id
+                case .brightness(let level): targets[twin.id] = level; twinOf[twin.id] = id
+                case .state(let look) where look.on: targets[twin.id] = look.brightness; twinOf[twin.id] = id
+                default: break
+                }
+            }
+            return (targets, offs, twinOf)
+        }
+        for id in all.keys { report.results[id] = .noAnswer }
+        let (lowered, left) = await HomeHub.shared.dimIfLit(targets)
+        for (twin, id) in twinOf {
+            guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { continue }
+            if lowered.contains(twin) {
+                report.results[id] = .done
+                home.bulbs[index].state.brightness = targets[twin] ?? home.bulbs[index].state.brightness
+            } else if left.contains(twin) {
+                report.results[id] = .superseded
+            }
+        }
+        if !offs.isEmpty {
+            await MainActor.run { for twin in offs.values { HomeHub.shared.setPower(twin, on: false) } }
+            await HomeHub.shared.waitForWrites()
+            let failed = await MainActor.run { HomeHub.shared.failedOrPending(Array(offs.values)) }
+            for (id, twin) in offs where !failed.contains(twin) {
+                report.results[id] = .done
+                if let index = home.bulbs.firstIndex(where: { $0.id == id }) { home.bulbs[index].state.on = false }
+            }
+        }
+        return (home, report)
+    }
+
     /// Through Apple Home, with each light's real outcome (a twin that didn't take it, or a change Apple Home
     /// can't make, like a scene, is reported as not done).
     private static func sendAway(_ changes: [String: LightChange], in home: HomeSetup, force: Bool,
