@@ -72,13 +72,51 @@ enum WizLink {
         let lineKey = key ?? address
         let ticket = isChange ? (ticket ?? Sequencer.next(for: lineKey)) : nil
         if isChange { SentLog.note(address, params) }
-        return await withCheckedContinuation { continuation in
+        let before = isChange ? Recent.take(address) : nil
+        let outcome: Outcome = await withCheckedContinuation { continuation in
             // Its own thread: each exchange waits on the network for up to seconds, and a shared pool of
             // threads can run out when many are waiting at once (a search, status checks, a light check),
             // leaving a tap queued behind them for tens of seconds.
             Blocking.run(qos: isChange ? .userInteractive : .utility) {
                 continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket.map { (lineKey, $0) }, allowLonger: allowLonger, stopIf: stopIf))
             }
+        }
+        if case .succeeded(let reply) = outcome {
+            if method == "getPilot", let result = reply["result"] as? [String: Any], let on = result["state"] as? Bool {
+                Recent.note(address, on: on, dimming: result["dimming"] as? Int, mac: result["mac"] as? String)
+            } else if isChange {
+                // What a change the light took leaves it as (only when that's certain).
+                let level = params["dimming"] as? Int
+                switch params["state"] as? Bool {
+                case false?: Recent.note(address, on: false, dimming: nil, mac: before?.mac)
+                case true? where level != nil: Recent.note(address, on: true, dimming: level, mac: before?.mac)
+                case nil where level != nil && before?.on == true: Recent.note(address, on: true, dimming: level, mac: before?.mac)
+                default: break
+                }
+            }
+        }
+        return outcome
+    }
+
+    /// The last thing each light was certainly at (from its own answer, or a change it took), for a couple of
+    /// seconds: a quick second widget tap needn't ask it again. Any change not confirmed clears it.
+    enum Recent {
+        struct Reading: Sendable { let on: Bool; let dimming: Int?; let mac: String?; let at: Date }
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var readings: [String: Reading] = [:]
+        static func note(_ address: String, on: Bool, dimming: Int?, mac: String?) {
+            lock.lock(); readings[address] = Reading(on: on, dimming: dimming, mac: mac, at: Date()); lock.unlock()
+        }
+        /// Removes and returns it (a change is on its way, so it no longer holds).
+        static func take(_ address: String) -> Reading? {
+            lock.lock(); defer { lock.unlock() }
+            return readings.removeValue(forKey: address)
+        }
+        static func forget(_ address: String) { _ = take(address) }
+        static func reading(_ address: String, within seconds: TimeInterval = 2) -> Reading? {
+            lock.lock(); defer { lock.unlock() }
+            guard let reading = readings[address], Date().timeIntervalSince(reading.at) <= seconds else { return nil }
+            return reading
         }
     }
 
@@ -92,6 +130,7 @@ enum WizLink {
     static func fire(_ params: [String: Any], to address: String, key: String) {
         if offline { return }
         SentLog.note(address, params)
+        Recent.forget(address)
         let payload = WizKey.current.flatMap { WizKey.signedMessage(method: "setPilot", params: params, key: $0) } ?? message("setPilot", params)
         guard let payload else { return }
         _ = Sequencer.next(for: key)

@@ -777,8 +777,13 @@ enum LightControl {
                     if dimOnly, params["state"] as? Bool != false {
                         // Read the light now: only one that's on, and not already past the step, is changed.
                         let stop: @Sendable () -> Bool = { ticket.map { !Sequencer.isCurrent($0, for: bulb.id) } ?? false }
-                        let reading: [String: Any]?
-                        if LightLink.isGovee(bulb.id) {
+                        var reading: [String: Any]?
+                        if !LightLink.isGovee(bulb.id), let recent = WizLink.Recent.reading(bulb.address),
+                           recent.mac.map({ WizKey.normalisedMac($0) == bulb.id }) ?? AddressProof.proven(bulb.id, at: bulb.address) {
+                            // Certain within the last two seconds (a quick second tap): not asked again.
+                            reading = ["state": recent.on]
+                            if let level = recent.dimming { reading?["dimming"] = level }
+                        } else if LightLink.isGovee(bulb.id) {
                             reading = await GoveeLink.getPilot(bulb.address, schedule: WizLink.quickSchedule)
                         } else {
                             let asked = await WizLink.send("getPilot", to: bulb.address, schedule: WizLink.quickSchedule, stopIf: stop)
@@ -1258,23 +1263,33 @@ enum LightControl {
             var shown: [ShownLight] = []
             var homeComplete = true
             var homeAlongside = false
+            var wizLit = false
             #if LUMEN_APP
             homeAlongside = await MainActor.run {
                 let lit = ids.compactMap { LightsModel.shared.bulb($0) }.filter { $0.joinedTo == nil && $0.state.on && $0.kind.hasBrightness }
                 return step > 0 ? !lit.isEmpty : lit.contains { $0.state.brightness > 10 }
             }
-            if !homeAlongside { (shown, homeComplete) = await liveShown(roomID, in: home) }
+            // Brighter that may switch the room on also asks every WiZ and Govee light (partners too) at the
+            // same time: one that's really on (switched on elsewhere) means the room isn't all off.
+            if !homeAlongside {
+                async let anyLit: Bool = step > 0 ? anyReadsOn(home.withPartners(ids), in: home) : false
+                (shown, homeComplete) = await liveShown(roomID, in: home)
+                wizLit = await anyLit
+                // The app shows them off but one is on: it catches up, so the next tap steps from where they are.
+                if wizLit { Task { await LightsModel.shared.refreshNow() } }
+            }
             #endif
-            let decidedShown = shown, complete = homeComplete
+            let decidedShown = shown, complete = homeComplete, litElsewhere = wizLit
             // Decided from how the app shows each light right now (a tap in the app takes its place in line at
             // once but is saved a moment later), and places taken in the same step on the main thread, where
             // the app's taps happen: an Off tapped in the app is always either seen here or newer than this.
-            func decide(_ looks: HomeSetup) -> ([String: LightChange], [String: LightChange], [String: Int], Bool) {
+            func decide(_ looks: HomeSetup, homeTouched: Bool = false) -> ([String: LightChange], [String: LightChange], [String: Int], Bool) {
                 let (changes, homeChanges) = stepDecision(by: step, ids: ids, in: looks, shown: decidedShown, homeComplete: complete)
                 // Switching the room on (or its lights on) after a light here was changed since the tap (an Off in
                 // the app while Apple Home was being read): that newer change stands.
                 let switchesOn = changes.values.contains { if case .power(true) = $0 { true } else if case .state(let s) = $0 { s.on } else { false } }
                     || homeChanges.values.contains { if case .power(true) = $0 { true } else { false } }
+                if switchesOn, litElsewhere || homeTouched { return ([:], [:], given, false) }
                 if switchesOn, let seen, ids.contains(where: { Sequencer.latest(for: $0) != seen[$0] ?? nil }) { return ([:], [:], given, false) }
                 var reserved = given
                 for id in looks.withPartners(Array(changes.keys)) where reserved[id] == nil { reserved[id] = Sequencer.next(for: id) }
@@ -1294,7 +1309,9 @@ enum LightControl {
                     if shownHere.state != live.bulbs[index].state || LightsModel.shared.needsFullLook.contains(id) { unsettled.insert(id) }
                     live.bulbs[index].state = shownHere.state
                 }
-                var (changes, homeChanges, reserved, switching) = decide(live)
+                // (An Apple Home light here changed in the app since the tap: a room switch-on gives way to it.)
+                let homeTouched = decidedShown.contains { !HomeHub.shared.untouched($0.id, since: tappedAt) }
+                var (changes, homeChanges, reserved, switching) = decide(live, homeTouched: homeTouched)
                 // Per light, partners included (each with its own look): a light with an unsaved or owed look
                 // gets that whole look at the new level; any other gets just the level. A scene look stays a
                 // plain level (a scene can't be sent with a level, and Apple Home can't do scenes).
@@ -1510,6 +1527,30 @@ enum LightControl {
             if level != light.brightness { changes[light.id] = .brightness(level) }
         }
         return await sendShown(changes, keepPower: true, readSince: tappedAt)
+    }
+
+    /// Whether any of these WiZ or Govee lights says it's on right now (asked briefly; one that doesn't
+    /// answer, or isn't the light expected at that address, doesn't count).
+    private static func anyReadsOn(_ ids: [String], in home: HomeSetup) async -> Bool {
+        let bulbs = home.bulbs.filter { ids.contains($0.id) && $0.kind != .plug }
+        return await withTaskGroup(of: Bool.self) { group in
+            for bulb in bulbs {
+                group.addTask {
+                    if LightLink.isGovee(bulb.id) {
+                        return await GoveeLink.getPilot(bulb.address, schedule: [0.3, 0.3, 0.3])?["state"] as? Bool == true
+                    }
+                    if let recent = WizLink.Recent.reading(bulb.address), recent.mac.map({ WizKey.normalisedMac($0) == bulb.id }) ?? false {
+                        return recent.on
+                    }
+                    let asked = await WizLink.send("getPilot", to: bulb.address, schedule: [0.35, 0.35, 0.35])
+                    guard let pilot = asked.reply?["result"] as? [String: Any],
+                          let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id else { return false }
+                    return pilot["state"] as? Bool == true
+                }
+            }
+            for await on in group where on { group.cancelAll(); return true }
+            return false
+        }
     }
 
     /// The room's Apple Home lights read now, and whether every one of them could be.
