@@ -420,8 +420,19 @@ struct ControlRow: View {
     let tile: TileInfo
     var layout: TileLayout = .medium
 
-    static let levels = [5, 15, 30, 45, 60, 80, 100]
-    static let smallLevels = [5, 25, 50, 75, 100]
+    /// Named brightness levels, each with its sign (Ian: "Sleep" at 1%).
+    struct Level: Hashable { let value: Int; let name: String; let symbol: String }
+    static let named = [
+        Level(value: 1, name: "Sleep", symbol: "zzz"),
+        Level(value: 5, name: "Night", symbol: "moon.fill"),
+        Level(value: 15, name: "Dim", symbol: "moon.haze.fill"),
+        Level(value: 30, name: "Cosy", symbol: "sofa.fill"),
+        Level(value: 50, name: "Relax", symbol: "cup.and.saucer.fill"),
+        Level(value: 75, name: "Bright", symbol: "sun.min.fill"),
+        Level(value: 100, name: "Full", symbol: "sun.max.fill"),
+    ]
+    static let levels = named.map(\.value)
+    static let smallLevels = [1, 5, 30, 75, 100]
     static let whites = [2200, 3000, 4500, 6500]
     static let allWhites = [2200, 2500, 2900, 3400, 4200, 5200, 6500]
 
@@ -449,8 +460,9 @@ struct ControlRow: View {
         return tile.colors.first ?? Color(red: 1, green: 0.82, blue: 0.4)
     }
 
-    /// Brightness as a row of levels, like the colour swatches: each square sets that exact level. Darker
-    /// squares are dimmer; the level the lights are nearest is outlined. No numbers.
+    /// Brightness as a row of named levels, like the colour swatches: each square sets that exact level (Sleep,
+    /// Night, Dim, Cosy, Relax, Bright, Full), shown by its sign; darker squares are dimmer; the nearest is
+    /// outlined. No numbers.
     private var dimmer: some View {
         let level = tile.isOn ? tile.brightness : 0
         let choices = layout == .small ? Self.smallLevels : Self.levels
@@ -463,24 +475,17 @@ struct ControlRow: View {
         .padding(.vertical, layout == .small ? 8 : 10)
     }
 
-    /// A few squares carry a sign so the row reads at a glance: night light, half, full.
-    private func levelSymbol(_ level: Int, in choices: [Int]) -> String? {
-        if level == choices.first { return "moon.fill" }
-        if level == choices.last { return "sun.max.fill" }
-        if level == choices[choices.count / 2] { return "sun.min.fill" }
-        return nil
-    }
+    private func named(_ level: Int) -> Level? { Self.named.first { $0.value == level } }
 
     private func levelSquare(_ level: Int, picked: Bool) -> some View {
         // From a faint glow at the lowest to the full colour at 100%.
         let strength = 0.16 + 0.84 * Double(level) / 100
-        let choices = layout == .small ? Self.smallLevels : Self.levels
         return Button(intent: WidgetBrightnessIntent(roomID: target, level: level)) {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.black)
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(fill.opacity(strength)))
                 .overlay {
-                    if let symbol = levelSymbol(level, in: choices) {
+                    if let symbol = named(level)?.symbol {
                         Image(systemName: symbol)
                             .font(.system(size: layout == .small ? 10 : 12, weight: .semibold))
                             .foregroundStyle(strength > 0.6 ? Color.black.opacity(0.55) : Color.white.opacity(0.8))
@@ -494,7 +499,7 @@ struct ControlRow: View {
                 .animation(.smooth(duration: 0.35), value: picked)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(tile.name) \(level) percent")
+        .accessibilityLabel("\(tile.name) \(named(level)?.name ?? "\(level) percent")")
         .accessibilityAddTraits(picked ? .isSelected : [])
     }
 
