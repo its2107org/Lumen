@@ -1272,7 +1272,9 @@ enum LightControl {
             // Brighter that may switch the room on also asks every WiZ and Govee light (partners too) at the
             // same time: one that's really on (switched on elsewhere) means the room isn't all off.
             if !homeAlongside {
-                async let anyLit: Bool = step > 0 ? anyReadsOn(home.withPartners(ids), in: home) : false
+                // (Away, Wi-Fi can't reach them: Apple Home's own readings decide, as the app shows them.)
+                let away = await MainActor.run { LightsModel.shared.isAway }
+                async let anyLit: Bool = step > 0 && !away ? anyReadsOn(home.withPartners(ids), in: home) : false
                 (shown, homeComplete) = await liveShown(roomID, in: home)
                 wizLit = await anyLit
                 // The app shows them off but one is on: it catches up, so the next tap steps from where they are.

@@ -72,9 +72,8 @@ enum WizLink {
         let lineKey = key ?? address
         let ticket = isChange ? (ticket ?? Sequencer.next(for: lineKey)) : nil
         if isChange { SentLog.note(address, params) }
-        // Each send moves the light's counter: an answer to an older one mustn't overwrite what a newer one did.
-        let before = isChange ? Recent.take(address) : nil
-        var generation = Recent.generation(address)
+        // Each change moves the light's counter at both ends, and nothing is recorded while one is on its way.
+        let generation = Recent.generation(address)
         if isChange { Recent.begin(address) }
         let outcome: Outcome = await withCheckedContinuation { continuation in
             // Its own thread: each exchange waits on the network for up to seconds, and a shared pool of
@@ -84,37 +83,25 @@ enum WizLink {
                 continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket.map { (lineKey, $0) }, allowLonger: allowLonger, stopIf: stopIf))
             }
         }
-        if isChange { generation = Recent.end(address) }
-        if case .succeeded(let reply) = outcome {
-            if method == "getPilot", let result = reply["result"] as? [String: Any], let on = result["state"] as? Bool {
-                Recent.note(address, on: on, dimming: result["dimming"] as? Int, mac: result["mac"] as? String, ifStill: generation, reading: true)
-            } else if isChange {
-                // What a change the light took leaves it as (only when that's certain).
-                let level = params["dimming"] as? Int
-                switch params["state"] as? Bool {
-                case false?: Recent.note(address, on: false, dimming: nil, mac: before?.mac, ifStill: generation)
-                case true? where level != nil: Recent.note(address, on: true, dimming: level, mac: before?.mac, ifStill: generation)
-                case nil where level != nil && before?.on == true: Recent.note(address, on: true, dimming: level, mac: before?.mac, ifStill: generation)
-                default: break
-                }
-            }
+        if isChange { Recent.end(address) }
+        // Only the light's own answer to "how are you?", with no change to it on its way at any point meanwhile.
+        if !isChange, method == "getPilot", case .succeeded(let reply) = outcome,
+           let result = reply["result"] as? [String: Any], let on = result["state"] as? Bool {
+            Recent.note(address, on: on, dimming: result["dimming"] as? Int, mac: result["mac"] as? String, ifStill: generation)
         }
         return outcome
     }
 
-    /// The last thing each light was certainly at (from its own answer, or a change it took), for a couple of
-    /// seconds: a quick second widget tap needn't ask it again. Any change not confirmed clears it.
+    /// What each light last said it was (its own answer, with no change to it on its way), for a couple of
+    /// seconds: a step needn't ask it again. Any change sent to it clears it.
     enum Recent {
         struct Reading: Sendable { let on: Bool; let dimming: Int?; let mac: String?; let at: Date }
         private static let lock = NSLock()
         nonisolated(unsafe) private static var readings: [String: Reading] = [:]
         nonisolated(unsafe) private static var counters: [String: Int] = [:]
         nonisolated(unsafe) private static var inFlight: [String: Int] = [:]
-        /// Kept only if nothing was sent to the light since `generation` was taken (an older answer arriving
-        /// late would otherwise say "certain" about a look a newer change has replaced). A `reading` (the
-        /// light's own answer to "how are you?") also needs no change to have been on its way at any point
-        /// while it was asked: it could describe the look from before a resend landed.
-        static func note(_ address: String, on: Bool, dimming: Int?, mac: String?, ifStill generation: Int, reading: Bool = false) {
+        /// Kept only if no change to the light began or ended since `generation` was taken, and none is on its way.
+        static func note(_ address: String, on: Bool, dimming: Int?, mac: String?, ifStill generation: Int) {
             lock.lock(); defer { lock.unlock() }
             guard counters[address, default: 0] == generation else { return }
             if inFlight[address, default: 0] > 0 { return }
@@ -123,26 +110,26 @@ enum WizLink {
         /// A change is being sent (and resent) to the light; the counter moves at both ends, so a reading that
         /// overlapped any part of it is dropped.
         static func begin(_ address: String) {
-            lock.lock(); inFlight[address, default: 0] += 1; lock.unlock()
+            lock.lock(); defer { lock.unlock() }
+            inFlight[address, default: 0] += 1
+            counters[address, default: 0] += 1
+            readings[address] = nil
         }
-        /// Returns the counter after this change, for recording what the change itself left the light as.
-        static func end(_ address: String) -> Int {
+        static func end(_ address: String) {
             lock.lock(); defer { lock.unlock() }
             inFlight[address, default: 0] = max(0, inFlight[address, default: 0] - 1)
             counters[address, default: 0] += 1
-            return counters[address, default: 0]
         }
         static func generation(_ address: String) -> Int {
             lock.lock(); defer { lock.unlock() }
             return counters[address, default: 0]
         }
-        /// Removes and returns it, and moves the counter (a change is on its way, so it no longer holds).
-        static func take(_ address: String) -> Reading? {
+        /// A change sent without waiting (a slider): what was recorded no longer holds.
+        static func forget(_ address: String) {
             lock.lock(); defer { lock.unlock() }
             counters[address, default: 0] += 1
-            return readings.removeValue(forKey: address)
+            readings[address] = nil
         }
-        static func forget(_ address: String) { _ = take(address) }
         static func reading(_ address: String, within seconds: TimeInterval = 2) -> Reading? {
             lock.lock(); defer { lock.unlock() }
             guard let reading = readings[address], Date().timeIntervalSince(reading.at) <= seconds else { return nil }
