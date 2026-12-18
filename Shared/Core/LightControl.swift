@@ -1276,7 +1276,7 @@ enum LightControl {
                 (shown, homeComplete) = await liveShown(roomID, in: home)
                 wizLit = await anyLit
                 // The app shows them off but one is on: it catches up, so the next tap steps from where they are.
-                if wizLit { Task { await LightsModel.shared.refreshNow() } }
+                if wizLit { Task { @MainActor in await LightsModel.shared.refreshNow() } }
             }
             #endif
             let decidedShown = shown, complete = homeComplete, litElsewhere = wizLit
