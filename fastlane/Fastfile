@@ -221,4 +221,48 @@ platform :ios do
       end
     end
   end
+
+  desc "Bring someone into Lumen's TestFlight: invite them to the team (Lumen only, lowest role), then once they've accepted, add them to the 'Home' group (safe to repeat)"
+  lane :invite do
+    api_key
+    email = ENV["TESTER_EMAIL"].to_s.strip.downcase
+    UI.user_error!("No email given") if email.empty?
+    first, last = ENV["TESTER_NAME"].to_s.strip.split(" ", 2)
+    app = Spaceship::ConnectAPI::App.find(BUNDLE_ID)
+    UI.user_error!("No App Store Connect app for #{BUNDLE_ID}") unless app
+
+    user = Spaceship::ConnectAPI::User.all.find { |u| [u.email, u.username].compact.map(&:downcase).include?(email) }
+    unless user
+      pending = Spaceship::ConnectAPI::UserInvitation.all.find { |i| i.email.to_s.downcase == email }
+      if pending
+        UI.important("Invitation already sent and not yet accepted. Run this again once it's accepted.")
+      else
+        Spaceship::ConnectAPI.post_user_invitation(email: email, first_name: first || "Tester", last_name: last || "Lumen",
+                                                   roles: ["CUSTOMER_SUPPORT"], provisioning_allowed: false,
+                                                   all_apps_visible: false, visible_app_ids: [app.id])
+        UI.success("Team invitation sent (Lumen only). Run this again once it's accepted.")
+      end
+      next
+    end
+
+    group = app.get_beta_groups.find { |g| g.name == "Home" }
+    unless group
+      Spaceship::ConnectAPI.client.test_flight_request_client.post("v1/betaGroups", {
+        data: {
+          type: "betaGroups",
+          attributes: { name: "Home", isInternalGroup: true, hasAccessToAllBuilds: true },
+          relationships: { app: { data: { type: "apps", id: app.id } } }
+        }
+      })
+      group = app.get_beta_groups.find { |g| g.name == "Home" }
+      UI.user_error!("Group 'Home' was not created") unless group
+    end
+    begin
+      Spaceship::ConnectAPI.post_beta_tester_assignment(beta_group_ids: [group.id],
+        attributes: { email: email, firstName: user.first_name, lastName: user.last_name })
+      UI.success("Added to the 'Home' TestFlight group; TestFlight emails them now")
+    rescue => e
+      UI.important("Not added (may already be in it): #{e.message}")
+    end
+  end
 end
