@@ -131,7 +131,9 @@ final class HomeHub: NSObject {
         if let linked = links[bulb.id] {
             return linked.isEmpty ? nil : lights.first { $0.id == linked }
         }
-        return twin(named: bulb.name)
+        // (Not one already linked to another light.)
+        guard let match = twin(named: bulb.name), !links.contains(where: { $0.key != bulb.id && $0.value == match.id }) else { return nil }
+        return match
     }
 
     /// Lumen light id to Apple Home light id ("" means "not in Apple Home").

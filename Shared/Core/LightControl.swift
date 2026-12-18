@@ -1137,6 +1137,7 @@ enum LightControl {
         var home = home
         var report = Report()
         var tickets = given
+        let started = Date()
         let all = home.withPartners(changes)
         for id in all.keys where tickets[id] == nil { tickets[id] = Sequencer.next(for: id) }
         report.tickets = tickets
@@ -1171,7 +1172,12 @@ enum LightControl {
             }
         }
         if !offs.isEmpty {
-            await MainActor.run { for twin in offs.values { HomeHub.shared.setPower(twin, on: false) } }
+            // (Not a light Lumen changed since this step began.)
+            let offs = await MainActor.run { () -> [String: String] in
+                let current = offs.filter { HomeHub.shared.untouched($0.value, since: started) }
+                for twin in current.values { HomeHub.shared.setPower(twin, on: false) }
+                return current
+            }
             await HomeHub.shared.waitForWrites()
             let failed = await MainActor.run { HomeHub.shared.failedOrPending(Array(offs.values)) }
             for (id, twin) in offs where !failed.contains(twin) {
@@ -1233,7 +1239,18 @@ enum LightControl {
             // Apple Home lights as last known (kept fresh by the app), not read now: a cold read can take
             // seconds and would hold up the WiZ lights. Nothing here waits, so places in line are taken
             // straight after deciding, and only for the lights this step changes.
-            let shown = cachedShown(roomID, in: home)
+            var cached = cachedShown(roomID, in: home)
+            #if LUMEN_APP
+            // Brighter on a room whose Apple Home lights all look off switches everything on, so "all off" from
+            // the remembered tiles (which can lag, say after a lamp was switched on in Apple Home) is checked
+            // against Apple Home's own current values first.
+            if step > 0, !cached.isEmpty, !cached.contains(where: \.on) {
+                let now = Dictionary(await shownSnapshot(roomID, in: home).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                let known = Set(cached.map(\.id))
+                cached = cached.map { now[$0.id] ?? $0 } + now.values.filter { !known.contains($0.id) }
+            }
+            #endif
+            let shown = cached
             // Decided from how the app shows each light right now (a tap in the app takes its place in line at
             // once but is saved a moment later), and places taken in the same step on the main thread, where
             // the app's taps happen: an Off tapped in the app is always either seen here or newer than this.
@@ -1322,10 +1339,11 @@ enum LightControl {
     /// saved one can be out of date): one that's really off, or already at the bottom, is left alone, and none
     /// is ever set brighter than it is, or switched on.
     private static func sendStepToHome(_ homeChanges: [String: LightChange], step: Int, roomID: String, in home: HomeSetup) async -> HomeOutcome {
-        guard step < 0, homeChanges.values.contains(where: { if case .brightness = $0 { return true } else { return false } }) else {
-            return await sendShown(homeChanges, keepPower: step < 0)
-        }
         let started = Date()
+        guard step < 0, homeChanges.values.contains(where: { if case .brightness = $0 { return true } else { return false } }) else {
+            // (A light Lumen changed since this step began is left to that change.)
+            return await sendShown(homeChanges, keepPower: step < 0, readSince: started)
+        }
         let fresh = Dictionary(await shownSnapshot(roomID, in: home, freshOnly: true).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let size = max(1, abs(step))
         var checked: [String: LightChange] = [:]
