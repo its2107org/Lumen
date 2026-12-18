@@ -254,7 +254,7 @@ final class LightsModel {
     /// Returns the lights actually sent something (a light that can't do the change, such as brightness on
     /// an on/off-only lamp, is left alone, not switched on at full).
     @discardableResult
-    func applyToHomeLights(_ change: LightChange, ids: [String], levels: [String: Int] = [:]) -> [String] {
+    func applyToHomeLights(_ change: LightChange, ids: [String], levels: [String: Int] = [:], keepPower: Bool = false) -> [String] {
         guard !Demo.isDemo, !ids.isEmpty else { return [] }
         let hub = HomeHub.shared
         var sent: [String] = []
@@ -264,7 +264,7 @@ final class LightsModel {
             case .power(let on): hub.setPower(id, on: on)
             case .brightness(let level):
                 guard light.dimmable else { continue }
-                hub.setBrightness(id, levels[id] ?? level)
+                hub.setBrightness(id, levels[id] ?? level, switchOn: !keepPower)
             case .mode(let mode):
                 switch mode {
                 case .white(let kelvin) where light.warmth: hub.setWarmth(id, kelvin: kelvin)

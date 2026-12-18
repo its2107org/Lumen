@@ -1170,7 +1170,7 @@ enum LightControl {
                 var promoted: Set<String> = []
                 for (id, change) in expanded {
                     guard unsettled.contains(id), case .brightness(let level) = change,
-                          let bulb = live.bulbs.first(where: { $0.id == id }) else { continue }
+                          let bulb = live.bulbs.first(where: { $0.id == id }), bulb.state.on else { continue }
                     if case .scene = bulb.state.mode { continue }
                     var look = bulb.state
                     look.on = true
@@ -1179,10 +1179,6 @@ enum LightControl {
                     promoted.insert(id)
                 }
                 changes = expanded
-                // Dimmer never wakes an Apple Home light: only ones Apple Home says are on now are dimmed.
-                if step < 0 {
-                    homeChanges = homeChanges.filter { id, _ in HomeHub.shared.light(id)?.isOn == true }
-                }
                 return (live, (changes, homeChanges, reserved), promoted)
             }
             var (changes, homeChanges, reserved) = decided
@@ -1199,7 +1195,14 @@ enum LightControl {
             #if LUMEN_APP
             // A whole look that landed settles what the light owed.
             let landed = pendingPromotion.filter { report.results[$0] == .done }
-            if !landed.isEmpty { await MainActor.run { LightsModel.shared.needsFullLook.subtract(landed) } }
+            if !landed.isEmpty {
+                await MainActor.run {
+                    // Only if nothing newer was sent since (a newer colour change keeps its own mark).
+                    for id in landed where reserved[id].map({ Sequencer.isCurrent($0, for: id) }) ?? false {
+                        LightsModel.shared.needsFullLook.remove(id)
+                    }
+                }
+            }
             #endif
             report.add(await homeSent)
             box.value = report

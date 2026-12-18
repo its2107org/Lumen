@@ -309,7 +309,8 @@ final class HomeHub: NSObject {
         if Demo.isDemo || changes.isEmpty { return Outcome() }
         await ensureReady()
         let result = await outcomeCounting(for: Array(changes.keys)) { () -> [String]? in
-            changes.flatMap { id, change in LightsModel.shared.applyToHomeLights(change, ids: [id]) }
+            // A step's level never switches a light on (it may have been switched off meanwhile).
+            changes.flatMap { id, change in LightsModel.shared.applyToHomeLights(change, ids: [id], keepPower: true) }
         }
         await flushWidgetCache(force: true)
         return result
@@ -376,21 +377,22 @@ final class HomeHub: NSObject {
         return result
     }
 
-    func setBrightness(_ id: String, _ level: Int) {
+    /// `switchOn`: false for a widget step, which only changes the level of a light that's on.
+    func setBrightness(_ id: String, _ level: Int, switchOn: Bool = true) {
         actions[id, default: 0] += 1
         let level = min(100, max(1, level))
         // Switched on by a brightness change while owing its look: the look comes too, at this level.
-        if var owed = lookOnNextOn[id] {
+        if switchOn, var owed = lookOnNextOn[id] {
             owed.brightness = level
             sendOwedLook(id, owed)
             return
         }
         writesSent += 1
-        update(id) { $0.brightness = level; $0.isOn = true }
+        update(id) { $0.brightness = level; if switchOn { $0.isOn = true } }
         write(id, HMCharacteristicTypeBrightness, level as NSNumber)
-        // Always says "on" too: what Lumen last heard can be stale (just after launch, or changed elsewhere),
-        // and a light left off would ignore the new level.
-        write(id, HMCharacteristicTypePowerState, true as NSNumber)
+        // Always says "on" too (unless it's a step): what Lumen last heard can be stale (just after launch, or
+        // changed elsewhere), and a light left off would ignore the new level.
+        if switchOn { write(id, HMCharacteristicTypePowerState, true as NSNumber) }
     }
 
     func setColour(_ id: String, hue: Double, saturation: Double) {
