@@ -163,7 +163,7 @@ final class LightsModel {
             if case .mode(.scene) = change { continue }
             if case .state(let look) = change, look.on, case .scene = look.mode { continue }
             // A Dimmer step only lowers a light that's on, and never switches one on.
-            let dimOnly = LightControl.dimOnly
+            let dimOnly = LightControl.levelOnly != 0
             if dimOnly {
                 if case .power(let on) = change {
                     if on { continue }

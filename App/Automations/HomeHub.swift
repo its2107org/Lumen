@@ -315,6 +315,9 @@ final class HomeHub: NSObject {
     func liveSnapshot(inRoom room: String?) async -> (lights: [LightControl.ShownLight], complete: Bool) {
         if Demo.isDemo { return ([], true) }
         await ensureReady()
+        // No Apple Home at all: nothing to read. Still loading: no telling what the room has.
+        if status == .notAllowed || status == .noHome { return ([], true) }
+        guard status == .ready else { return ([], false) }
         let lights = room.map { switchesWithRoom($0) }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
         let fresh = await readAllFresh(lights.map(\.id), within: 2)
@@ -568,7 +571,8 @@ final class HomeHub: NSObject {
     /// change of ours on its way) and only one that's on and brighter than its target is lowered, without
     /// any on/off. Returns the lights lowered, and those left alone because they were off or already dimmer
     /// (any other light couldn't be read).
-    func dimIfLit(_ targets: [String: Int], within seconds: Double = 1.5) async -> (lowered: Set<String>, left: Set<String>) {
+    /// `raising`: a Brighter step (only a light that's on and dimmer than its target is raised).
+    func dimIfLit(_ targets: [String: Int], raising: Bool = false, within seconds: Double = 1.5) async -> (lowered: Set<String>, left: Set<String>) {
         guard !targets.isEmpty, !Demo.isDemo else { return ([], []) }
         await ensureReady()
         let started = Date()
@@ -577,7 +581,7 @@ final class HomeHub: NSObject {
         for (id, target) in targets {
             // Rechecked just before sending: changed by the app while the others were read, it's left alone.
             guard read.contains(id), untouched(id, since: started), let light = light(id) else { continue }
-            guard light.isOn, light.dimmable, light.brightness > target else { left.insert(id); continue }
+            guard light.isOn, light.dimmable, raising ? light.brightness < target : light.brightness > target else { left.insert(id); continue }
             setBrightness(id, target, switchOn: false)
             sent.insert(id)
         }
