@@ -1458,6 +1458,12 @@ final class LightsModel {
         }
     }
 
+    /// Takes in a shared setup (rooms, names, combined lamps, icons, moods), then looks for any lights it names.
+    func importSetup(_ setup: SharedSetup) {
+        update { setup.merge(into: &$0) }
+        Task { await findLights(quietly: true) }
+    }
+
     /// Gives a light its own icon (nil: the one for its kind).
     func setIcon(_ bulbID: String, _ icon: String?) {
         update { home in

@@ -17,6 +17,7 @@ struct LumenApp: App {
         WindowGroup {
             RootView()
                 .onOpenURL { Router.shared.handle($0) }
+                .modifier(SetupImportPrompt())
                 .task { LightsModel.shared.ensurePolling() }
                 .task { await Demo.runIfRequested() }
         }
@@ -86,8 +87,15 @@ final class Router {
         sheet = .lights(ids: [bulb.id], title: bulb.name, roomID: nil, tab: tab)
     }
 
-    /// lumen://room/<id> opens a room's controls.
+    /// A shared setup opened from Messages, Mail or AirDrop, waiting for a yes.
+    var incomingSetup: SharedSetup?
+
+    /// lumen://room/<id> opens a room's controls; a .lumensetup file asks to load that setup.
     func handle(_ url: URL) {
+        if url.isFileURL, url.pathExtension.lowercased() == SharedSetup.fileExtension {
+            incomingSetup = SharedSetup.read(url)
+            return
+        }
         guard url.scheme == "lumen" else { return }
         let model = LightsModel.shared
         switch url.host() {
@@ -102,6 +110,27 @@ final class Router {
             sheet = .settings
         default:
             sheet = nil
+        }
+    }
+}
+
+
+/// Asks before taking in a shared setup opened from a message or AirDrop.
+struct SetupImportPrompt: ViewModifier {
+    @State private var router = Router.shared
+
+    func body(content: Content) -> some View {
+        content.alert(router.incomingSetup.map { "Load \($0.from)'s setup?" } ?? "",
+                      isPresented: Binding(get: { router.incomingSetup != nil }, set: { if !$0 { router.incomingSetup = nil } })) {
+            Button("Load") {
+                if let setup = router.incomingSetup { LightsModel.shared.importSetup(setup) }
+                router.incomingSetup = nil
+            }
+            Button("Cancel", role: .cancel) { router.incomingSetup = nil }
+        } message: {
+            if let setup = router.incomingSetup {
+                Text("\(setup.rooms.count) rooms, \(setup.lights.count) lights with their names, combined lamps and icons, and \(setup.moods.count) moods. Your lights stay as they are.")
+            }
         }
     }
 }

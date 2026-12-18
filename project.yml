@@ -45,6 +45,21 @@ targets:
           - UIInterfaceOrientationPortrait
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Lumen setup
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - $(PRODUCT_BUNDLE_IDENTIFIER).setup
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER).setup
+            UTTypeDescription: Lumen setup
+            UTTypeConformsTo:
+              - public.json
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - lumensetup
+        LSSupportsOpeningDocumentsInPlace: false
         CFBundleURLTypes:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleURLSchemes:

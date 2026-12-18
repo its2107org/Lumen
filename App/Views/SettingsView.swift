@@ -87,6 +87,16 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    if let file = SharedSetup(home: model.home, from: UIDevice.current.name.replacingOccurrences(of: "’s iPhone", with: "").replacingOccurrences(of: "'s iPhone", with: "")).file() {
+                        ShareLink(item: file) {
+                            Label("Share my setup", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                } footer: {
+                    Text("Sends your rooms, light names, combined lamps, icons and moods. Whoever opens it in Lumen gets the same setup.")
+                }
+
+                Section {
                     Button {
                         router.sheet = nil
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { router.sheet = .checkLights }
