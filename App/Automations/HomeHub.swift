@@ -522,7 +522,7 @@ final class HomeHub: NSObject {
                     // A reading that comes back after the time is up is dropped (it may be older than a tap since).
                     for id in ids {
                         group.addTask {
-                            if await self.readFresh(id, unlessDone: once), !once.isDone { read.insert(id) }
+                            if await self.readFresh(id, unlessDone: once, whole: true), !once.isDone { read.insert(id) }
                         }
                     }
                 }
@@ -544,19 +544,27 @@ final class HomeHub: NSObject {
         var all: Set<String> { lock.lock(); defer { lock.unlock() }; return ids }
     }
 
-    /// Reads one light from Apple Home; false if nothing could be read (it isn't answering).
+    /// Reads one light from Apple Home; false if nothing could be read (it isn't answering), or with `whole`,
+    /// if its on/off or brightness couldn't be.
     @discardableResult
-    private func readFresh(_ id: String, unlessDone cutoff: OnceFlag? = nil) async -> Bool {
+    private func readFresh(_ id: String, unlessDone cutoff: OnceFlag? = nil, whole: Bool = false) async -> Bool {
         guard let service = services[id] else { return false }
+        // Fresh only if its on/off and its brightness (where it has them) were both read just now:
+        // otherwise part of what's shown would be the cached value.
+        var needed = Set(service.characteristics.map(\.characteristicType)).intersection(Self.essential)
         var any = false
         for characteristic in service.characteristics where Self.watched.contains(characteristic.characteristicType) {
             if cutoff?.isDone == true { break }
             let ok: Bool = await withCheckedContinuation { continuation in
                 characteristic.readValue { error in continuation.resume(returning: error == nil) }
             }
-            if ok && !(cutoff?.isDone ?? false) { apply(characteristic, to: id); any = true }
+            if ok && !(cutoff?.isDone ?? false) {
+                apply(characteristic, to: id)
+                any = true
+                needed.remove(characteristic.characteristicType)
+            }
         }
-        return any
+        return whole ? any && needed.isEmpty : any
     }
 
     /// Reads plugs' and lights' current state from Apple Home.
@@ -570,6 +578,9 @@ final class HomeHub: NSObject {
             }
         }
     }
+
+    /// What a reading must include to count as fresh.
+    private static let essential: Set<String> = [HMCharacteristicTypePowerState, HMCharacteristicTypeBrightness]
 
     private static let watched: Set<String> = [HMCharacteristicTypePowerState, HMCharacteristicTypeBrightness,
                                                HMCharacteristicTypeHue, HMCharacteristicTypeSaturation,

@@ -162,6 +162,15 @@ final class LightsModel {
             // Apple Home has no WiZ scenes: away, a scene isn't sent and isn't shown as if it were.
             if case .mode(.scene) = change { continue }
             if case .state(let look) = change, look.on, case .scene = look.mode { continue }
+            // A Dimmer step only lowers a light that's on, and never switches one on.
+            let dimOnly = LightControl.dimOnly
+            if dimOnly {
+                if case .power(let on) = change {
+                    if on { continue }
+                } else if !bulb.state.on {
+                    continue
+                }
+            }
             // A change the twin can't make (brightness on one that only switches, colour on a white one)
             // would just switch it on: left alone.
             guard Self.twin(twin, canTake: change) else { continue }
@@ -180,10 +189,11 @@ final class LightsModel {
             }
             switch change {
             case .power(let on) where !asLook: hub.setPower(twin.id, on: on)
-            case .brightness where !asLook: hub.setBrightness(twin.id, state.brightness)
+            case .brightness where !asLook: hub.setBrightness(twin.id, state.brightness, switchOn: !dimOnly)
             default:
                 guard state.on else { hub.setPower(twin.id, on: false); continue }
-                if twin.dimmable { hub.setBrightness(twin.id, state.brightness) } else { hub.setPower(twin.id, on: true) }
+                if twin.dimmable { hub.setBrightness(twin.id, state.brightness, switchOn: !dimOnly) }
+                else if !dimOnly { hub.setPower(twin.id, on: true) }
                 switch state.mode {
                 case .white(let kelvin) where twin.warmth: hub.setWarmth(twin.id, kelvin: kelvin)
                 case .colour(let red, let green, let blue) where twin.colour:

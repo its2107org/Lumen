@@ -767,7 +767,8 @@ enum LightControl {
                         }
                     }
                     var params = params
-                    if dimOnly {
+                    // (Switching off at the bottom step goes as it is.)
+                    if dimOnly, params["state"] as? Bool != false {
                         // Read the light now: only one that's on and brighter than the step is lowered.
                         let stop: @Sendable () -> Bool = { ticket.map { !Sequencer.isCurrent($0, for: bulb.id) } ?? false }
                         let reading: [String: Any]?
@@ -788,13 +789,15 @@ enum LightControl {
                             return (bulb.id, newState, .superseded, false)
                         }
                         params.removeValue(forKey: "state")
-                        if relay, !WizLink.offline, LightLink.isGovee(bulb.id) || AddressProof.proven(bulb.id, at: bulb.address),
-                           ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
-                            HubLink.relay([HubLink.Item(id: bulb.id, address: bulb.address, params: params)])
-                        }
                     }
                     // A widget tap whose time ran out while this light was being identified isn't sent.
                     if let sendBy = LightControl.sendBy, Date() >= sendBy { return (bulb.id, newState, .superseded, false) }
+                    // A Dimmer step goes to the hub per light, once cleared above and still in time.
+                    if dimOnly, relay, !WizLink.offline, !params.isEmpty,
+                       LightLink.isGovee(bulb.id) || AddressProof.proven(bulb.id, at: bulb.address),
+                       ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
+                        HubLink.relay([HubLink.Item(id: bulb.id, address: bulb.address, params: params)])
+                    }
                     // Proven just now (it wasn't in the first relay), so the hub may help with it too.
                     if !dimOnly, provenNow, !relayedFirst.contains(bulb.id), relay, !WizLink.offline, ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
                         HubLink.relay([HubLink.Item(id: bulb.id, address: bulb.address, params: params)])

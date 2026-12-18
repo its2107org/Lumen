@@ -208,7 +208,8 @@ enum GoveeLink {
         // A status without its on/off says nothing about it (not "off").
         var pilot: [String: Any] = [:]
         if let onOff = int(data["onOff"]) { pilot["state"] = onOff == 1 }
-        pilot["dimming"] = min(100, max(1, int(data["brightness"]) ?? 100))
+        // A status without its brightness says nothing about it (not "full").
+        if let level = int(data["brightness"]) { pilot["dimming"] = min(100, max(1, level)) }
         if let kelvin = int(data["colorTemInKelvin"]), kelvin > 0 {
             pilot["temp"] = kelvin
         } else if let color = data["color"] as? [String: Any] {
