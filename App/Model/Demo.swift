@@ -895,7 +895,7 @@ enum RealCheck {
             guard let before else { lines.append("     \(bulb.name): no answer, skipped"); continue }
             let original = LightState(pilot: before, fallback: bulb.state)
             let base = min(original.brightness, 30)
-            guard base >= 19 || (base >= 16 && !LightLink.isGovee(bulb.id)) else {
+            guard base >= 17 else {
                 lines.append("     \(bulb.name): skipped, at \(original.brightness)% (never made brighter)"); continue
             }
             var row: [String] = []
