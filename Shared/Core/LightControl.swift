@@ -1529,23 +1529,41 @@ enum LightControl {
         return await sendShown(changes, keepPower: true, readSince: tappedAt)
     }
 
-    /// Whether any of these WiZ or Govee lights says it's on right now (asked briefly; one that doesn't
-    /// answer, or isn't the light expected at that address, doesn't count).
+    /// Whether the room can't be taken as all off: one of these WiZ or Govee lights says it's on, or one that's
+    /// been answering lately couldn't be confirmed off. (One already known not to be answering doesn't hold
+    /// Brighter up; a different device answering at a light's address loses that light its proof.)
     private static func anyReadsOn(_ ids: [String], in home: HomeSetup) async -> Bool {
         let bulbs = home.bulbs.filter { ids.contains($0.id) && $0.kind != .plug }
         return await withTaskGroup(of: Bool.self) { group in
             for bulb in bulbs {
                 group.addTask {
+                    // nil: couldn't be confirmed either way.
+                    let on: Bool?
                     if LightLink.isGovee(bulb.id) {
-                        return await GoveeLink.getPilot(bulb.address, schedule: [0.3, 0.3, 0.3])?["state"] as? Bool == true
+                        // Long enough to outlast one of its Wi-Fi naps (about two seconds).
+                        on = await GoveeLink.getPilot(bulb.address, schedule: [0.5, 0.8, 1.0, 1.0])?["state"] as? Bool
+                    } else if let recent = WizLink.Recent.reading(bulb.address), recent.mac.map({ WizKey.normalisedMac($0) == bulb.id }) ?? false {
+                        on = recent.on
+                    } else {
+                        let asked = await WizLink.send("getPilot", to: bulb.address, schedule: [0.4, 0.5, 0.6])
+                        if let pilot = asked.reply?["result"] as? [String: Any] {
+                            if let mac = pilot["mac"] as? String {
+                                if WizKey.normalisedMac(mac) == bulb.id {
+                                    AddressProof.record(bulb.id, at: bulb.address)
+                                    on = pilot["state"] as? Bool
+                                } else {
+                                    AddressProof.forget(bulb.id)
+                                    on = nil
+                                }
+                            } else {
+                                // Some replies leave the hardware address out: trusted only for a light proven there.
+                                on = AddressProof.proven(bulb.id, at: bulb.address) ? pilot["state"] as? Bool : nil
+                            }
+                        } else {
+                            on = nil
+                        }
                     }
-                    if let recent = WizLink.Recent.reading(bulb.address), recent.mac.map({ WizKey.normalisedMac($0) == bulb.id }) ?? false {
-                        return recent.on
-                    }
-                    let asked = await WizLink.send("getPilot", to: bulb.address, schedule: [0.35, 0.35, 0.35])
-                    guard let pilot = asked.reply?["result"] as? [String: Any],
-                          let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id else { return false }
-                    return pilot["state"] as? Bool == true
+                    return on ?? bulb.reachable
                 }
             }
             for await on in group where on { group.cancelAll(); return true }
