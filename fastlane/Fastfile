@@ -262,7 +262,7 @@ platform :ios do
         attributes: { email: email, firstName: user.first_name, lastName: user.last_name })
       UI.success("Added to the 'Home' TestFlight group; TestFlight emails them now")
     rescue => e
-      raise unless e.message =~ /already|exist|conflict/i
+      raise unless e.message =~ /already/i
       UI.important("Already in the 'Home' group")
     end
   end

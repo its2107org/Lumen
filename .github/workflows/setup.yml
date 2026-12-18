@@ -47,12 +47,14 @@ jobs:
         run: |
           if [ "$STEP" = invite ]; then
             # Read from the event file so the address never appears in the printed script or settings.
-            TESTER_EMAIL=$(jq -r '.inputs.email // ""' "$GITHUB_EVENT_PATH" | tr -d '[:space:]')
+            TESTER_EMAIL=$(jq -r '.inputs.email // "" | gsub("^\\s+|\\s+$"; "")' "$GITHUB_EVENT_PATH")
             TESTER_NAME=$(jq -r '.inputs.name // ""' "$GITHUB_EVENT_PATH")
             echo "::add-mask::$TESTER_EMAIL"
             echo "::add-mask::$(printf '%s' "$TESTER_EMAIL" | tr '[:upper:]' '[:lower:]')"
-            for part in $TESTER_NAME; do echo "::add-mask::$part"; done
-            if ! printf '%s' "$TESTER_EMAIL" | grep -Eq '^[^@ ]+@[^@ ]+\.[^@ ]+$'; then echo "::error::Not an email address"; exit 1; fi
+            [ -n "$TESTER_NAME" ] && echo "::add-mask::$TESTER_NAME"
+            read -ra NAME_PARTS <<< "$TESTER_NAME"
+            for part in "${NAME_PARTS[@]}"; do echo "::add-mask::$part"; done
+            if ! printf '%s' "$TESTER_EMAIL" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'; then echo "::error::Not an email address"; exit 1; fi
             export TESTER_EMAIL TESTER_NAME
           fi
           case "$STEP" in

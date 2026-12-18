@@ -133,7 +133,7 @@ struct SetupImportPrompt: ViewModifier {
                 Button("Cancel", role: .cancel) { router.incomingSetup = nil }
             } message: {
                 if let setup = router.incomingSetup {
-                    Text("\(setup.rooms.count) rooms, \(setup.lights.count) lights and \(setup.moods.count) moods. Names, rooms, combined lamps, icons and matching moods here are replaced with these. No light is switched.")
+                    Text("\(setup.rooms.count) rooms, \(setup.lights.count) lights and \(setup.moods.count) moods. Names, rooms, combined lamps, icons, All off choices and matching moods here are replaced with these. No light is switched.")
                 }
             }
             .alert("Couldn't open that setup", isPresented: Binding(get: { router.unreadableSetup }, set: { router.unreadableSetup = $0 })) {

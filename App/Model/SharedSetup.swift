@@ -58,7 +58,7 @@ struct SharedSetup: Codable {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < maxBytes,
               let data = try? Data(contentsOf: url), data.count < maxBytes,
-              let setup = try? JSONDecoder().decode(SharedSetup.self, from: data), setup.version <= 1 else { return nil }
+              let setup = try? JSONDecoder().decode(SharedSetup.self, from: data), setup.version == 1 else { return nil }
         return setup
     }
 
@@ -73,17 +73,21 @@ struct SharedSetup: Codable {
 
     /// Takes it in: rooms, names, combined lamps, icons and moods as shared. Lights this phone already has keep
     /// how they look now; lights it hasn't found yet are added and looked for.
+    /// Light ids as this phone stores them (WiZ hardware addresses in one form).
+    static func lightID(_ id: String) -> String { LightLink.isGovee(id) ? id : WizKey.normalisedMac(id) }
+
     func merge(into home: inout HomeSetup) {
         for room in rooms {
             if let index = home.rooms.firstIndex(where: { $0.id == room.id }) { home.rooms[index] = room } else { home.rooms.append(room) }
         }
         for light in lights {
-            let id = LightLink.isGovee(light.id) ? light.id : WizKey.normalisedMac(light.id)
+            let id = Self.lightID(light.id)
+            let joinedTo = light.joinedTo.map(Self.lightID)
             guard !id.isEmpty else { continue }
             if let index = home.bulbs.firstIndex(where: { $0.id == id }) {
                 home.bulbs[index].name = light.name
                 home.bulbs[index].roomID = light.roomID
-                home.bulbs[index].joinedTo = light.joinedTo
+                home.bulbs[index].joinedTo = joinedTo
                 home.bulbs[index].icon = light.icon
                 home.bulbs[index].inAllOff = light.inAllOff
                 if home.bulbs[index].model.isEmpty { home.bulbs[index].model = light.model; home.bulbs[index].kind = light.kind }
@@ -91,7 +95,8 @@ struct SharedSetup: Codable {
                 var bulb = Bulb(id: id, name: light.name, address: Self.homeAddress(light.address), kind: light.kind, model: light.model,
                                 minKelvin: light.minKelvin, maxKelvin: light.maxKelvin, roomID: light.roomID,
                                 state: LightState(on: false, brightness: 50, mode: .white(kelvin: 2700)), reachable: false, signal: nil)
-                bulb.joinedTo = light.joinedTo
+                bulb.joinedTo = joinedTo
+                bulb.missingSince = Date()
                 bulb.icon = light.icon
                 bulb.inAllOff = light.inAllOff
                 bulb.lowFloor = light.lowFloor
@@ -106,11 +111,12 @@ struct SharedSetup: Codable {
             if lead == home.bulbs[index].id || byID[lead] == nil || byID[lead]?.joinedTo != nil { home.bulbs[index].joinedTo = nil }
         }
         // Moods: theirs replace the same moods here, but this phone's Apple Home looks are kept.
-        for mood in moods {
+        for var mood in moods {
+            mood.settings = Dictionary(mood.settings.map { (Self.lightID($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
+            mood.homeLooks = nil
             if let index = home.moods.firstIndex(where: { $0.id == mood.id }) {
-                var merged = mood
-                merged.homeLooks = home.moods[index].homeLooks
-                home.moods[index] = merged
+                mood.homeLooks = home.moods[index].homeLooks
+                home.moods[index] = mood
             } else {
                 home.moods.append(mood)
             }
