@@ -35,6 +35,10 @@ jobs:
           if [ -n "$missing" ]; then echo "::error::Missing secrets:$missing"; exit 1; fi
           echo "All six secrets are available."
       - uses: actions/checkout@v5
+      - uses: ruby/setup-ruby@v1
+        if: runner.os == 'Linux'
+        with:
+          ruby-version: '3.3'
       - name: Install fastlane
         run: bundle install
       - name: Run
