@@ -203,6 +203,7 @@ enum WizLink {
         guard let socket = UDPSocket() else { return .timedOut }
         // A light that has been losing most of what it's sent gets more tries, for longer, when the app changes it.
         let schedule = LossyLights.schedule(given, for: address, allowLonger: allowLonger)
+        let began = Date()
         for (round, wait) in schedule.enumerated() {
             if let ticket, !Sequencer.isCurrent(ticket.1, for: ticket.0) { return .superseded }
             if let stopIf, stopIf() { return .superseded }
@@ -234,13 +235,13 @@ enum WizLink {
                 if let replyMethod = object["method"] as? String, replyMethod != method { continue }
                 if let error = object["error"] as? [String: Any] {
                     LinkHealth.heard()
-                    LossyLights.answered(address, round: round)
+                    LossyLights.answered(address, after: Date().timeIntervalSince(began))
                     let code = (error["code"] as? Int) ?? (error["code"] as? Double).map { Int($0) } ?? 0
                     return .rejected(code: code, message: error["message"] as? String ?? "")
                 }
                 if let result = object["result"] as? [String: Any] {
                     LinkHealth.heard()
-                    LossyLights.answered(address, round: round)
+                    LossyLights.answered(address, after: Date().timeIntervalSince(began))
                     if result["success"] as? Bool == false { return .rejected(code: 0, message: "Not done") }
                     return .succeeded(object)
                 }
@@ -667,10 +668,13 @@ enum Blocking {
 /// we're away) isn't helped by more resends, so it gets the normal schedule, never a longer one.
 enum LossyLights {
     private static let lock = NSLock()
-    /// Recent tries-needed per address (0 = no answer), newest last.
+    /// Recent answers per address (1 = in time, 4 = late, 0 = no answer), newest last.
     nonisolated(unsafe) private static var recent: [String: [Int]] = [:]
 
-    static func answered(_ address: String, round: Int) { note(address, round + 1) }
+    /// Judged on how long the answer took, not how many copies went out meanwhile: a light that simply
+    /// answers in a quarter of a second has been sent several copies by then, and isn't losing them.
+    /// Over 1.2 s means sends were lost (counted as needing 4+ tries).
+    static func answered(_ address: String, after elapsed: TimeInterval) { note(address, elapsed > 1.2 ? 4 : 1) }
     static func missed(_ address: String) { note(address, 0) }
 
     private static func note(_ address: String, _ tries: Int) {

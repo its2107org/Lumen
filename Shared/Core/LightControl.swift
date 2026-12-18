@@ -213,10 +213,42 @@ final class SerialRunner: @unchecked Sendable {
     }
 }
 
+/// Runs jobs so that two touching the same lights go one after another (two quick taps can't both read the
+/// same starting point), while jobs on different lights run side by side: a dead bedroom bulb never holds up
+/// the kitchen. A job with no list of lights waits for, and holds up, everything.
+final class KeyedRunner: @unchecked Sendable {
+    private let lock = NSLock()
+    private var running: [(id: UUID, keys: Set<String>?, task: Task<Void, Never>)] = []
+
+    func run<T: Sendable>(keys: Set<String>?, _ job: @escaping @Sendable () async -> T) async -> T {
+        lock.lock()
+        let earlier = running.filter { entry in
+            guard let keys, let theirs = entry.keys else { return true }
+            return !keys.isDisjoint(with: theirs)
+        }.map(\.task)
+        let id = UUID()
+        let task = Task { () -> T in
+            for previous in earlier { await previous.value }
+            return await job()
+        }
+        let done = Task { _ = await task.value }
+        running.append((id, keys, done))
+        lock.unlock()
+        let result = await task.value
+        lock.lock()
+        running.removeAll { $0.id == id }
+        lock.unlock()
+        return result
+    }
+}
+
 /// Sends changes to lights and keeps track of how they look.
 enum LightControl {
-    /// Widgets, Control Centre and shortcuts change the saved home one at a time.
-    static let storeQueue = SerialRunner()
+    /// Widgets, Control Centre and shortcuts change the saved home one at a time for the same lights.
+    static let storeQueue = KeyedRunner()
+
+    /// A widget tap's last moment to be sent (it's shown as asked only that long); nil for Siri and the app.
+    @TaskLocal static var sendBy: Date?
 
     /// How a change went for one light.
     enum LightResult: Sendable, Equatable {
@@ -370,8 +402,10 @@ enum LightControl {
         if !failed.isEmpty {
             let before = Dictionary(home.bulbs.map { ($0.id, $0.address) }, uniquingKeysWith: { first, _ in first })
             // Search straight away only if a light that was working stopped answering.
+            // Only in the app: a widget or Siri tap never waits on a whole-network search (seconds); the app's
+            // own checks find a moved light.
             let urgent = targets.contains { $0.reachable && failed.contains($0.id) }
-            home = await relocate(home, urgent: urgent)
+            if patient { home = await relocate(home, urgent: urgent) }
             // Only try again for lights that turned up somewhere new.
             let retry = home.bulbs.filter { failed.contains($0.id) && before[$0.id] != $0.address }
             if !retry.isEmpty {
@@ -656,7 +690,11 @@ enum LightControl {
         #endif
         if relay && !WizLink.offline {
             // (Not a light whose change has already been overtaken: the hub would make the older one land.)
-            HubLink.relay(bulbs.filter { bulb in tickets[bulb.id].map { Sequencer.isCurrent($0, for: bulb.id) } ?? true }.compactMap { bulb in
+            // Only lights proven to be at their address lately: the hub mustn't drive another device there.
+            HubLink.relay(bulbs.filter { bulb in
+                (tickets[bulb.id].map { Sequencer.isCurrent($0, for: bulb.id) } ?? true)
+                    && (LightLink.isGovee(bulb.id) || AddressProof.proven(bulb.id, at: bulb.address))
+            }.compactMap { bulb in
                 planned[bulb.id].map { HubLink.Item(id: bulb.id, address: bulb.address, params: $0.1) }
             })
         }
@@ -699,9 +737,10 @@ enum LightControl {
                     // can't hold the others up. In the app (which never waits on it) every light keeps being
                     // sent the change until it takes it: one that missed the last change mustn't get only a
                     // few tries at the next, or a flaky light falls further and further behind.
-                    // The Govee lamp's Wi-Fi naps for about two seconds at a time, so it's always given the long,
-                    // patient run of resends (each round wakes it and checks it took the change), widgets included.
-                    let schedule = LightLink.isGovee(bulb.id) ? WizLink.patientSchedule
+                    // The Govee lamp's Wi-Fi naps for about two seconds at a time: from the app it gets the long, patient
+                    // run of resends (each round wakes it and checks it took the change); widgets get the quick one,
+                    // which still outlasts a nap.
+                    let schedule = LightLink.isGovee(bulb.id) ? (patient ? WizLink.patientSchedule : WizLink.quickSchedule)
                         : patient ? (bulb.reachable ? WizLink.steadySchedule : WizLink.patientSchedule)
                         : WizLink.quickSchedule
                     func result(_ outcome: WizLink.Outcome, _ state: LightState, floored: Bool) -> (String, LightState, LightResult, Bool) {
@@ -798,7 +837,10 @@ enum LightControl {
                     guard let pilot = reply?["result"] as? [String: Any] else { return (bulb.id, nil) }
                     // The light is identified by its hardware address. If a different light now has
                     // this network address, treat ours as missing so it's looked for.
-                    if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id { return (bulb.id, nil) }
+                    if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id {
+                        AddressProof.forget(bulb.id)
+                        return (bulb.id, nil)
+                    }
                     if let mac = pilot["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id { AddressProof.record(bulb.id, at: bulb.address) }
                     return (bulb.id, pilot)
                 }
@@ -888,7 +930,7 @@ enum LightControl {
 
     /// Loads the saved home, changes it, saves it, and lets the open app know. One at a time.
     @discardableResult
-    static func changeStore(hasLocalTargets: (HomeSetup) -> Bool,
+    static func changeStore(hasLocalTargets: (HomeSetup) -> Bool, targets: ((HomeSetup) -> [String])? = nil,
                             _ job: @escaping @Sendable (HomeSetup) async -> (HomeSetup, [String: Int])) async -> HomeSetup {
         // Wait for Wi-Fi before queueing, so one wait can't hold up other taps.
         if !WizLink.offline, LocalNetwork.wifiInterface() == nil,
@@ -903,10 +945,17 @@ enum LightControl {
         // Running inside the app: its own latest edits go in first.
         await MainActor.run { LightsModel.shared.saveWaitingNow() }
         #endif
-        let (updated, sentTickets) = await storeQueue.run { () -> (HomeSetup, [String: Int]) in
+        // Which lights this job touches (with combined partners), so it only waits for jobs on those.
+        let keys: Set<String>? = targets.flatMap { targets in
+            HomeStore.loadChecked().map { home in Set(home.withPartners(targets(home))) }
+        }
+        let sendBy = Self.sendBy
+        let (updated, sentTickets) = await storeQueue.run(keys: keys) { () -> (HomeSetup, [String: Int]) in
             HomeStore.finishSaving()
             // If the saved home can't be read just now, don't touch anything (saving would wipe the rooms).
             guard let saved = HomeStore.loadChecked() else { return (HomeSetup(), [:]) }
+            // A widget tap that waited past the time it's shown as asked isn't sent (it would surprise).
+            if let sendBy, Date() >= sendBy { return (saved, [:]) }
             let (changed, sent) = await job(saved)
             guard !sent.isEmpty else { return (HomeStore.loadChecked() ?? saved, [:]) }
             // The job took a while (lights answering): anything saved meanwhile (a mood, a room, a rename)
@@ -975,7 +1024,18 @@ enum LightControl {
     }
 
     // Only the store queue uses these times. After a restart, treat every saved power as old.
-    private static let confirmed = Box<[String: (on: Bool, at: ContinuousClock.Instant)]>([:])
+    private static let confirmed = LockedBox<[String: (on: Bool, at: ContinuousClock.Instant)]>([:])
+
+    /// Read and written by jobs on different lights at the same time, so behind a lock.
+    private final class LockedBox<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Value
+        init(_ value: Value) { stored = value }
+        var value: Value {
+            get { lock.lock(); defer { lock.unlock() }; return stored }
+            set { lock.lock(); stored = newValue; lock.unlock() }
+        }
+    }
 
     private static func applyFromWidget(_ changes: [String: LightChange], in home: HomeSetup,
                                         tickets: [String: Int] = [:]) async -> (HomeSetup, Report) {
@@ -1053,12 +1113,19 @@ enum LightControl {
     @discardableResult
     static func stepRoom(_ roomID: String, by step: Int) async -> Report {
         let box = Box(Report())
-        await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }) { home in
+        await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }, targets: { ids(forRoom: roomID, in: $0) }) { home in
             let ids = ids(forRoom: roomID, in: home)
-            let shown = await shownSnapshot(roomID, in: home)
-            let (changes, homeChanges) = stepDecision(by: step, ids: ids, in: home, shown: shown)
+            // Each light's place in line is taken first, so a change made meanwhile (Off in the app) wins and
+            // this step leaves that light alone.
+            let reserved = Dictionary(home.withPartners(ids).map { ($0, Sequencer.next(for: $0)) }, uniquingKeysWith: { a, _ in a })
+            // Apple Home lights as last known (kept fresh by the app), not read now: a cold read can take
+            // seconds and would hold up the WiZ lights.
+            let shown = cachedShown(roomID, in: home)
+            var (changes, homeChanges) = stepDecision(by: step, ids: ids, in: home, shown: shown)
+            changes = changes.filter { Sequencer.latest(for: $0.key) == reserved[$0.key] }
+            if changes.isEmpty && homeChanges.isEmpty { return (home, [:]) }
             async let homeSent: HomeOutcome = sendShown(homeChanges)
-            var (updated, report) = await applyFromWidget(changes, in: home)
+            var (updated, report) = await applyFromWidget(changes, in: home, tickets: reserved)
             report.add(await homeSent)
             box.value = report
             return (updated, report.tickets)
@@ -1111,15 +1178,8 @@ enum LightControl {
     /// the widgets show now (so a quick second tap shows the next step), plus the work that does the step.
     static func plannedStep(_ roomID: String, by step: Int) -> (looks: [String: (on: Bool, brightness: Int?)], work: @Sendable () async -> Void)? {
         let home = HomeStore.loadForWidget()
-        let tiles = HomeTileStore.loadForWidget()
         let targets = ids(forRoom: roomID, in: home)
-        let shownTiles: [HomeTile]
-        switch shownRoom(roomID, in: home) {
-        case .some(nil): shownTiles = tiles.filter(\.withRoom)
-        case .some(let name?): shownTiles = tiles.filter { $0.withRoom && $0.room.lowercased() == name.lowercased() }
-        case .none: shownTiles = []
-        }
-        let shown = shownTiles.map { ShownLight(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
+        let shown = cachedShown(roomID, in: home, tiles: HomeTileStore.loadForWidget())
         let (changes, homeChanges) = stepDecision(by: step, ids: targets, in: home, shown: shown)
         if changes.isEmpty && homeChanges.isEmpty { return nil }
         var looks: [String: (on: Bool, brightness: Int?)] = [:]
@@ -1142,6 +1202,17 @@ enum LightControl {
         // its result, so quick taps still add up, but a light changed meanwhile elsewhere is stepped from where
         // it really is (never switched on by Dimmer, never jumped back).
         return (looks, { _ = await stepRoom(roomID, by: step) })
+    }
+
+    /// The Apple Home lights shown with a room, as last saved for widgets (no Apple Home read).
+    static func cachedShown(_ roomID: String, in home: HomeSetup, tiles: [HomeTile] = HomeTileStore.load()) -> [ShownLight] {
+        let picked: [HomeTile]
+        switch shownRoom(roomID, in: home) {
+        case .some(nil): picked = tiles.filter(\.withRoom)
+        case .some(let name?): picked = tiles.filter { $0.withRoom && $0.room.lowercased() == name.lowercased() }
+        case .none: picked = []
+        }
+        return picked.map { ShownLight(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
     }
 
     /// The name of the room whose Apple Home lights go with it (nil for "everywhere"); none for picked lights.
@@ -1199,7 +1270,7 @@ enum LightControl {
         await changeStore(hasLocalTargets: { home in
             let changes = Dictionary(ids(forRoom: roomID, in: home).map { ($0, change) }, uniquingKeysWith: { a, _ in a })
             return !home.playable(home.withPartners(changes)).isEmpty
-        }) { home in
+        }, targets: { ids(forRoom: roomID, in: $0) }) { home in
             let ids = ids(forRoom: roomID, in: home)
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
             let power: Bool? = { if case .power(let on) = change { return on } else { return nil } }()
@@ -1320,7 +1391,7 @@ enum LightControl {
     /// `decided`: the direction a widget already showed (it isn't asked again; the lights aren't read first).
     static func toggleRoom(_ roomID: String, decided: Bool? = nil) async -> (on: Bool, report: Report) {
         let box = Box((false, Report()))
-        await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }) { saved in
+        await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }, targets: { ids(forRoom: roomID, in: $0) }) { saved in
             let ids = ids(forRoom: roomID, in: saved)
             // Each light's place in line is taken before asking it, so a newer change made while it's being
             // asked (All off from the app or another widget) wins, and this tap leaves that light alone.
@@ -1353,7 +1424,7 @@ enum LightControl {
         await changeStore(hasLocalTargets: { home in
             guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return false }
             return home.bulbs.contains { mood.settings[$0.id] != nil }
-        }) { home in
+        }, targets: { home in Array(home.moods.first { $0.id.uuidString == moodID }?.settings.keys ?? [:].keys) }) { home in
             guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return (home, [:]) }
             let looks = mood.homeLooks ?? [:]
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
@@ -1373,6 +1444,10 @@ enum AddressProof {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var network: String?
     nonisolated(unsafe) private static var proven: [String: String] = [:]
+    nonisolated(unsafe) private static var provenAt: [String: Date] = [:]
+    /// Proof lasts ten minutes (polls renew it every few seconds while the app is open); after that a light
+    /// proves itself again before a change, in case the router has given its address to another device.
+    private static let lifetime: TimeInterval = 600
 
     private static func sync() {
         let now = LocalNetwork.ownAddress()
@@ -1382,7 +1457,8 @@ enum AddressProof {
     static func proven(_ id: String, at address: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         sync()
-        return proven[id] == address
+        guard proven[id] == address, let at = provenAt[id], Date().timeIntervalSince(at) < lifetime else { return false }
+        return true
     }
 
     /// The phone moved to another network: every light proves itself again.
@@ -1395,6 +1471,7 @@ enum AddressProof {
         lock.lock(); defer { lock.unlock() }
         sync()
         proven[id] = address
+        provenAt[id] = Date()
     }
 
     /// Another device answered at this light's address: it must prove itself again before anything is sent.

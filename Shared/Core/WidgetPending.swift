@@ -140,7 +140,7 @@ enum WidgetPending {
             token.id = UIApplication.shared.beginBackgroundTask(withName: "Lumen widget") {
                 // Out of time: what was shown goes back to the real state.
                 MainActor.assumeIsolated { token.end() }
-                clear(ids, tap: tap)
+                clear(ids, tap: tap, expired: true)
             }
             return token
         }
@@ -154,7 +154,8 @@ enum WidgetPending {
         let work = Task.detached {
             let token = await begin.value
             for task in previous { await task.value }
-            if Date() < deadline { await job() }
+            // The deadline goes with the job, so it's checked again right before sending (after any queue).
+            if Date() < deadline { await LightControl.$sendBy.withValue(deadline) { await job() } }
             clear(ids, tap: tap, expired: Date() >= deadline)
             #if LUMEN_APP && canImport(UIKit)
             await MainActor.run { token.end() }

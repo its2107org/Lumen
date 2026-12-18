@@ -204,7 +204,9 @@ enum GoveeLink {
     /// Turns a Govee status into WiZ-style settings.
     static func pilot(fromStatus data: [String: Any]) -> [String: Any] {
         func int(_ value: Any?) -> Int? { (value as? Int) ?? (value as? Double).map { Int($0) } }
-        var pilot: [String: Any] = ["state": int(data["onOff"]) == 1]
+        // A status without its on/off says nothing about it (not "off").
+        var pilot: [String: Any] = [:]
+        if let onOff = int(data["onOff"]) { pilot["state"] = onOff == 1 }
         pilot["dimming"] = min(100, max(1, int(data["brightness"]) ?? 100))
         if let kelvin = int(data["colorTemInKelvin"]), kelvin > 0 {
             pilot["temp"] = kelvin

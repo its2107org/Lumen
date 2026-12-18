@@ -281,7 +281,8 @@ final class LightsModel {
     /// Govee lamps whose Wi-Fi is napping: until they answer again, they're switched through Apple Home
     /// (the only lights ever sent that way at home).
     @ObservationIgnored private(set) var goveeViaHome: Set<String> = []
-    static let goveeFallsBackToHome = true
+    /// Off (Ian, 18 Dec: direct only at home). A napping lamp gets more direct tries instead.
+    static let goveeFallsBackToHome = false
 
     /// While away, shows what Apple Home says about lights that are in both.
     private func takeHomeStates(into merged: inout HomeSetup) {

@@ -555,7 +555,7 @@ enum SelfTest {
         } else {
             problemsHere.append("pretend light missing for the brightness check")
         }
-        // 5. The Govee lamp's Wi-Fi naps: it's then switched through Apple Home (only that lamp), and shows its state.
+        // 5. The Govee lamp's Wi-Fi naps: it stays direct (never through Apple Home at home).
         var napping = saved
         let lampID = GoveeLink.idPrefix + "napping00000000"
         napping.bulbs.append(Bulb(id: lampID, name: "Bathroom", address: "127.0.0.99", kind: .lamp, model: "H1741", minKelvin: 2200,
@@ -564,16 +564,16 @@ enum SelfTest {
         hub.pretend([HomeHub.Light(id: "bath", name: "Bathroom", room: "Bathroom", dimmable: true, warmth: true, isOn: true, colour: true,
                                    brightness: 60, hue: 20, saturation: 80, maker: "Shenzhen Qianyan Technology")])
         hub.link(lampID, to: "bath")
-        for _ in 0..<8 where !model.goveeViaHome.contains(lampID) {
+        // Direct only (Ian): a napping lamp is never handed to Apple Home at home.
+        for _ in 0..<8 {
             await model.refreshNow()
             try? await Task.sleep(for: .milliseconds(300))
         }
-        if !model.goveeViaHome.contains(lampID) { problemsHere.append("napping Govee lamp not handed to Apple Home") }
-        if model.bulb(lampID)?.reachable != true { problemsHere.append("napping Govee lamp shown as not responding though Apple Home has it") }
+        if model.goveeViaHome.contains(lampID) { problemsHere.append("napping Govee lamp handed to Apple Home (must stay direct)") }
         let writesBefore = hub.writesSent
         model.apply(.power(false), to: [lampID])
         try? await Task.sleep(for: .milliseconds(300))
-        if hub.writesSent == writesBefore { problemsHere.append("tap on the napping Govee lamp didn't go through Apple Home") }
+        if hub.writesSent != writesBefore { problemsHere.append("tap on the napping Govee lamp went through Apple Home") }
         if let real = model.bulb(realBulbID) {
             let writesNow = hub.writesSent
             model.toggle([real.id]); try? await Task.sleep(for: .milliseconds(300)); model.toggle([real.id])
