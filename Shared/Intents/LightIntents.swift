@@ -319,7 +319,9 @@ struct WidgetStepBrightnessIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        await LightControl.stepRoom(roomID, by: step)
+        // Shown at once (a quick second tap steps on from the first); the lights follow just after.
+        let roomID = roomID, step = step
+        await WidgetPending.tap { LightControl.plannedStep(roomID, by: step) }
         return .result()
     }
 }
@@ -396,7 +398,8 @@ struct ControlStepBrightnessIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        await LightControl.stepRoom(room?.id ?? RoomEntity.everywhereID, by: step)
+        let roomID = room?.id ?? RoomEntity.everywhereID, step = step
+        await WidgetPending.tap { LightControl.plannedStep(roomID, by: step) }
         return .result()
     }
 }

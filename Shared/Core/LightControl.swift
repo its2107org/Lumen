@@ -1053,41 +1053,7 @@ enum LightControl {
         await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }) { home in
             let ids = ids(forRoom: roomID, in: home)
             let shown = await shownSnapshot(roomID, in: home)
-            var changes: [String: LightChange] = [:]
-            var homeChanges: [String: LightChange] = [:]
-            // Combined bulbs follow their lead, so only leads are stepped.
-            let members = home.bulbs.filter { ids.contains($0.id) && $0.joinedTo == nil }
-            let lit = members.filter { $0.state.on }
-            let dimmable = lit.filter { $0.kind.hasBrightness }
-            let homeLit = shown.filter(\.on)
-            let homeDimmable = homeLit.filter(\.dimmable)
-            let size = max(1, abs(step))
-            func next(_ current: Int, floor: Int) -> Int? {
-                if step < 0 && current <= floor { return nil }  // already at the bottom: left as it is
-                let target = step > 0 ? (current / size + 1) * size : ((current + size - 1) / size - 1) * size
-                return min(100, max(floor, target))
-            }
-            if lit.isEmpty && homeLit.isEmpty {
-                // All off: Brighter switches the room on (Dimmer leaves it).
-                guard step > 0 else { return (home, [:]) }
-                for id in ids { changes[id] = .power(true) }
-                for light in shown { homeChanges[light.id] = .power(true) }
-            } else if step < 0 && dimmable.allSatisfy({ $0.state.brightness <= 10 }) && homeDimmable.allSatisfy({ $0.brightness <= 10 }) {
-                // Everything lit is at the bottom already (or it's only plugs): Dimmer switches the room off.
-                for id in ids { changes[id] = .power(false) }
-                for light in homeLit { homeChanges[light.id] = .power(false) }
-            } else if step > 0 && dimmable.isEmpty && homeDimmable.isEmpty {
-                // Only plugs are on: Brighter switches on the lights that dim, at the first step.
-                for bulb in members where bulb.kind.hasBrightness { changes[bulb.id] = .state(LightState(on: true, brightness: size, mode: bulb.state.mode)) }
-                for light in shown where light.dimmable { homeChanges[light.id] = .brightness(size) }
-            } else {
-                for bulb in dimmable {
-                    if let level = next(bulb.state.brightness, floor: 10) { changes[bulb.id] = .brightness(level) }
-                }
-                for light in homeDimmable {
-                    if let level = next(light.brightness, floor: 10) { homeChanges[light.id] = .brightness(level) }
-                }
-            }
+            let (changes, homeChanges) = stepDecision(by: step, ids: ids, in: home, shown: shown)
             async let homeSent: HomeOutcome = sendShown(homeChanges)
             var (updated, report) = await applyFromWidget(changes, in: home)
             report.add(await homeSent)
@@ -1095,6 +1061,88 @@ enum LightControl {
             return (updated, report.tickets)
         }
         return box.value
+    }
+
+    /// What one Brighter or Dimmer step does to each light, from how they are (or are shown) now.
+    static func stepDecision(by step: Int, ids: [String], in home: HomeSetup, shown: [ShownLight])
+        -> (changes: [String: LightChange], homeChanges: [String: LightChange]) {
+        var changes: [String: LightChange] = [:]
+        var homeChanges: [String: LightChange] = [:]
+        // Combined bulbs follow their lead, so only leads are stepped.
+        let members = home.bulbs.filter { ids.contains($0.id) && $0.joinedTo == nil }
+        let lit = members.filter { $0.state.on }
+        let dimmable = lit.filter { $0.kind.hasBrightness }
+        let homeLit = shown.filter(\.on)
+        let homeDimmable = homeLit.filter(\.dimmable)
+        let size = max(1, abs(step))
+        func next(_ current: Int, floor: Int) -> Int? {
+            if step < 0 && current <= floor { return nil }  // already at the bottom: left as it is
+            let target = step > 0 ? (current / size + 1) * size : ((current + size - 1) / size - 1) * size
+            return min(100, max(floor, target))
+        }
+        if lit.isEmpty && homeLit.isEmpty {
+            // All off: Brighter switches the room on (Dimmer leaves it).
+            guard step > 0 else { return ([:], [:]) }
+            for id in ids { changes[id] = .power(true) }
+            for light in shown { homeChanges[light.id] = .power(true) }
+        } else if step < 0 && dimmable.allSatisfy({ $0.state.brightness <= 10 }) && homeDimmable.allSatisfy({ $0.brightness <= 10 }) {
+            // Everything lit is at the bottom already (or it's only plugs): Dimmer switches the room off.
+            for id in ids { changes[id] = .power(false) }
+            for light in homeLit { homeChanges[light.id] = .power(false) }
+        } else if step > 0 && dimmable.isEmpty && homeDimmable.isEmpty {
+            // Only plugs are on: Brighter switches on the lights that dim, at the first step.
+            for bulb in members where bulb.kind.hasBrightness { changes[bulb.id] = .state(LightState(on: true, brightness: size, mode: bulb.state.mode)) }
+            for light in shown where light.dimmable { homeChanges[light.id] = .brightness(size) }
+        } else {
+            for bulb in dimmable {
+                if let level = next(bulb.state.brightness, floor: 10) { changes[bulb.id] = .brightness(level) }
+            }
+            for light in homeDimmable {
+                if let level = next(light.brightness, floor: 10) { homeChanges[light.id] = .brightness(level) }
+            }
+        }
+        return (changes, homeChanges)
+    }
+
+    /// For a widget or Control Centre Brighter/Dimmer tap: works the step out from what the widgets show
+    /// right now (so quick taps add up), and returns how it looks straight away plus the work that sends
+    /// exactly those levels. The widget redraws at once; the lights follow.
+    static func plannedStep(_ roomID: String, by step: Int) -> (looks: [String: (on: Bool, brightness: Int?)], work: @Sendable () async -> Void)? {
+        let home = HomeStore.loadForWidget()
+        let tiles = HomeTileStore.loadForWidget()
+        let targets = ids(forRoom: roomID, in: home)
+        let shownTiles: [HomeTile]
+        switch shownRoom(roomID, in: home) {
+        case .some(nil): shownTiles = tiles.filter(\.withRoom)
+        case .some(let name?): shownTiles = tiles.filter { $0.withRoom && $0.room.lowercased() == name.lowercased() }
+        case .none: shownTiles = []
+        }
+        let shown = shownTiles.map { ShownLight(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
+        let (changes, homeChanges) = stepDecision(by: step, ids: targets, in: home, shown: shown)
+        if changes.isEmpty && homeChanges.isEmpty { return nil }
+        var looks: [String: (on: Bool, brightness: Int?)] = [:]
+        func look(_ change: LightChange) -> (on: Bool, brightness: Int?) {
+            switch change {
+            case .power(let on): return (on, nil)
+            case .brightness(let level): return (true, level)
+            case .state(let state): return (state.on, state.on ? state.brightness : nil)
+            case .mode: return (true, nil)
+            }
+        }
+        for (id, change) in changes {
+            looks[id] = look(change)
+            // A combined partner shows what its lead does.
+            for partner in home.bulbs where partner.joinedTo == id { looks[partner.id] = look(change) }
+        }
+        for (id, change) in homeChanges { looks["home:" + id] = look(change) }
+        return (looks, {
+            await changeStore(hasLocalTargets: { !changes.isEmpty && !ids(forRoom: roomID, in: $0).isEmpty }) { saved in
+                async let homeSent: HomeOutcome = sendShown(homeChanges)
+                let (updated, report) = await applyFromWidget(changes, in: saved)
+                _ = await homeSent
+                return (updated, report.tickets)
+            }
+        })
     }
 
     /// The name of the room whose Apple Home lights go with it (nil for "everywhere"); none for picked lights.
