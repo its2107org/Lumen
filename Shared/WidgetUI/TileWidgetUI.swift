@@ -420,7 +420,8 @@ struct ControlRow: View {
     let tile: TileInfo
     var layout: TileLayout = .medium
 
-    static let levels = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+    static let levels = [5, 15, 30, 45, 60, 80, 100]
+    static let smallLevels = [5, 25, 50, 75, 100]
     static let whites = [2200, 3000, 4500, 6500]
     static let allWhites = [2200, 2500, 2900, 3400, 4200, 5200, 6500]
 
@@ -448,63 +449,53 @@ struct ControlRow: View {
         return tile.colors.first ?? Color(red: 1, green: 0.82, blue: 0.4)
     }
 
+    /// Brightness as a row of levels, like the colour swatches: each square sets that exact level. Darker
+    /// squares are dimmer; the level the lights are nearest is outlined. No numbers.
     private var dimmer: some View {
         let level = tile.isOn ? tile.brightness : 0
-        let levels = Self.levels
-        let index = levels.lastIndex(where: { $0 <= max(1, level) }) ?? 0
-        let down = levels[max(0, (levels.firstIndex(where: { $0 >= level }) ?? index) - 1)]
-        let up = tile.isOn ? levels[min(levels.count - 1, index + 1)] : levels[0]
-        let height: CGFloat = layout == .small ? 22 : 26
-        return HStack(spacing: layout == .small ? 5 : 8) {
-            // Off, minus does nothing (it never switches a light on).
-            stepButton("minus", level: tile.isOn ? down : nil, label: "Dimmer")
-            GeometryReader { geometry in
-                let width = geometry.size.width
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.14))
-                        .frame(height: height)
-                    Capsule()
-                        .fill(LinearGradient(colors: [fill.opacity(0.85), fill], startPoint: .leading, endPoint: .trailing))
-                        .frame(width: level == 0 ? 0 : max(height, width * CGFloat(level) / 100), height: height)
-                        .animation(.smooth(duration: 0.4), value: level)
-                    // Tapping along the bar sets the level under the finger: each level's slice runs from halfway
-                    // to the one below to halfway to the one above, matching the fill. The whole row's height
-                    // can be tapped. Not in a small widget: too short to aim.
-                    if layout != .small {
-                        HStack(spacing: 0) {
-                            ForEach(levels.indices, id: \.self) { i in
-                                let low = i == 0 ? 0 : Double(levels[i - 1] + levels[i]) / 2
-                                let high = i == levels.count - 1 ? 100 : Double(levels[i] + levels[i + 1]) / 2
-                                Button(intent: WidgetBrightnessIntent(roomID: target, level: levels[i])) {
-                                    Color.clear.contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .frame(width: width * CGFloat(high - low) / 100)
-                                .accessibilityLabel("\(tile.name) \(levels[i]) percent")
-                            }
-                        }
-                    }
-                }
-                .frame(maxHeight: .infinity)
+        let choices = layout == .small ? Self.smallLevels : Self.levels
+        let picked = tile.isOn ? choices.min(by: { abs($0 - level) < abs($1 - level) }) : nil
+        return HStack(spacing: gap) {
+            ForEach(choices, id: \.self) { choice in
+                levelSquare(choice, picked: picked == choice)
             }
-            stepButton("plus", level: up, label: "Brighter")
         }
+        .padding(.vertical, layout == .small ? 8 : 10)
     }
 
-    @ViewBuilder
-    private func stepButton(_ symbol: String, level: Int?, label: String) -> some View {
-        let face = Image(systemName: symbol)
-            .font(.system(size: layout == .small ? 11 : 13, weight: .bold))
-            .foregroundStyle(level == nil ? Color.secondary : Color.primary)
-            .frame(width: layout == .small ? 24 : 30, height: layout == .small ? 24 : 30)
-            .background(Circle().fill(Color.primary.opacity(level == nil ? 0.07 : 0.14)))
-        if let level {
-            Button(intent: WidgetBrightnessIntent(roomID: target, level: level)) { face }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(tile.name) \(label.lowercased())")
-        } else {
-            face.accessibilityLabel("\(tile.name) \(label.lowercased()), off")
+    /// A few squares carry a sign so the row reads at a glance: night light, half, full.
+    private func levelSymbol(_ level: Int, in choices: [Int]) -> String? {
+        if level == choices.first { return "moon.fill" }
+        if level == choices.last { return "sun.max.fill" }
+        if level == choices[choices.count / 2] { return "sun.min.fill" }
+        return nil
+    }
+
+    private func levelSquare(_ level: Int, picked: Bool) -> some View {
+        // From a faint glow at the lowest to the full colour at 100%.
+        let strength = 0.16 + 0.84 * Double(level) / 100
+        let choices = layout == .small ? Self.smallLevels : Self.levels
+        return Button(intent: WidgetBrightnessIntent(roomID: target, level: level)) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.black)
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(fill.opacity(strength)))
+                .overlay {
+                    if let symbol = levelSymbol(level, in: choices) {
+                        Image(systemName: symbol)
+                            .font(.system(size: layout == .small ? 10 : 12, weight: .semibold))
+                            .foregroundStyle(strength > 0.6 ? Color.black.opacity(0.55) : Color.white.opacity(0.8))
+                    }
+                }
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.black.opacity(0.15), lineWidth: 0.5))
+                .padding(picked ? 3 : 0)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary, lineWidth: picked ? 2 : 0))
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(.smooth(duration: 0.35), value: picked)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(tile.name) \(level) percent")
+        .accessibilityAddTraits(picked ? .isSelected : [])
     }
 
     // MARK: Colour

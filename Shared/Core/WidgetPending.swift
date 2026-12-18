@@ -154,10 +154,8 @@ enum WidgetPending {
         let work = Task.detached {
             let token = await begin.value
             for task in previous { await task.value }
-            // Each tap sets where the lights end up, so a tap that a newer one on all the same lights has
-            // already replaced isn't sent (rapid taps don't queue up a run of in-between levels).
-            if Date() < deadline && !replaced(ids, by: tap) { await job() }
-            clear(ids, tap: tap)
+            if Date() < deadline { await job() }
+            clear(ids, tap: tap, expired: Date() >= deadline)
             #if LUMEN_APP && canImport(UIKit)
             await MainActor.run { token.end() }
             #else
@@ -165,16 +163,9 @@ enum WidgetPending {
             #endif
         }
         last = work
-        for id in ids { lastByID[id] = work; latestTap[id] = tap }
+        for id in ids { lastByID[id] = work }
         return (begin, work)
     }
-
-    /// Whether every light this tap changes has had a newer tap since.
-    private static func replaced(_ ids: [String], by tap: UUID) -> Bool {
-        chainLock.lock(); defer { chainLock.unlock() }
-        return !ids.isEmpty && ids.allSatisfy { latestTap[$0] != nil && latestTap[$0] != tap }
-    }
-    nonisolated(unsafe) private static var latestTap: [String: UUID] = [:]
 
     private static let chainLock = NSLock()
     nonisolated(unsafe) private static var last: Task<Void, Never>?
