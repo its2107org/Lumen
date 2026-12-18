@@ -281,10 +281,11 @@ enum SelfTest {
         if levelPilot?["dimming"] as? Int != 80 { problems.append("brightness level not applied") }
         // Widget On, then a level straight after: the level mustn't be dropped as if the On were a newer change.
         await LightControl.setRoom(room.id.uuidString, .power(false))
-        async let toggled: Void = { _ = try? await WidgetToggleRoomIntent(roomID: room.id.uuidString).perform() }()
+        let quickRoom = room.id.uuidString
+        let toggled = Task { _ = try? await WidgetToggleRoomIntent(roomID: quickRoom).perform() }
         try? await Task.sleep(for: .milliseconds(30))
-        _ = try? await WidgetBrightnessIntent(roomID: room.id.uuidString, level: 50).perform()
-        await toggled
+        _ = try? await WidgetBrightnessIntent(roomID: quickRoom, level: 50).perform()
+        await toggled.value
         await WidgetPending.finished()
         let quickPilot = await WizLink.getPilot(bulb.address)
         if quickPilot?["state"] as? Bool != true || quickPilot?["dimming"] as? Int != 50 {
