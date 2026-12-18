@@ -203,7 +203,11 @@ final class LightsModel {
     /// lights didn't answer directly and no light has answered on this Wi-Fi yet).
     func applyAway(_ changes: [String: LightChange], force: Bool = false) -> (states: [String: LightState], unreached: Set<String>, twins: [String: String]) {
         updateNetworkProblem()
-        let expanded = home.playable(home.withPartners(changes))
+        // A Govee lamp combined with a WiZ bulb isn't pulled in through its partner: it's direct only at home,
+        // and it may already have taken this change directly. (Named itself while away, it goes as asked.)
+        let expanded = home.playable(home.withPartners(changes)).filter { id, _ in
+            changes[id] != nil || !LightLink.isGovee(id) || isAway
+        }
         // Only these lights' earlier Apple Home failures are forgotten (others may be being tracked).
         HomeHub.shared.clearFailures(expanded.keys.compactMap { id in bulb(id).flatMap { twin($0) }?.id })
         if force { forceHome = true }

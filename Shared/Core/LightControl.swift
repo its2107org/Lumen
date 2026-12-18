@@ -693,7 +693,7 @@ enum LightControl {
             // Only lights proven to be at their address lately: the hub mustn't drive another device there.
             HubLink.relay(bulbs.filter { bulb in
                 (tickets[bulb.id].map { Sequencer.isCurrent($0, for: bulb.id) } ?? true)
-                    && (LightLink.isGovee(bulb.id) || AddressProof.proven(bulb.id, at: bulb.address))
+                    && (LightLink.isGovee(bulb.id) || (bulb.reachable && AddressProof.proven(bulb.id, at: bulb.address)))
             }.compactMap { bulb in
                 planned[bulb.id].map { HubLink.Item(id: bulb.id, address: bulb.address, params: $0.1) }
             })
@@ -713,6 +713,7 @@ enum LightControl {
                     // A light that wasn't answering may have lost its address to another light (the router
                     // hands addresses out again), so it's asked who it is before being changed.
                     // So is any light not yet seen at this address on this Wi-Fi (once per network).
+                    var provenNow = false
                     if !LightLink.isGovee(bulb.id) && (!bulb.reachable || !AddressProof.proven(bulb.id, at: bulb.address)) {
                         // From the app, a light that wasn't answering is asked patiently (it may be dozing), so it
                         // isn't written off without a real try.
@@ -734,10 +735,7 @@ enum LightControl {
                             return (bulb.id, newState, .noAnswer, false)
                         }
                         AddressProof.record(bulb.id, at: bulb.address)
-                        // Proven just now, so the hub may help with it too.
-                        if relay, !WizLink.offline, ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
-                            HubLink.relay([HubLink.Item(id: bulb.id, address: bulb.address, params: params)])
-                        }
+                        provenNow = true
                     }
                     // All lights at practically the same moment, so a group switches together.
                     if position > 0 { try? await Task.sleep(for: .milliseconds(5 * min(position, 12))) }
@@ -762,6 +760,10 @@ enum LightControl {
                     }
                     // A widget tap whose time ran out while this light was being identified isn't sent.
                     if let sendBy = LightControl.sendBy, Date() >= sendBy { return (bulb.id, newState, .superseded, false) }
+                    // Proven just now (it wasn't in the first relay), so the hub may help with it too.
+                    if provenNow, relay, !WizLink.offline, ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
+                        HubLink.relay([HubLink.Item(id: bulb.id, address: bulb.address, params: params)])
+                    }
                     let outcome = await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket,
                                                            allowLonger: patient)
                     // Firmware that doesn't take below 10% says no: send 10% instead and remember its floor.
@@ -770,6 +772,7 @@ enum LightControl {
                         atTen["dimming"] = 10
                         var tenState = newState
                         tenState.brightness = 10
+                        if let sendBy = LightControl.sendBy, Date() >= sendBy { return (bulb.id, newState, .superseded, false) }
                         let second = await LightLink.setPilot(atTen, id: bulb.id, address: bulb.address, schedule: WizLink.quickSchedule, ticket: ticket)
                         if case .succeeded = second { return result(second, tenState, floored: true) }
                     }
@@ -1134,9 +1137,26 @@ enum LightControl {
             // seconds and would hold up the WiZ lights. Nothing here waits, so places in line are taken
             // straight after deciding, and only for the lights this step changes.
             let shown = cachedShown(roomID, in: home)
-            var (changes, homeChanges) = stepDecision(by: step, ids: ids, in: home, shown: shown)
-            var reserved = given
-            for id in home.withPartners(Array(changes.keys)) where reserved[id] == nil { reserved[id] = Sequencer.next(for: id) }
+            // Decided from how the app shows each light right now (a tap in the app takes its place in line at
+            // once but is saved a moment later), and places taken in the same step on the main thread, where
+            // the app's taps happen: an Off tapped in the app is always either seen here or newer than this.
+            func decide(_ looks: HomeSetup) -> ([String: LightChange], [String: LightChange], [String: Int]) {
+                let (changes, homeChanges) = stepDecision(by: step, ids: ids, in: looks, shown: shown)
+                var reserved = given
+                for id in looks.withPartners(Array(changes.keys)) where reserved[id] == nil { reserved[id] = Sequencer.next(for: id) }
+                return (changes, homeChanges, reserved)
+            }
+            #if LUMEN_APP
+            var (changes, homeChanges, reserved) = await MainActor.run { () -> ([String: LightChange], [String: LightChange], [String: Int]) in
+                var live = home
+                for index in live.bulbs.indices {
+                    if let shownHere = LightsModel.shared.bulb(live.bulbs[index].id) { live.bulbs[index].state = shownHere.state }
+                }
+                return decide(live)
+            }
+            #else
+            var (changes, homeChanges, reserved) = decide(home)
+            #endif
             // A light changed since its place was taken is left to that newer change.
             changes = changes.filter { Sequencer.latest(for: $0.key) == reserved[$0.key] }
             if changes.isEmpty && homeChanges.isEmpty { return (home, [:]) }
