@@ -1179,6 +1179,17 @@ final class HomeHub: NSObject {
                 self.automationFailed("Apple Home isn't available right now. Try again in a moment.")
                 return
             }
+            // Its home isn't in Apple Home any more (or not showing): Lumen's own entry goes, with a warning,
+            // rather than staying stuck for ever.
+            if let owner = current.homeID, owner != home.uniqueIdentifier,
+               self.manager?.homes.contains(where: { $0.uniqueIdentifier == owner }) != true {
+                if self.store(remaining) {
+                    self.automationFailed("Removed from Lumen. Its Apple Home home couldn't be checked: if that home comes back, delete the automation in the Home app too.")
+                } else {
+                    self.automationFailed("Couldn't delete this automation. Try again in a moment.")
+                }
+                return
+            }
             guard let entry = self.change(for: current.id, saved: current, in: home) else { return }
             self.busy = true
             defer { self.busy = false }
