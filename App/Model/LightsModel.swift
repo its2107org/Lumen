@@ -213,6 +213,8 @@ final class LightsModel {
     /// lights didn't answer directly and no light has answered on this Wi-Fi yet).
     func applyAway(_ changes: [String: LightChange], force: Bool = false) -> (states: [String: LightState], unreached: Set<String>, twins: [String: String]) {
         updateNetworkProblem()
+        // The app's own change through Apple Home counts as newer than any widget tap still queued.
+        if !LightControl.stepping { AppTouched.mark(home.withPartners(Array(changes.keys))) }
         // A Govee lamp combined with a WiZ bulb isn't pulled in through its partner: it's direct only at home,
         // and it may already have taken this change directly. (Named itself while away, it goes as asked.)
         let expanded = home.playable(home.withPartners(changes)).filter { id, _ in
@@ -443,6 +445,9 @@ final class LightsModel {
                 }
                 continue
             }
+            // Not sure this is home (someone else's Wi-Fi, or nothing has answered here yet), a lamp never seen
+            // before isn't added: it may not be ours. (A first setup with no lights at all still finds it.)
+            if !isHome && !home.bulbs.isEmpty { continue }
             let pilot = await GoveeLink.getPilot(lamp.address, schedule: WizLink.patientSchedule)
             home.bulbs.append(Bulb(id: lamp.id, name: "Lamp", address: lamp.address, kind: .lamp, model: lamp.sku,
                                    minKelvin: 2200, maxKelvin: 6500, roomID: nil,
@@ -450,7 +455,8 @@ final class LightsModel {
             newLightIDs.append(lamp.id)
             changed = true
         }
-        if nameGoveeFromHome() { changed = true }
+        // (Linking to Apple Home only at home, where the lamp found is known to be ours.)
+        if isHome || home.bulbs.isEmpty, nameGoveeFromHome() { changed = true }
         if changed { HomeStore.saveInBackground(home) }
     }
 

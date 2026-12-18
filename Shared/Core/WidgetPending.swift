@@ -151,11 +151,20 @@ enum WidgetPending {
         var earlier = ids.compactMap { lastByID[$0] }
         if ids.isEmpty, let last { earlier.append(last) }
         let previous = earlier
+        let tapTime = Date()
         let work = Task.detached {
             let token = await begin.value
             for task in previous { await task.value }
             // The deadline goes with the job, so it's checked again right before sending (after any queue).
-            if Date() < deadline { await LightControl.$sendBy.withValue(deadline) { await job() } }
+            // Marked as a widget tap's work, with its tap time: its own changes don't count as newer ones, and a
+            // light changed after the tap in the app or by Siri is left to that change.
+            if Date() < deadline {
+                await LightControl.$stepping.withValue(true) {
+                    await LightControl.$tappedAt.withValue(tapTime) {
+                        await LightControl.$sendBy.withValue(deadline) { await job() }
+                    }
+                }
+            }
             clear(ids, tap: tap, expired: Date() >= deadline)
             #if LUMEN_APP && canImport(UIKit)
             await MainActor.run { token.end() }

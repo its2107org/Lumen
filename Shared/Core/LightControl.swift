@@ -338,6 +338,9 @@ enum LightControl {
                                tickets: [String: Int] = [:], showFirst: Bool = false,
                                baseline: [String: LightState] = [:],
                                onResult given: (@Sendable (String, LightResult) -> Void)? = nil) async -> (HomeSetup, Report) {
+        // A change not from a widget tap's work (the app, Siri) is noted once, here (not on retries or resends),
+        // so a widget tap made before it gives way.
+        if !LightControl.stepping { AppTouched.mark(home.withPartners(Array(changes.keys))) }
         var home = home
         var report = Report()
         // How each light was before: the caller's, if given (the look before a slider drag, not one it passed
@@ -700,8 +703,6 @@ enum LightControl {
         // Decided once: lights proven at their address (or the Govee lamp, which has no hardware-address
         // check) go to the hub now; any other light only once it has proven itself below.
         let relayedFirst = Set(bulbs.filter { LightLink.isGovee($0.id) || ($0.reachable && AddressProof.proven($0.id, at: $0.address)) }.map(\.id))
-        // Changes not from widget work are noted, so a widget tap made before them gives way.
-        if !LightControl.stepping { AppTouched.mark(planned.keys) }
         let levelOnly = LightControl.levelOnly
         let dimOnly = levelOnly != 0
         // (A Dimmer step is relayed per light, once its own reading has cleared it below.)
