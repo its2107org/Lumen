@@ -728,8 +728,16 @@ enum LightControl {
                             if case .superseded = system { return (bulb.id, newState, .superseded, false) }
                             mac = (system.reply?["result"] as? [String: Any])?["mac"] as? String
                         }
-                        guard let mac, WizKey.normalisedMac(mac) == bulb.id else { return (bulb.id, newState, .noAnswer, false) }
+                        guard let mac, WizKey.normalisedMac(mac) == bulb.id else {
+                            // Another device answered there: nothing goes to that address until this light is found again.
+                            AddressProof.forget(bulb.id)
+                            return (bulb.id, newState, .noAnswer, false)
+                        }
                         AddressProof.record(bulb.id, at: bulb.address)
+                        // Proven just now, so the hub may help with it too.
+                        if relay, !WizLink.offline, ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
+                            HubLink.relay([HubLink.Item(id: bulb.id, address: bulb.address, params: params)])
+                        }
                     }
                     // All lights at practically the same moment, so a group switches together.
                     if position > 0 { try? await Task.sleep(for: .milliseconds(5 * min(position, 12))) }
@@ -752,6 +760,8 @@ enum LightControl {
                         case .timedOut: return (bulb.id, state, .noAnswer, false)
                         }
                     }
+                    // A widget tap whose time ran out while this light was being identified isn't sent.
+                    if let sendBy = LightControl.sendBy, Date() >= sendBy { return (bulb.id, newState, .superseded, false) }
                     let outcome = await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket,
                                                            allowLonger: patient)
                     // Firmware that doesn't take below 10% says no: send 10% instead and remember its floor.
@@ -946,9 +956,10 @@ enum LightControl {
         await MainActor.run { LightsModel.shared.saveWaitingNow() }
         #endif
         // Which lights this job touches (with combined partners), so it only waits for jobs on those.
+        // (No lights of Lumen's own, e.g. a room with only Apple Home lights: waits for everything.)
         let keys: Set<String>? = targets.flatMap { targets in
             HomeStore.loadChecked().map { home in Set(home.withPartners(targets(home))) }
-        }
+        }.flatMap { $0.isEmpty ? nil : $0 }
         let sendBy = Self.sendBy
         let (updated, sentTickets) = await storeQueue.run(keys: keys) { () -> (HomeSetup, [String: Int]) in
             HomeStore.finishSaving()
@@ -1031,6 +1042,7 @@ enum LightControl {
         private let lock = NSLock()
         private var stored: Value
         init(_ value: Value) { stored = value }
+        func update(_ change: (inout Value) -> Void) { lock.lock(); change(&stored); lock.unlock() }
         var value: Value {
             get { lock.lock(); defer { lock.unlock() }; return stored }
             set { lock.lock(); stored = newValue; lock.unlock() }
@@ -1041,7 +1053,7 @@ enum LightControl {
                                         tickets: [String: Int] = [:]) async -> (HomeSetup, Report) {
         let (updated, report) = await routeWidgetChange(changes, in: home, tickets: tickets)
         for bulb in updated.bulbs where report.results[bulb.id] == .done {
-            confirmed.value[bulb.id] = (bulb.state.on, .now)
+            confirmed.update { $0[bulb.id] = (bulb.state.on, .now) }
         }
         return (updated, report)
     }
@@ -1055,8 +1067,9 @@ enum LightControl {
         let (away, home_) = await MainActor.run { (LightsModel.shared.isAway, LightsModel.shared.isHome) }
         if away && !changes.isEmpty { return await sendAway(changes, in: home, force: false, tickets: tickets.isEmpty ? nil : tickets) }
         var (updated, report) = await applyReporting(changes, in: home, tickets: tickets, showFirst: true)
-        let missed = report.results.filter { $0.value == .noAnswer }.map(\.key)
-        if !home_ && !missed.isEmpty && missed.count == report.results.count {
+        // (Never the Govee lamp: at home it's direct only, and its naps look like missed answers.)
+        let missed = report.results.filter { $0.value == .noAnswer && !LightLink.isGovee($0.key) }.map(\.key)
+        if !home_ && !missed.isEmpty && missed.count == report.results.filter({ !LightLink.isGovee($0.key) }).count {
             // Under the same tickets: a light changed again since (a newer tap) is left to that change.
             let (viaHome, homeReport) = await sendAway(changes.filter { missed.contains($0.key) }, in: updated, force: true, tickets: report.tickets)
             updated = viaHome
@@ -1111,17 +1124,20 @@ enum LightControl {
     /// Makes a room brighter or dimmer by a step, its Apple Home lights included. Brighter switches it on
     /// if it's all off; Dimmer at the bottom switches it off. Each light steps from its own level.
     @discardableResult
-    static func stepRoom(_ roomID: String, by step: Int) async -> Report {
+    /// `reserved`: places in line a widget tap already took for the lights it showed changing (at the tap,
+    /// before any waiting), so a change made after the tap (Off in the app) wins.
+    static func stepRoom(_ roomID: String, by step: Int, reserved given: [String: Int] = [:]) async -> Report {
         let box = Box(Report())
         await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }, targets: { ids(forRoom: roomID, in: $0) }) { home in
             let ids = ids(forRoom: roomID, in: home)
-            // Each light's place in line is taken first, so a change made meanwhile (Off in the app) wins and
-            // this step leaves that light alone.
-            let reserved = Dictionary(home.withPartners(ids).map { ($0, Sequencer.next(for: $0)) }, uniquingKeysWith: { a, _ in a })
             // Apple Home lights as last known (kept fresh by the app), not read now: a cold read can take
-            // seconds and would hold up the WiZ lights.
+            // seconds and would hold up the WiZ lights. Nothing here waits, so places in line are taken
+            // straight after deciding, and only for the lights this step changes.
             let shown = cachedShown(roomID, in: home)
             var (changes, homeChanges) = stepDecision(by: step, ids: ids, in: home, shown: shown)
+            var reserved = given
+            for id in home.withPartners(Array(changes.keys)) where reserved[id] == nil { reserved[id] = Sequencer.next(for: id) }
+            // A light changed since its place was taken is left to that newer change.
             changes = changes.filter { Sequencer.latest(for: $0.key) == reserved[$0.key] }
             if changes.isEmpty && homeChanges.isEmpty { return (home, [:]) }
             async let homeSent: HomeOutcome = sendShown(homeChanges)
@@ -1201,6 +1217,9 @@ enum LightControl {
         // fresh), not from the widget's picture: taps on the same lights run one after another and each saves
         // its result, so quick taps still add up, but a light changed meanwhile elsewhere is stepped from where
         // it really is (never switched on by Dimmer, never jumped back).
+        // (Places in line are taken when the step is worked out for real, not here: taking them now would stop
+        // an earlier tap still on its way to the same lights, and this one would then step from the wrong level.
+        // The app saves its own changes before the step is worked out, so an Off made meanwhile is seen.)
         return (looks, { _ = await stepRoom(roomID, by: step) })
     }
 
@@ -1321,6 +1340,7 @@ enum LightControl {
                         if let mac = pilot?["mac"] as? String, WizKey.normalisedMac(mac) == bulb.id {
                             AddressProof.record(bulb.id, at: bulb.address)
                         } else {
+                            if pilot?["mac"] is String { AddressProof.forget(bulb.id) }
                             pilot = nil
                         }
                     }

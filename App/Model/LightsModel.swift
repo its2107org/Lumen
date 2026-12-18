@@ -408,7 +408,8 @@ final class LightsModel {
         let known = home.bulbs.filter { LightLink.isGovee($0.id) }
         if !force {
             guard Date().timeIntervalSince(lastGoveeScan) > 60 else { return }
-            if !known.isEmpty && known.allSatisfy(\.reachable) {
+            // (Away, "reachable" can come from Apple Home, so it doesn't mean the lamp was found here.)
+            if !known.isEmpty && known.allSatisfy(\.reachable) && !isAway {
                 if nameGoveeFromHome() { HomeStore.saveInBackground(home) }
                 return
             }

@@ -673,8 +673,8 @@ enum LossyLights {
 
     /// Judged on how long the answer took, not how many copies went out meanwhile: a light that simply
     /// answers in a quarter of a second has been sent several copies by then, and isn't losing them.
-    /// Over 1.2 s means sends were lost (counted as needing 4+ tries).
-    static func answered(_ address: String, after elapsed: TimeInterval) { note(address, elapsed > 1.2 ? 4 : 1) }
+    /// Over 0.9 s (well past the slowest bulbs' usual half second) means sends were lost (counted as needing 4+ tries).
+    static func answered(_ address: String, after elapsed: TimeInterval) { note(address, elapsed > 0.9 ? 4 : 1) }
     static func missed(_ address: String) { note(address, 0) }
 
     private static func note(_ address: String, _ tries: Int) {
@@ -686,11 +686,11 @@ enum LossyLights {
     }
 
     /// Lossy: lately it has answered only after four or more tries at least twice, and it isn't
-    /// currently silent (its last two exchanges both got no answer).
+    /// currently silent (its last three exchanges all got no answer).
     static func isLossy(_ address: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         let list = recent[address] ?? []
-        if list.count >= 2 && list.suffix(2).allSatisfy({ $0 == 0 }) { return false }
+        if list.count >= 3 && list.suffix(3).allSatisfy({ $0 == 0 }) { return false }
         return list.filter { $0 >= 4 }.count >= 2
     }
 
