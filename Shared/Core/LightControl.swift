@@ -1151,7 +1151,7 @@ enum LightControl {
             #if LUMEN_APP
             // The app's live looks are also what the step is applied to (a colour just changed in the app and
             // not yet saved is kept, not replaced by the saved one).
-            let (live, decided) = await MainActor.run { () -> (HomeSetup, ([String: LightChange], [String: LightChange], [String: Int])) in
+            let (live, decided, pendingPromotion) = await MainActor.run { () -> (HomeSetup, ([String: LightChange], [String: LightChange], [String: Int]), Set<String>) in
                 var live = home
                 var unsettled: Set<String> = []
                 for index in live.bulbs.indices {
@@ -1163,15 +1163,27 @@ enum LightControl {
                     live.bulbs[index].state = shownHere.state
                 }
                 var (changes, homeChanges, reserved) = decide(live)
-                for (id, change) in changes {
+                // Per light, partners included (each with its own look): a light with an unsaved or owed look
+                // gets that whole look at the new level; any other gets just the level. A scene look stays a
+                // plain level (a scene can't be sent with a level, and Apple Home can't do scenes).
+                var expanded = live.withPartners(changes)
+                var promoted: Set<String> = []
+                for (id, change) in expanded {
                     guard unsettled.contains(id), case .brightness(let level) = change,
                           let bulb = live.bulbs.first(where: { $0.id == id }) else { continue }
+                    if case .scene = bulb.state.mode { continue }
                     var look = bulb.state
                     look.on = true
                     look.brightness = level
-                    changes[id] = .state(look)
+                    expanded[id] = .state(look)
+                    promoted.insert(id)
                 }
-                return (live, (changes, homeChanges, reserved))
+                changes = expanded
+                // Dimmer never wakes an Apple Home light: only ones Apple Home says are on now are dimmed.
+                if step < 0 {
+                    homeChanges = homeChanges.filter { id, _ in HomeHub.shared.light(id)?.isOn == true }
+                }
+                return (live, (changes, homeChanges, reserved), promoted)
             }
             var (changes, homeChanges, reserved) = decided
             #else
@@ -1184,6 +1196,11 @@ enum LightControl {
             if changes.isEmpty && homeChanges.isEmpty { return (home, [:]) }
             async let homeSent: HomeOutcome = sendShown(homeChanges)
             var (updated, report) = await applyFromWidget(changes, in: live, tickets: reserved)
+            #if LUMEN_APP
+            // A whole look that landed settles what the light owed.
+            let landed = pendingPromotion.filter { report.results[$0] == .done }
+            if !landed.isEmpty { await MainActor.run { LightsModel.shared.needsFullLook.subtract(landed) } }
+            #endif
             report.add(await homeSent)
             box.value = report
             return (updated, report.tickets)
