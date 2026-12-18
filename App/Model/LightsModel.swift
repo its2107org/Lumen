@@ -402,7 +402,9 @@ final class LightsModel {
     @ObservationIgnored private var goveeSearching = false
 
     func findGovee(force: Bool = false) async {
-        guard !Demo.isDemo, onHomeNetwork, !isAway else { return }
+        // On Wi-Fi it keeps looking even when "away" (a router restart can renumber every light, which looks
+        // just like being somewhere else); the 60-second gap keeps it light.
+        guard !Demo.isDemo, onHomeNetwork, networkProblem != .offWiFi else { return }
         let known = home.bulbs.filter { LightLink.isGovee($0.id) }
         if !force {
             guard Date().timeIntervalSince(lastGoveeScan) > 60 else { return }
@@ -776,7 +778,10 @@ final class LightsModel {
         let missing = Set(home.bulbs.filter { !$0.reachable && !LightLink.isGovee($0.id) }.map(\.id))
         if !missing.isSubset(of: relocateMissing) { relocateGap = 30 }
         relocateMissing = missing
-        guard !relocating, !isSearching, !checkRunning, onHomeNetwork, !isAway, Date().timeIntervalSince(lastRelocate) > relocateGap else { return }
+        // (Also when "away" but on Wi-Fi: every light renumbered by a router restart looks the same as being
+        // elsewhere; the growing gap keeps it light at the office.)
+        guard !relocating, !isSearching, !checkRunning, onHomeNetwork, networkProblem != .offWiFi,
+              Date().timeIntervalSince(lastRelocate) > relocateGap else { return }
         relocating = true
         lastRelocate = Date()
         Task {
