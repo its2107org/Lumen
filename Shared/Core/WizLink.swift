@@ -74,7 +74,8 @@ enum WizLink {
         if isChange { SentLog.note(address, params) }
         // Each send moves the light's counter: an answer to an older one mustn't overwrite what a newer one did.
         let before = isChange ? Recent.take(address) : nil
-        let generation = Recent.generation(address)
+        var generation = Recent.generation(address)
+        if isChange { Recent.begin(address) }
         let outcome: Outcome = await withCheckedContinuation { continuation in
             // Its own thread: each exchange waits on the network for up to seconds, and a shared pool of
             // threads can run out when many are waiting at once (a search, status checks, a light check),
@@ -83,9 +84,10 @@ enum WizLink {
                 continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket.map { (lineKey, $0) }, allowLonger: allowLonger, stopIf: stopIf))
             }
         }
+        if isChange { generation = Recent.end(address) }
         if case .succeeded(let reply) = outcome {
             if method == "getPilot", let result = reply["result"] as? [String: Any], let on = result["state"] as? Bool {
-                Recent.note(address, on: on, dimming: result["dimming"] as? Int, mac: result["mac"] as? String, ifStill: generation)
+                Recent.note(address, on: on, dimming: result["dimming"] as? Int, mac: result["mac"] as? String, ifStill: generation, reading: true)
             } else if isChange {
                 // What a change the light took leaves it as (only when that's certain).
                 let level = params["dimming"] as? Int
@@ -107,12 +109,28 @@ enum WizLink {
         private static let lock = NSLock()
         nonisolated(unsafe) private static var readings: [String: Reading] = [:]
         nonisolated(unsafe) private static var counters: [String: Int] = [:]
+        nonisolated(unsafe) private static var inFlight: [String: Int] = [:]
         /// Kept only if nothing was sent to the light since `generation` was taken (an older answer arriving
-        /// late would otherwise say "certain" about a look a newer change has replaced).
-        static func note(_ address: String, on: Bool, dimming: Int?, mac: String?, ifStill generation: Int) {
+        /// late would otherwise say "certain" about a look a newer change has replaced). A `reading` (the
+        /// light's own answer to "how are you?") also needs no change to have been on its way at any point
+        /// while it was asked: it could describe the look from before a resend landed.
+        static func note(_ address: String, on: Bool, dimming: Int?, mac: String?, ifStill generation: Int, reading: Bool = false) {
             lock.lock(); defer { lock.unlock() }
             guard counters[address, default: 0] == generation else { return }
+            if inFlight[address, default: 0] > 0 { return }
             readings[address] = Reading(on: on, dimming: dimming, mac: mac, at: Date())
+        }
+        /// A change is being sent (and resent) to the light; the counter moves at both ends, so a reading that
+        /// overlapped any part of it is dropped.
+        static func begin(_ address: String) {
+            lock.lock(); inFlight[address, default: 0] += 1; lock.unlock()
+        }
+        /// Returns the counter after this change, for recording what the change itself left the light as.
+        static func end(_ address: String) -> Int {
+            lock.lock(); defer { lock.unlock() }
+            inFlight[address, default: 0] = max(0, inFlight[address, default: 0] - 1)
+            counters[address, default: 0] += 1
+            return counters[address, default: 0]
         }
         static func generation(_ address: String) -> Int {
             lock.lock(); defer { lock.unlock() }

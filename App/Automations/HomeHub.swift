@@ -133,6 +133,12 @@ final class HomeHub: NSObject {
         }
         // (Not one already linked to another light.)
         guard let match = twin(named: bulb.name), !links.contains(where: { $0.key != bulb.id && $0.value == match.id }) else { return nil }
+        // Nor when another Lumen light (not linked by hand) has the same name: no telling which it is.
+        let wanted = bulb.name.lowercased().trimmingCharacters(in: .whitespaces)
+        let sameName = LightsModel.shared.bulbs.filter { other in
+            other.id != bulb.id && links[other.id] == nil && other.name.lowercased().trimmingCharacters(in: .whitespaces) == wanted
+        }
+        guard sameName.isEmpty else { return nil }
         return match
     }
 
