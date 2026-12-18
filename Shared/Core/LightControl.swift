@@ -253,6 +253,10 @@ enum LightControl {
     /// A Dimmer step: each light is read first, and only a light that's on and brighter than the step is
     /// lowered, with no on/off in the message (so a light that's off, or already dimmer, is never touched).
     @TaskLocal static var dimOnly = false
+    /// Set while a Brighter/Dimmer step runs: its own Apple Home changes don't count as newer changes.
+    @TaskLocal static var stepping = false
+    /// When the widget step being sent was tapped.
+    @TaskLocal static var tappedAt: Date?
 
     /// How a change went for one light.
     enum LightResult: Sendable, Equatable {
@@ -1137,7 +1141,7 @@ enum LightControl {
         var home = home
         var report = Report()
         var tickets = given
-        let started = Date()
+        let started = LightControl.tappedAt ?? Date()
         let all = home.withPartners(changes)
         for id in all.keys where tickets[id] == nil { tickets[id] = Sequencer.next(for: id) }
         report.tickets = tickets
@@ -1232,30 +1236,33 @@ enum LightControl {
     @discardableResult
     /// `reserved`: places in line a widget tap already took for the lights it showed changing (at the tap,
     /// before any waiting), so a change made after the tap (Off in the app) wins.
-    static func stepRoom(_ roomID: String, by step: Int, reserved given: [String: Int] = [:]) async -> Report {
+    /// `tappedAt`: when the tap happened; a light Lumen changed after that (outside a step) is left to that change.
+    static func stepRoom(_ roomID: String, by step: Int, reserved given: [String: Int] = [:], tappedAt: Date = Date()) async -> Report {
+        await $stepping.withValue(true) { await stepRoomNow(roomID, by: step, reserved: given, tappedAt: tappedAt) }
+    }
+
+    private static func stepRoomNow(_ roomID: String, by step: Int, reserved given: [String: Int], tappedAt: Date) async -> Report {
         let box = Box(Report())
         await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }, targets: { ids(forRoom: roomID, in: $0) }) { home in
             let ids = ids(forRoom: roomID, in: home)
             // Apple Home lights as last known (kept fresh by the app), not read now: a cold read can take
             // seconds and would hold up the WiZ lights. Nothing here waits, so places in line are taken
             // straight after deciding, and only for the lights this step changes.
-            var cached = cachedShown(roomID, in: home)
+            // A room with Apple Home lights: they're read live (the remembered tiles can lag behind), and only
+            // lights actually read are stepped. (A room without any isn't held up.)
+            var shown: [ShownLight] = []
+            var homeComplete = true
             #if LUMEN_APP
-            // Brighter on a room whose Apple Home lights all look off switches everything on, so "all off" from
-            // the remembered tiles (which can lag, say after a lamp was switched on in Apple Home) is checked
-            // against Apple Home's own current values first.
-            if step > 0, !cached.isEmpty, !cached.contains(where: \.on) {
-                let now = Dictionary(await shownSnapshot(roomID, in: home).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                let known = Set(cached.map(\.id))
-                cached = cached.map { now[$0.id] ?? $0 } + now.values.filter { !known.contains($0.id) }
+            if !cachedShown(roomID, in: home).isEmpty {
+                (shown, homeComplete) = await liveShown(roomID, in: home)
             }
             #endif
-            let shown = cached
+            let decidedShown = shown, complete = homeComplete
             // Decided from how the app shows each light right now (a tap in the app takes its place in line at
             // once but is saved a moment later), and places taken in the same step on the main thread, where
             // the app's taps happen: an Off tapped in the app is always either seen here or newer than this.
             func decide(_ looks: HomeSetup) -> ([String: LightChange], [String: LightChange], [String: Int]) {
-                let (changes, homeChanges) = stepDecision(by: step, ids: ids, in: looks, shown: shown)
+                let (changes, homeChanges) = stepDecision(by: step, ids: ids, in: looks, shown: decidedShown, homeComplete: complete)
                 var reserved = given
                 for id in looks.withPartners(Array(changes.keys)) where reserved[id] == nil { reserved[id] = Sequencer.next(for: id) }
                 return (changes, homeChanges, reserved)
@@ -1311,10 +1318,12 @@ enum LightControl {
             // A light changed since its place was taken is left to that newer change.
             changes = changes.filter { Sequencer.latest(for: $0.key) == reserved[$0.key] }
             if changes.isEmpty && homeChanges.isEmpty { return (home, [:]) }
-            // Apple Home lights side by side with the WiZ ones (see sendStepToHome).
-            async let homeSent: HomeOutcome = sendStepToHome(homeChanges, step: step, roomID: roomID, in: live)
+            // Apple Home lights side by side with the WiZ ones (decided from the live reading above; Dimmer never switches one on).
+            async let homeSent: HomeOutcome = sendShown(homeChanges, keepPower: step < 0, readSince: tappedAt)
             var (updated, report) = await LightControl.$dimOnly.withValue(step < 0) {
-                await applyFromWidget(changes, in: live, tickets: reserved)
+                await LightControl.$tappedAt.withValue(tappedAt) {
+                    await applyFromWidget(changes, in: live, tickets: reserved)
+                }
             }
             #if LUMEN_APP
             // A whole look that landed settles what the light owed.
@@ -1335,28 +1344,9 @@ enum LightControl {
         return box.value
     }
 
-    /// A step's Apple Home part. For Dimmer, each light's level is worked out again from a fresh reading (the
-    /// saved one can be out of date): one that's really off, or already at the bottom, is left alone, and none
-    /// is ever set brighter than it is, or switched on.
-    private static func sendStepToHome(_ homeChanges: [String: LightChange], step: Int, roomID: String, in home: HomeSetup) async -> HomeOutcome {
-        let started = Date()
-        guard step < 0, homeChanges.values.contains(where: { if case .brightness = $0 { return true } else { return false } }) else {
-            // (A light Lumen changed since this step began is left to that change.)
-            return await sendShown(homeChanges, keepPower: step < 0, readSince: started)
-        }
-        let fresh = Dictionary(await shownSnapshot(roomID, in: home, freshOnly: true).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let size = max(1, abs(step))
-        var checked: [String: LightChange] = [:]
-        for (id, change) in homeChanges {
-            guard case .brightness = change else { checked[id] = change; continue }
-            guard let now = fresh[id], now.on, now.dimmable, now.brightness > 10 else { continue }
-            checked[id] = .brightness(max(10, ((now.brightness + size - 1) / size - 1) * size))
-        }
-        return await sendShown(checked, keepPower: true, readSince: started)
-    }
-
-    /// What one Brighter or Dimmer step does to each light, from how they are (or are shown) now.
-    static func stepDecision(by step: Int, ids: [String], in home: HomeSetup, shown: [ShownLight])
+    /// `homeComplete`: false when some Apple Home light couldn't be read (it might be on): then nothing is
+    /// switched on or off as a room, and only lights known to be on are stepped.
+    static func stepDecision(by step: Int, ids: [String], in home: HomeSetup, shown: [ShownLight], homeComplete: Bool = true)
         -> (changes: [String: LightChange], homeChanges: [String: LightChange]) {
         var changes: [String: LightChange] = [:]
         var homeChanges: [String: LightChange] = [:]
@@ -1374,9 +1364,13 @@ enum LightControl {
         }
         if lit.isEmpty && homeLit.isEmpty {
             // All off: Brighter switches the room on (Dimmer leaves it).
-            guard step > 0 else { return ([:], [:]) }
+            guard step > 0, homeComplete else { return ([:], [:]) }
             for id in ids { changes[id] = .power(true) }
             for light in shown { homeChanges[light.id] = .power(true) }
+        } else if !homeComplete && ((step < 0 && dimmable.allSatisfy({ $0.state.brightness <= 10 }) && homeDimmable.allSatisfy({ $0.brightness <= 10 }))
+                                    || (step > 0 && dimmable.isEmpty && homeDimmable.isEmpty)) {
+            // Would switch the room off, or its lights on, but a light that couldn't be read may be on: left as it is.
+            return ([:], [:])
         } else if step < 0 && dimmable.allSatisfy({ $0.state.brightness <= 10 }) && homeDimmable.allSatisfy({ $0.brightness <= 10 }) {
             // Everything lit is at the bottom already (or it's only plugs): Dimmer switches the room off.
             for id in ids { changes[id] = .power(false) }
@@ -1432,7 +1426,8 @@ enum LightControl {
         // (Places in line are taken when the step is worked out for real, not here: taking them now would stop
         // an earlier tap still on its way to the same lights, and this one would then step from the wrong level.
         // The app saves its own changes before the step is worked out, so an Off made meanwhile is seen.)
-        return (looks, { _ = await stepRoom(roomID, by: step) })
+        let tapped = Date()
+        return (looks, { _ = await stepRoom(roomID, by: step, tappedAt: tapped) })
     }
 
     /// The Apple Home lights shown with a room, as last saved for widgets (no Apple Home read).
@@ -1475,6 +1470,16 @@ enum LightControl {
         return await HomeHub.shared.shownSnapshot(inRoom: roomName, freshOnly: freshOnly)
         #else
         return []
+        #endif
+    }
+
+    /// The room's Apple Home lights read now, and whether every one of them could be.
+    private static func liveShown(_ roomID: String, in home: HomeSetup) async -> ([ShownLight], Bool) {
+        #if LUMEN_APP
+        guard case .some(let roomName) = shownRoom(roomID, in: home) else { return ([], true) }
+        return await HomeHub.shared.liveSnapshot(inRoom: roomName)
+        #else
+        return ([], true)
         #endif
     }
 

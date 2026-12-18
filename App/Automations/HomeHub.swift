@@ -300,6 +300,7 @@ final class HomeHub: NSObject {
     /// (nil: every one, as "All lights" does.)
     /// `freshOnly`: only lights actually read just now (a Dimmer never acts on a remembered level).
     func shownSnapshot(inRoom room: String?, freshOnly: Bool = false) async -> [LightControl.ShownLight] {
+        if freshOnly { return await liveSnapshot(inRoom: room).lights }
         if Demo.isDemo { return [] }
         await ensureReady()
         // "All lights" also counts the plugs it switches (those chosen for All off), as setShownPower does.
@@ -308,6 +309,17 @@ final class HomeHub: NSObject {
         let fresh = await readAllFresh(lights.map(\.id), within: 2)
         return lights.filter { !freshOnly || fresh.contains($0.id) }.compactMap { light($0.id) }
             .map { .init(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }
+    }
+
+    /// The lights read just now (on/off and brightness, nothing of ours pending), and whether all of them were.
+    func liveSnapshot(inRoom room: String?) async -> (lights: [LightControl.ShownLight], complete: Bool) {
+        if Demo.isDemo { return ([], true) }
+        await ensureReady()
+        let lights = room.map { switchesWithRoom($0) }
+            ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
+        let fresh = await readAllFresh(lights.map(\.id), within: 2)
+        let read = lights.filter { fresh.contains($0.id) }.compactMap { light($0.id) }
+        return (read.map { .init(id: $0.id, on: $0.isOn, dimmable: $0.dimmable, brightness: $0.brightness) }, read.count == lights.count)
     }
 
     /// Sends each Apple Home light its own change (worked out by the widget's step), and says how it went.
@@ -432,7 +444,8 @@ final class HomeHub: NSObject {
         guard let index = lights.firstIndex(where: { $0.id == id }) else { return }
         // How it looked before the changes now on their way, to go back to if they fail and it can't be read.
         if asked && lastGood[id] == nil { lastGood[id] = lights[index] }
-        if asked { changedAt[id] = Date() }
+        // (A Brighter/Dimmer step's own changes don't count: a quick second tap mustn't skip what the first set.)
+        if asked && !LightControl.stepping { changedAt[id] = Date() }
         change(&lights[index])
     }
 
