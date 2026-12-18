@@ -124,7 +124,7 @@ final class LightsModel {
     @ObservationIgnored private var lastOwnAddress: String?
     @ObservationIgnored private var lastGateways: String?
     /// Lights whose last look change was replaced before it arrived (see `apply`).
-    @ObservationIgnored fileprivate var needsFullLook: Set<String> = []
+    @ObservationIgnored var needsFullLook: Set<String> = []
     /// The change that marked each light in `needsFullLook` (cleared when that one, or a later one, lands).
     @ObservationIgnored private var lookTicket: [String: Int] = [:]
     /// Until when each light's screen look is kept as sent, whatever a status check says (see `refreshIfQuiet`).

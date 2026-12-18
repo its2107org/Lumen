@@ -1153,10 +1153,25 @@ enum LightControl {
             // not yet saved is kept, not replaced by the saved one).
             let (live, decided) = await MainActor.run { () -> (HomeSetup, ([String: LightChange], [String: LightChange], [String: Int])) in
                 var live = home
+                var unsettled: Set<String> = []
                 for index in live.bulbs.indices {
-                    if let shownHere = LightsModel.shared.bulb(live.bulbs[index].id) { live.bulbs[index].state = shownHere.state }
+                    let id = live.bulbs[index].id
+                    guard let shownHere = LightsModel.shared.bulb(id) else { continue }
+                    // A look changed in the app and not yet saved, or one a light still owes: the step carries the
+                    // whole look, not just the level (it takes over that change's place in line).
+                    if shownHere.state != live.bulbs[index].state || LightsModel.shared.needsFullLook.contains(id) { unsettled.insert(id) }
+                    live.bulbs[index].state = shownHere.state
                 }
-                return (live, decide(live))
+                var (changes, homeChanges, reserved) = decide(live)
+                for (id, change) in changes {
+                    guard unsettled.contains(id), case .brightness(let level) = change,
+                          let bulb = live.bulbs.first(where: { $0.id == id }) else { continue }
+                    var look = bulb.state
+                    look.on = true
+                    look.brightness = level
+                    changes[id] = .state(look)
+                }
+                return (live, (changes, homeChanges, reserved))
             }
             var (changes, homeChanges, reserved) = decided
             #else
@@ -1224,7 +1239,8 @@ enum LightControl {
         let targets = ids(forRoom: roomID, in: home)
         let shown = cachedShown(roomID, in: home, tiles: HomeTileStore.loadForWidget())
         let (changes, homeChanges) = stepDecision(by: step, ids: targets, in: home, shown: shown)
-        if changes.isEmpty && homeChanges.isEmpty { return nil }
+        // Nothing to show changing from the widget's picture (e.g. it shows all off) still goes on to be worked
+        // out from the app's live view: the app may have just switched a light on.
         var looks: [String: (on: Bool, brightness: Int?)] = [:]
         func look(_ change: LightChange) -> (on: Bool, brightness: Int?) {
             switch change {
