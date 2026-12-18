@@ -254,7 +254,7 @@ enum LightControl {
     /// that's on, and dimmer (Brighter) or brighter (Dimmer) than the step, is changed, with no on/off in the
     /// message (so a light that's off, or already past the step, is never touched). 0: not such a step.
     @TaskLocal static var levelOnly = 0
-    /// Set while a Brighter/Dimmer step runs: its own Apple Home changes don't count as newer changes.
+    /// Set while a widget tap's work runs (steps, levels, colours, moods): its own changes don't count as newer.
     @TaskLocal static var stepping = false
     /// When the widget step being sent was tapped.
     @TaskLocal static var tappedAt: Date?
@@ -700,6 +700,8 @@ enum LightControl {
         // Decided once: lights proven at their address (or the Govee lamp, which has no hardware-address
         // check) go to the hub now; any other light only once it has proven itself below.
         let relayedFirst = Set(bulbs.filter { LightLink.isGovee($0.id) || ($0.reachable && AddressProof.proven($0.id, at: $0.address)) }.map(\.id))
+        // Changes not from widget work are noted, so a widget tap made before them gives way.
+        if !LightControl.stepping { AppTouched.mark(planned.keys) }
         let levelOnly = LightControl.levelOnly
         let dimOnly = levelOnly != 0
         // (A Dimmer step is relayed per light, once its own reading has cleared it below.)
@@ -773,8 +775,8 @@ enum LightControl {
                         }
                     }
                     var params = params
-                    // (Switching off at the bottom step goes as it is.)
-                    if dimOnly, params["state"] as? Bool != false {
+                    // (Dimmer's bottom-step Off is checked too: a light really brighter than the bottom isn't switched off.)
+                    if dimOnly, levelOnly < 0 || params["state"] as? Bool != false {
                         // Read the light now: only one that's on, and not already past the step, is changed.
                         let stop: @Sendable () -> Bool = { ticket.map { !Sequencer.isCurrent($0, for: bulb.id) } ?? false }
                         var reading: [String: Any]?
@@ -795,12 +797,18 @@ enum LightControl {
                             }
                         }
                         guard let reading else { return (bulb.id, newState, .noAnswer, false) }
-                        let target = params["dimming"] as? Int ?? 0
-                        guard reading["state"] as? Bool == true, let now = reading["dimming"] as? Int,
-                              levelOnly < 0 ? now > target : now < target else {
-                            return (bulb.id, newState, .superseded, false)
+                        if params["state"] as? Bool == false {
+                            if reading["state"] as? Bool == true, let now = reading["dimming"] as? Int, now > 10 {
+                                return (bulb.id, newState, .superseded, false)
+                            }
+                        } else {
+                            let target = params["dimming"] as? Int ?? 0
+                            guard reading["state"] as? Bool == true, let now = reading["dimming"] as? Int,
+                                  levelOnly < 0 ? now > target : now < target else {
+                                return (bulb.id, newState, .superseded, false)
+                            }
+                            params.removeValue(forKey: "state")
                         }
-                        params.removeValue(forKey: "state")
                     }
                     // A widget tap whose time ran out while this light was being identified isn't sent.
                     if let sendBy = LightControl.sendBy, Date() >= sendBy { return (bulb.id, newState, .superseded, false) }
@@ -1290,7 +1298,12 @@ enum LightControl {
                 // Switching the room on (or its lights on) after a light here was changed since the tap (an Off in
                 // the app while Apple Home was being read): that newer change stands.
                 let switchesOn = changes.values.contains { if case .power(true) = $0 { true } else if case .state(let s) = $0 { s.on } else { false } }
-                    || homeChanges.values.contains { if case .power(true) = $0 { true } else { false } }
+                    || homeChanges.contains { id, change in
+                        if case .power(true) = change { return true }
+                        // (Brighter with only plugs on switches the off Apple Home lights on at the first step.)
+                        if step > 0, case .brightness = change, decidedShown.contains(where: { $0.id == id && !$0.on }) { return true }
+                        return false
+                    }
                 if switchesOn, litElsewhere || homeTouched { return ([:], [:], given, false) }
                 if switchesOn, let seen, ids.contains(where: { Sequencer.latest(for: $0) != seen[$0] ?? nil }) { return ([:], [:], given, false) }
                 var reserved = given
@@ -1369,7 +1382,9 @@ enum LightControl {
             }
             #if LUMEN_APP
             // A whole look that landed settles what the light owed.
-            let landed = pendingPromotion.filter { report.results[$0] == .done }
+            // (Not away: Apple Home was sent only the level, not the look.)
+            let wentAway = await MainActor.run { LightsModel.shared.isAway }
+            let landed = wentAway ? [] : pendingPromotion.filter { report.results[$0] == .done }
             if !landed.isEmpty {
                 await MainActor.run {
                     // Only if nothing newer was sent since (a newer colour change keeps its own mark).
@@ -1601,13 +1616,22 @@ enum LightControl {
         #endif
     }
 
+    /// `tappedAt`: a widget tap's time; a light changed since (in the app, by Siri) is left to that change.
+    static func setRoom(_ roomID: String, _ change: LightChange, tappedAt: Date?) async -> Report {
+        guard let tappedAt else { return await setRoom(roomID, change) }
+        return await $stepping.withValue(true) {
+            await $tappedAt.withValue(tappedAt) { await setRoom(roomID, change) }
+        }
+    }
+
     static func setRoom(_ roomID: String, _ change: LightChange) async -> Report {
         let box = Box(Report())
         await changeStore(hasLocalTargets: { home in
             let changes = Dictionary(ids(forRoom: roomID, in: home).map { ($0, change) }, uniquingKeysWith: { a, _ in a })
             return !home.playable(home.withPartners(changes)).isEmpty
         }, targets: { ids(forRoom: roomID, in: $0) }) { home in
-            let ids = ids(forRoom: roomID, in: home)
+            let tapped = LightControl.tappedAt
+            let ids = ids(forRoom: roomID, in: home).filter { id in tapped.map { !AppTouched.changed(id, since: $0) } ?? true }
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
             let power: Bool? = { if case .power(let on) = change { return on } else { return nil } }()
             async let shown: HomeOutcome = switchShownLights(roomID, on: power, look: power == nil ? change : nil, in: home)
@@ -1756,6 +1780,14 @@ enum LightControl {
     }
 
     @discardableResult
+    /// `tappedAt`: a widget tap's time; a light changed since is left to that change.
+    static func applyMood(_ moodID: String, tappedAt: Date?) async -> Report {
+        guard let tappedAt else { return await applyMood(moodID) }
+        return await $stepping.withValue(true) {
+            await $tappedAt.withValue(tappedAt) { await applyMood(moodID) }
+        }
+    }
+
     static func applyMood(_ moodID: String) async -> Report {
         let box = Box(Report())
         await changeStore(hasLocalTargets: { home in
@@ -1766,12 +1798,29 @@ enum LightControl {
             let looks = mood.homeLooks ?? [:]
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
             async let homeSent: HomeOutcome = sendHomeLooks(looks)
-            var (updated, report) = await applyFromWidget(mood.settings.mapValues(\.change), in: home)
+            let tapped = LightControl.tappedAt
+            let settings = mood.settings.filter { id, _ in tapped.map { !AppTouched.changed(id, since: $0) } ?? true }
+            var (updated, report) = await applyFromWidget(settings.mapValues(\.change), in: home)
             report.add(await homeSent)
             box.value = report
             return (updated, report.tickets)
         }
         return box.value
+    }
+}
+
+/// When each light was last changed other than by a widget tap's own work (the app, Siri, automations): a widget
+/// tap made before that gives way to it.
+enum AppTouched {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var at: [String: Date] = [:]
+    static func mark<S: Sequence>(_ ids: S) where S.Element == String {
+        let now = Date()
+        lock.lock(); for id in ids { at[id] = now }; lock.unlock()
+    }
+    static func changed(_ id: String, since date: Date) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return at[id].map { $0 >= date } ?? false
     }
 }
 

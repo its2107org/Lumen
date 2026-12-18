@@ -285,6 +285,7 @@ final class HomeHub: NSObject {
         var chosen = room.map { switchesWithRoom($0) }
             ?? (homeOnlyLights + plugs.filter { shownChoices[$0.id] != false && inAllOff($0) })
         if let since = unchangedSince { chosen = chosen.filter { actions[$0.id, default: 0] == since[$0.id, default: 0] } }
+        if let tapped = LightControl.tappedAt { chosen = chosen.filter { !changedOutside($0.id, since: tapped) } }
         // Sent to each whatever it last showed: just after launch Apple Home's remembered state can be stale.
         let result = await outcome(for: chosen.map(\.id)) { for light in chosen { setPower(light.id, on: on) } }
         await flushWidgetCache(force: true)
@@ -297,6 +298,7 @@ final class HomeHub: NSObject {
         if Demo.isDemo { return Outcome() }
         await ensureReady()
         let ids = (room.map { inRoom($0) } ?? homeOnlyLights).map(\.id)
+            .filter { id in LightControl.tappedAt.map { !changedOutside(id, since: $0) } ?? true }
         let result = await outcomeCounting(for: ids) { () -> [String]? in LightsModel.shared.applyToHomeLights(change, ids: ids) }
         await flushWidgetCache(force: true)
         return result
@@ -402,6 +404,8 @@ final class HomeHub: NSObject {
     func applyWhenReady(_ looks: [String: HomeLook]) async -> Outcome {
         if Demo.isDemo || looks.isEmpty { return Outcome() }
         await ensureReady()
+        let looks = LightControl.tappedAt.map { tapped in looks.filter { !changedOutside($0.key, since: tapped) } } ?? looks
+        if looks.isEmpty { return Outcome() }
         let result = await outcome(for: Array(looks.keys)) { apply(looks) }
         await flushWidgetCache(force: true)
         return result
@@ -461,6 +465,11 @@ final class HomeHub: NSObject {
     @ObservationIgnored private var lastGood: [String: Light] = [:]
     /// When Lumen last changed each light (a fresh reading taken before that is out of date).
     @ObservationIgnored private var changedAt: [String: Date] = [:]
+
+    /// Changed since `date` by something other than a widget tap's work (the app, Siri).
+    func changedOutside(_ id: String, since date: Date) -> Bool {
+        changedAt[id].map { $0 >= date } ?? false
+    }
 
     /// Nothing of ours has changed this light since `date`, and no change of ours is on its way.
     func untouched(_ id: String, since date: Date) -> Bool {
@@ -1038,6 +1047,13 @@ final class HomeHub: NSObject {
             return nil
         }
         // Steps made in another home can't be seen from this one: change nothing rather than lose track of them.
+        // Its home isn't showing right now (it may come back): nothing is changed, or its steps there would keep
+        // running unseen.
+        if let saved, let owner = saved.homeID, owner != home.uniqueIdentifier,
+           manager?.homes.contains(where: { $0.uniqueIdentifier == owner }) != true {
+            automationFailed("The Apple Home home this automation was set up in isn't available right now. Try again later.")
+            return nil
+        }
         if let saved, belongsElsewhere(saved, than: home) {
             automationFailed("This automation was set up in another Apple Home home. Switch to that home to change it.")
             return nil
@@ -1072,8 +1088,8 @@ final class HomeHub: NSObject {
         return entry
     }
 
-    /// Whether its steps are in another home, not this one. A home that's no longer in Apple Home at all doesn't
-    /// count (its automations could otherwise never be deleted). Older ones (no home recorded) go by their steps.
+    /// Whether its steps are in another home that's showing, not this one (a home not showing is refused
+    /// separately). Older ones (no home recorded) go by their steps.
     private func belongsElsewhere(_ saved: Automation, than home: HMHome) -> Bool {
         if let owner = saved.homeID {
             return owner != home.uniqueIdentifier && manager?.homes.contains { $0.uniqueIdentifier == owner } == true

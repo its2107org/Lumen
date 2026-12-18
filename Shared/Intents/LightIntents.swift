@@ -265,9 +265,9 @@ struct WidgetMoodIntent: LiveActivityIntent {
     init(moodID: String) { self.moodID = moodID }
 
     func perform() async throws -> some IntentResult {
-        let moodID = moodID
+        let moodID = moodID, tapped = Date()
         await WidgetPending.tap {
-            (LightControl.plannedMood(moodID), { await LightControl.applyMood(moodID) })
+            (LightControl.plannedMood(moodID), { await LightControl.applyMood(moodID, tappedAt: tapped) })
         }
         return .result()
     }
@@ -293,9 +293,9 @@ struct WidgetBrightnessIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        let roomID = roomID, level = level
+        let roomID = roomID, level = level, tapped = Date()
         await WidgetPending.tap {
-            (LightControl.plannedBrightness(roomID, level), { await LightControl.setRoom(roomID, .brightness(level)) })
+            (LightControl.plannedBrightness(roomID, level), { await LightControl.setRoom(roomID, .brightness(level), tappedAt: tapped) })
         }
         return .result()
     }
@@ -358,9 +358,9 @@ struct WidgetColourIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         let mode: LightMode = kelvin > 0 ? .white(kelvin: kelvin) : .colour(red: red, green: green, blue: blue)
         // Shown on at once; the lights are sent the look just after.
-        let roomID = roomID
+        let roomID = roomID, tapped = Date()
         await WidgetPending.tap {
-            (LightControl.plannedBrightness(roomID, nil), { await LightControl.setRoom(roomID, .mode(mode)) })
+            (LightControl.plannedBrightness(roomID, nil), { await LightControl.setRoom(roomID, .mode(mode), tappedAt: tapped) })
         }
         return .result()
     }

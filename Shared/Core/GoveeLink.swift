@@ -175,7 +175,10 @@ enum GoveeLink {
     /// Whether the lamp's status shows everything asked (not just on or off).
     static func took(_ params: [String: Any], _ pilot: [String: Any]) -> Bool {
         if params["state"] as? Bool == false { return true }
-        if let level = params["dimming"] as? Int, let now = pilot["dimming"] as? Int, abs(level - now) > 2 { return false }
+        if let level = params["dimming"] as? Int {
+            // A status without its brightness doesn't prove the level took.
+            guard let now = pilot["dimming"] as? Int, abs(level - now) <= 2 else { return false }
+        }
         if let kelvin = params["temp"] as? Int {
             guard let now = pilot["temp"] as? Int, abs(min(9000, max(2000, kelvin)) - now) <= 150 else { return false }
         } else if let red = params["r"] as? Int, let green = params["g"] as? Int, let blue = params["b"] as? Int {
