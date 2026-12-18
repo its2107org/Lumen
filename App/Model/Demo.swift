@@ -386,7 +386,8 @@ enum SelfTest {
         }
         var moved = HomeStore.load()
         if let index = moved.bulbs.firstIndex(where: { $0.id == bulb.id }) { moved.bulbs[index].address = "10.255.255.1" }
-        moved = await LightControl.apply(.power(true), to: [bulb.id], in: moved)
+        // From the app (widgets and Siri leave the search to the app, so a tap never waits on one).
+        moved = await LightControl.applyReporting([bulb.id: .power(true)], in: moved, patient: true).0
         if moved.bulbs.first?.address != bulb.address { problems.append("moved light not found again") }
 
         finish(report, problems)
