@@ -1104,9 +1104,8 @@ enum LightControl {
         return (changes, homeChanges)
     }
 
-    /// For a widget or Control Centre Brighter/Dimmer tap: works the step out from what the widgets show
-    /// right now (so quick taps add up), and returns how it looks straight away plus the work that sends
-    /// exactly those levels. The widget redraws at once; the lights follow.
+    /// For a widget or Control Centre Brighter/Dimmer tap: how it looks straight away, worked out from what
+    /// the widgets show now (so a quick second tap shows the next step), plus the work that does the step.
     static func plannedStep(_ roomID: String, by step: Int) -> (looks: [String: (on: Bool, brightness: Int?)], work: @Sendable () async -> Void)? {
         let home = HomeStore.loadForWidget()
         let tiles = HomeTileStore.loadForWidget()
@@ -1135,14 +1134,11 @@ enum LightControl {
             for partner in home.bulbs where partner.joinedTo == id { looks[partner.id] = look(change) }
         }
         for (id, change) in homeChanges { looks["home:" + id] = look(change) }
-        return (looks, {
-            await changeStore(hasLocalTargets: { !changes.isEmpty && !ids(forRoom: roomID, in: $0).isEmpty }) { saved in
-                async let homeSent: HomeOutcome = sendShown(homeChanges)
-                let (updated, report) = await applyFromWidget(changes, in: saved)
-                _ = await homeSent
-                return (updated, report.tickets)
-            }
-        })
+        // The real step is worked out again when it's sent, from the lights as last known (and Apple Home read
+        // fresh), not from the widget's picture: taps on the same lights run one after another and each saves
+        // its result, so quick taps still add up, but a light changed meanwhile elsewhere is stepped from where
+        // it really is (never switched on by Dimmer, never jumped back).
+        return (looks, { _ = await stepRoom(roomID, by: step) })
     }
 
     /// The name of the room whose Apple Home lights go with it (nil for "everywhere"); none for picked lights.

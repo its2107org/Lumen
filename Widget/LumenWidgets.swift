@@ -284,13 +284,19 @@ struct DimmerProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: DimmerWidgetConfiguration, in context: Context) async -> Timeline<DimmerEntry> {
-        Timeline(entries: [entry(for: configuration, home: HomeStore.loadForWidget())], policy: .after(WidgetPending.nextRefresh()))
+        var entries = [entry(for: configuration, home: HomeStore.loadForWidget())]
+        // As a tap shown as asked runs out, the widget goes back to how the lights were last known.
+        if let expiry = WidgetPending.soonestExpiry(), expiry > .now {
+            entries.append(entry(for: configuration, home: HomeStore.load(), tiles: HomeTileStore.load(), at: expiry.addingTimeInterval(0.5)))
+        }
+        return Timeline(entries: entries, policy: .after(WidgetPending.nextRefresh()))
     }
 
-    private func entry(for configuration: DimmerWidgetConfiguration, home: HomeSetup) -> DimmerEntry {
+    private func entry(for configuration: DimmerWidgetConfiguration, home: HomeSetup, tiles: [HomeTile]? = nil,
+                       at date: Date = .now) -> DimmerEntry {
         let target = WidgetTarget(room: configuration.room, lights: configuration.lights)
-        return DimmerEntry(date: .now, room: RoomInfo.make(roomID: target.id, name: target.name, symbol: target.symbol, home: home,
-                                                           homeTiles: HomeTileStore.loadForWidget()), home: home)
+        return DimmerEntry(date: date, room: RoomInfo.make(roomID: target.id, name: target.name, symbol: target.symbol, home: home,
+                                                           homeTiles: tiles ?? HomeTileStore.loadForWidget()), home: home)
     }
 }
 

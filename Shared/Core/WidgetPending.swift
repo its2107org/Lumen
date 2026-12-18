@@ -56,7 +56,8 @@ enum WidgetPending {
     }
 
     /// The change has gone out (or was dropped): widgets show the real state again.
-    static func clear(_ ids: some Sequence<String>, tap: UUID) {
+    /// `expired`: the tap ran out before it finished, so widgets are redrawn even if its entries already lapsed.
+    static func clear(_ ids: some Sequence<String>, tap: UUID, expired: Bool = false) {
         lock.lock()
         var removed = false
         if var all = loadChecked() {
@@ -64,7 +65,7 @@ enum WidgetPending {
             if removed { save(all) }
         }
         lock.unlock()
-        if removed { HomeStore.refreshSystemSurfaces() }
+        if removed || expired { HomeStore.refreshSystemSurfaces() }
     }
 
     /// When the soonest shown tap runs out, if any is shown.
