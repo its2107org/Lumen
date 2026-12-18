@@ -59,7 +59,6 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension:
                 - lumensetup
-        LSSupportsOpeningDocumentsInPlace: false
         CFBundleURLTypes:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleURLSchemes:
