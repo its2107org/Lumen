@@ -270,14 +270,16 @@ enum LightControl {
 
     /// For a widget tap: the lights it may change (partners included, minus any changed after the tap), and
     /// their places in line, decided in one step on the main thread, where the app takes its own.
-    static func claimForTap(_ changes: [String: LightChange], in home: HomeSetup) async -> (Set<String>, [String: Int]) {
+    /// Also returns the changes themselves, partners expanded and filtered the same way (a partner kept while
+    /// its lead gives way still gets its change).
+    static func claimForTap(_ changes: [String: LightChange], in home: HomeSetup) async -> (Set<String>, [String: Int], [String: LightChange]) {
         let tapped = LightControl.tappedAt
         return await MainActor.run {
-            let all = home.playable(home.withPartners(changes)).keys
-            let kept = all.filter { id in tapped.map { !AppTouched.changed(id, since: $0) } ?? true }
+            let all = home.playable(home.withPartners(changes))
+            let kept = all.filter { id, _ in tapped.map { !AppTouched.changed(id, since: $0) } ?? true }
             var tickets: [String: Int] = [:]
-            for id in kept { tickets[id] = Sequencer.next(for: id) }
-            return (Set(kept), tickets)
+            for id in kept.keys { tickets[id] = Sequencer.next(for: id) }
+            return (Set(kept.keys), tickets, kept)
         }
     }
 
@@ -834,6 +836,7 @@ enum LightControl {
                                 var real = bulb.state
                                 real.on = true
                                 real.brightness = now
+                                real.lookPending = nil
                                 return (bulb.id, real, .done, false)
                             }
                         } else {
@@ -1268,6 +1271,7 @@ enum LightControl {
                 guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { continue }
                 home.bulbs[index].state.on = true
                 home.bulbs[index].state.brightness = level
+                home.bulbs[index].state.lookPending = nil
                 report.results[id] = .done
             }
         }
@@ -1282,7 +1286,10 @@ enum LightControl {
         // Each light's place in line (a newer change from the app or another widget wins over this one).
         var tickets = given ?? [:]
         // Only lights this change really goes to take a place in line (not a plug that can't take it).
-        for id in home.playable(home.withPartners(changes)).keys where tickets[id] == nil { tickets[id] = Sequencer.next(for: id) }
+        // (A widget tap's claim holds here too: no light outside it gets a place.)
+        for id in home.playable(home.withPartners(changes)).keys where tickets[id] == nil && (LightControl.onlyThese.map { $0.contains(id) } ?? true) {
+            tickets[id] = Sequencer.next(for: id)
+        }
         await hub.ensureReady()
         let frozen = tickets
         let (states, unreached, twins) = await MainActor.run { () -> ([String: LightState], Set<String>, [String: String]) in
@@ -1474,7 +1481,15 @@ enum LightControl {
         var changes: [String: LightChange] = [:]
         var homeChanges: [String: LightChange] = [:]
         // Combined bulbs follow their lead, so only leads are stepped.
-        let members = home.bulbs.filter { ids.contains($0.id) && $0.joinedTo == nil }
+        // A lead that's off while a combined partner is still lit (it dropped out at the bottom step, say) steps
+        // from that partner, so the lamp isn't ignored.
+        let members = home.bulbs.filter { ids.contains($0.id) && $0.joinedTo == nil }.map { lead -> Bulb in
+            guard !lead.state.on, let lit = home.partners(of: lead.id).filter({ $0.state.on && $0.kind.hasBrightness })
+                .max(by: { $0.state.brightness < $1.state.brightness }) else { return lead }
+            var stand = lead
+            stand.state = lit.state
+            return stand
+        }
         let lit = members.filter { $0.state.on }
         let dimmable = lit.filter { $0.kind.hasBrightness }
         let homeLit = shown.filter(\.on)
@@ -1704,8 +1719,8 @@ enum LightControl {
             let changes = Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a })
             var (updated, report): (HomeSetup, Report)
             if LightControl.tappedAt != nil {
-                let (kept, tickets) = await claimForTap(changes, in: home)
-                (updated, report) = await $onlyThese.withValue(kept) { await applyFromWidget(changes.filter { kept.contains($0.key) }, in: home, tickets: tickets) }
+                let (kept, tickets, claimed) = await claimForTap(changes, in: home)
+                (updated, report) = await $onlyThese.withValue(kept) { await applyFromWidget(claimed, in: home, tickets: tickets) }
             } else {
                 (updated, report) = await applyFromWidget(changes, in: home)
             }
@@ -1835,7 +1850,7 @@ enum LightControl {
             let claimed: Set<String>?
             let reserved: [String: Int]
             if LightControl.tappedAt != nil {
-                let (kept, tickets) = await claimForTap(Dictionary(ids.map { ($0, LightChange.power(true)) }, uniquingKeysWith: { a, _ in a }), in: saved)
+                let (kept, tickets, _) = await claimForTap(Dictionary(ids.map { ($0, LightChange.power(true)) }, uniquingKeysWith: { a, _ in a }), in: saved)
                 (claimed, reserved) = (kept, tickets)
             } else {
                 claimed = nil
@@ -1888,8 +1903,8 @@ enum LightControl {
             let changes = mood.settings.mapValues(\.change)
             var (updated, report): (HomeSetup, Report)
             if LightControl.tappedAt != nil {
-                let (kept, tickets) = await claimForTap(changes, in: home)
-                (updated, report) = await $onlyThese.withValue(kept) { await applyFromWidget(changes.filter { kept.contains($0.key) }, in: home, tickets: tickets) }
+                let (kept, tickets, claimed) = await claimForTap(changes, in: home)
+                (updated, report) = await $onlyThese.withValue(kept) { await applyFromWidget(claimed, in: home, tickets: tickets) }
             } else {
                 (updated, report) = await applyFromWidget(changes, in: home)
             }
