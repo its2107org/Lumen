@@ -20,10 +20,11 @@ enum HomeMatcher {
               hub.status == .ready else { return 0 }
         isRunning = true
         defer { isRunning = false }
-        model.linkGoveeToHome()
-        // Only at home: it compares what the lights say over Wi-Fi.
+        // Only at home: it compares what the lights say over Wi-Fi (and a Govee lamp is linked only once it's
+        // known to be ours).
         for _ in 0..<20 where !model.isHome { try? await Task.sleep(for: .milliseconds(500)) }
         guard model.isHome else { return 0 }
+        model.linkGoveeToHome()
 
         // Apple Home lights that didn't match, with how many times they've been tried (given up after 3).
         var attempts = (UserDefaults.standard.dictionary(forKey: triedKey) as? [String: Int]) ?? [:]

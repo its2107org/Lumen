@@ -263,10 +263,10 @@ enum LightLink {
     }
 
     static func setPilot(_ params: [String: Any], id: String, address: String, schedule: [TimeInterval],
-                         ticket: Int? = nil, allowLonger: Bool = false) async -> WizLink.Outcome {
-        if isGovee(id) { return await GoveeLink.setPilot(params, on: address, key: id, schedule: schedule, ticket: ticket) }
+                         ticket: Int? = nil, allowLonger: Bool = false, stopIf: (@Sendable () -> Bool)? = nil) async -> WizLink.Outcome {
+        if isGovee(id) { return await GoveeLink.setPilot(params, on: address, key: id, schedule: schedule, ticket: ticket, stopIf: stopIf) }
         return await WizLink.send("setPilot", params: params, to: address, schedule: schedule, key: id, ticket: ticket,
-                                  allowLonger: allowLonger)
+                                  allowLonger: allowLonger, stopIf: stopIf)
     }
 
     static func fire(_ params: [String: Any], id: String, address: String) {

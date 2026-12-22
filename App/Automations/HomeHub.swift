@@ -341,6 +341,7 @@ final class HomeHub: NSObject {
         await ensureReady()
         let changes = readSince.map { since in changes.filter { untouched($0.key, since: since) } } ?? changes
         if changes.isEmpty { return Outcome() }
+        if let end = LightControl.sendBy, Date() >= end { return Outcome() }
         let result = await outcomeCounting(for: Array(changes.keys)) { () -> [String]? in
             changes.flatMap { id, change in LightsModel.shared.applyToHomeLights(change, ids: [id], keepPower: keepPower) }
         }
@@ -593,6 +594,8 @@ final class HomeHub: NSObject {
         let started = Date()
         let read = await readAllFresh(Array(targets.keys), within: seconds)
         var sent: Set<String> = [], left: Set<String> = []
+        // A widget tap whose time is up sends nothing more.
+        if let end = LightControl.sendBy, Date() >= end { return ([], []) }
         for (id, target) in targets {
             // Rechecked just before sending: changed by the app while the others were read, it's left alone.
             guard read.contains(id), untouched(id, since: started), let light = light(id) else { continue }
@@ -602,6 +605,14 @@ final class HomeHub: NSObject {
         }
         await waitForWrites()
         return (sent.subtracting(failedOrPending(Array(sent))), left)
+    }
+
+    /// The lights just read (on/off and brightness) as off or at 10% or below.
+    func atBottom(_ ids: [String], within seconds: Double = 1.5) async -> Set<String> {
+        guard !ids.isEmpty, !Demo.isDemo else { return [] }
+        await ensureReady()
+        let read = await readAllFresh(ids, within: seconds)
+        return Set(ids.filter { id in read.contains(id) && light(id).map { !$0.isOn || $0.brightness <= 10 } == true })
     }
 
     /// Lights read in time, filled in from several reads at once.

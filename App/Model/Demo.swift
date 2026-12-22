@@ -967,7 +967,19 @@ enum RealCheck {
     /// Every feature, driven the way the app, widgets and Siri drive it, on one room's lights (or the lights
     /// picked with -LumenOnlyLights); each light is read back after every step (on the light itself, and
     /// compared with the screen). Kept at 30% or dimmer. Everything is put back exactly at the end.
+    /// Partners the sweep combined, separated again however the sweep ends (an early skip included).
+    nonisolated(unsafe) private static var sweepCombined: [String] = []
+
     static func featureSweep(roomName: String) async -> [String] {
+        sweepCombined = []
+        let lines = await featureSweepSteps(roomName: roomName)
+        let model = LightsModel.shared
+        for partner in sweepCombined where model.bulb(partner)?.joinedTo != nil { model.separate(partner) }
+        sweepCombined = []
+        return lines
+    }
+
+    private static func featureSweepSteps(roomName: String) async -> [String] {
         let model = LightsModel.shared
         let scope = onlyLights != nil ? "picked lights" : roomName
         var lines = ["== Feature sweep (\(scope) only; every light read back after every step; all put back)"]
@@ -989,6 +1001,7 @@ enum RealCheck {
             func find(_ part: String) -> Bulb? { model.home.bulbs.first { $0.address.hasSuffix("." + part) || $0.id.lowercased() == part.lowercased() } }
             if parts.count == 2, let lead = find(parts[0]), let partner = find(parts[1]), lead.reachable, partner.reachable {
                 model.combine(partner.id, into: lead.id)
+                sweepCombined.append(partner.id)
                 try? await Task.sleep(for: .seconds(1))
                 pairs.append((lead, partner))
                 lines.append("     Combined for this sweep: \(lead.name) + \(partner.name)")

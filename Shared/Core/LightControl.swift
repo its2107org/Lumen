@@ -258,6 +258,9 @@ enum LightControl {
     @TaskLocal static var stepping = false
     /// When the widget step being sent was tapped.
     @TaskLocal static var tappedAt: Date?
+    /// This change (from Siri, say) has already been noted as an outside change: its Apple Home fallback, coming
+    /// a moment later, mustn't note it again (a widget tap in between would then give way to it wrongly).
+    @TaskLocal static var noted = false
 
     /// How a change went for one light.
     enum LightResult: Sendable, Equatable {
@@ -340,7 +343,7 @@ enum LightControl {
                                onResult given: (@Sendable (String, LightResult) -> Void)? = nil) async -> (HomeSetup, Report) {
         // A change not from a widget tap's work (the app, Siri) is noted once, here (not on retries or resends),
         // so a widget tap made before it gives way.
-        if !LightControl.stepping { AppTouched.mark(home.withPartners(Array(changes.keys))) }
+        if !LightControl.stepping && !LightControl.noted { AppTouched.mark(home.withPartners(Array(changes.keys))) }
         var home = home
         var report = Report()
         // How each light was before: the caller's, if given (the look before a slider drag, not one it passed
@@ -799,8 +802,17 @@ enum LightControl {
                         }
                         guard let reading else { return (bulb.id, newState, .noAnswer, false) }
                         if params["state"] as? Bool == false {
-                            if reading["state"] as? Bool == true, let now = reading["dimming"] as? Int, now > 10 {
+                            // On, with no level in the reading: no telling it's at the bottom, so it's left as it is.
+                            if reading["state"] as? Bool == true, reading["dimming"] as? Int == nil {
                                 return (bulb.id, newState, .superseded, false)
+                            }
+                            if reading["state"] as? Bool == true, let now = reading["dimming"] as? Int, now > 10 {
+                                // Really brighter than the bottom: left on, and its real level saved, so the next
+                                // Dimmer tap steps down from there (not another refused Off).
+                                var real = bulb.state
+                                real.on = true
+                                real.brightness = now
+                                return (bulb.id, real, .done, false)
                             }
                         } else {
                             let target = params["dimming"] as? Int ?? 0
@@ -823,8 +835,10 @@ enum LightControl {
                     if !dimOnly, provenNow, !relayedFirst.contains(bulb.id), relay, !WizLink.offline, ticket.map({ Sequencer.isCurrent($0, for: bulb.id) }) ?? true {
                         HubLink.relay([HubLink.Item(id: bulb.id, address: bulb.address, params: params)])
                     }
+                    // A widget tap's resends stop when its time is up (it's no longer shown as asked by then).
+                    let deadline = LightControl.sendBy
                     let outcome = await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket,
-                                                           allowLonger: patient)
+                                                           allowLonger: patient, stopIf: deadline.map { end in { Date() >= end } })
                     // Firmware that doesn't take below 10% says no: send 10% instead and remember its floor.
                     if case .rejected = outcome, let dimming = params["dimming"] as? Int, dimming < 10, !LightLink.isGovee(bulb.id) {
                         var atTen = params
@@ -1125,6 +1139,11 @@ enum LightControl {
     /// are tried through Apple Home too (it may be a Wi-Fi away from home not yet noticed).
     private static func routeWidgetChange(_ changes: [String: LightChange], in home: HomeSetup,
                                           tickets: [String: Int] = [:]) async -> (HomeSetup, Report) {
+        // Noted once, at the start, whichever way it then goes (direct, then perhaps Apple Home).
+        if !LightControl.stepping && !LightControl.noted {
+            AppTouched.mark(home.withPartners(Array(changes.keys)))
+            return await $noted.withValue(true) { await routeWidgetChange(changes, in: home, tickets: tickets) }
+        }
         #if LUMEN_APP
         let (away, home_) = await MainActor.run { (LightsModel.shared.isAway, LightsModel.shared.isHome) }
         // A Dimmer step never takes the Apple Home fallback at home (a light that didn't answer says so);
@@ -1194,8 +1213,10 @@ enum LightControl {
         }
         if !offs.isEmpty {
             // (Not a light Lumen changed since this step began.)
+            // Only twins just read at the bottom (or already off): one really brighter is left on.
+            let low = await HomeHub.shared.atBottom(Array(offs.values))
             let offs = await MainActor.run { () -> [String: String] in
-                let current = offs.filter { HomeHub.shared.untouched($0.value, since: started) }
+                let current = offs.filter { low.contains($0.value) && HomeHub.shared.untouched($0.value, since: started) }
                 for twin in current.values { HomeHub.shared.setPower(twin, on: false) }
                 return current
             }

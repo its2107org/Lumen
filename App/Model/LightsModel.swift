@@ -152,6 +152,8 @@ final class LightsModel {
     /// `takeTicket`: false when the caller (widgets, Siri away) already took this change's ticket.
     private func sendThroughHome(_ changes: [String: LightChange], showOnly: Bool = false, takeTicket: Bool = true) -> [String: LightChange] {
         guard isAway || forceHome || !goveeViaHome.isEmpty, !Demo.isDemo else { return changes }
+        // The app's own change through Apple Home counts as newer than any widget tap still queued.
+        if !showOnly && !LightControl.stepping && !LightControl.noted { AppTouched.mark(home.withPartners(Array(changes.keys))) }
         var rest = changes
         let hub = HomeHub.shared
         for index in home.bulbs.indices {
@@ -214,7 +216,7 @@ final class LightsModel {
     func applyAway(_ changes: [String: LightChange], force: Bool = false) -> (states: [String: LightState], unreached: Set<String>, twins: [String: String]) {
         updateNetworkProblem()
         // The app's own change through Apple Home counts as newer than any widget tap still queued.
-        if !LightControl.stepping { AppTouched.mark(home.withPartners(Array(changes.keys))) }
+        if !LightControl.stepping && !LightControl.noted { AppTouched.mark(home.withPartners(Array(changes.keys))) }
         // A Govee lamp combined with a WiZ bulb isn't pulled in through its partner: it's direct only at home,
         // and it may already have taken this change directly. (Named itself while away, it goes as asked.)
         let expanded = home.playable(home.withPartners(changes)).filter { id, _ in
@@ -425,7 +427,7 @@ final class LightsModel {
         if !force {
             guard Date().timeIntervalSince(lastGoveeScan) > 60 else { return }
             // (Away, "reachable" can come from Apple Home, so it doesn't mean the lamp was found here.)
-            if !known.isEmpty && known.allSatisfy(\.reachable) && !isAway {
+            if !known.isEmpty && known.allSatisfy(\.reachable) && isHome {
                 if nameGoveeFromHome() { HomeStore.saveInBackground(home) }
                 return
             }
