@@ -875,14 +875,21 @@ final class LightsModel {
         // Quick reads only; looking for a light that moved address happens separately, so the lights that
         // did answer show straight away.
         // The first light to answer marks this Wi-Fi as home straight away (not after the slowest one).
-        let refreshed = await LightControl.refresh(before, allowSearch: false, onAnswer: { [weak self] in
+        // Only counted when the phone is still on the same Wi-Fi (same own address and router) as when the
+        // check started, so a late reply from the last network can't mark a new one as home.
+        let startAddress = LocalNetwork.ownAddress()
+        let startGateways = lastGateways
+        let onAnswer: (@Sendable () -> Void)? = answeredOnThisNetwork || startAddress == nil ? nil : { [weak self] in
             Task { @MainActor in
-                guard let self, !self.answeredOnThisNetwork, LocalNetwork.ownAddress() == self.lastOwnAddress else { return }
+                guard let self, !self.answeredOnThisNetwork, LocalNetwork.ownAddress() == startAddress,
+                      startGateways == nil || self.lastGateways == startGateways else { return }
+                if self.lastOwnAddress != startAddress { self.lastOwnAddress = startAddress }
                 self.answeredOnThisNetwork = true
                 self.allMissedInARow = 0
                 self.updateNetworkProblem()
             }
-        })
+        }
+        let refreshed = await LightControl.refresh(before, allowSearch: false, onAnswer: onAnswer)
         if refreshed.bulbs.contains(where: { !$0.reachable && !LightLink.isGovee($0.id) }) {
             relocateSoon()
         } else {
@@ -891,7 +898,7 @@ final class LightsModel {
             relocateGap = 30
         }
         // Ignore the answer if anything was changed meanwhile.
-        guard Date() > quietUntil, counter == changeCounter else { return }
+        guard Date() > quietUntil, counter == changeCounter else { return false }
         var merged = home
         var visibleChange = false
         let missedAll = !refreshed.bulbs.isEmpty && refreshed.bulbs.allSatisfy { !$0.reachable }
@@ -969,6 +976,7 @@ final class LightsModel {
         if merged != home { home = merged }
         // Saving also refreshes the widgets, so only when something you'd see has changed.
         if visibleChange { HomeStore.saveInBackground(home) }
+        return false
     }
 
     func refreshNow() async {

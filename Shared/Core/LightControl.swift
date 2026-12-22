@@ -1375,20 +1375,19 @@ enum LightControl {
             #if LUMEN_APP
             homeAlongside = await MainActor.run {
                 let lit = ids.compactMap { LightsModel.shared.bulb($0) }.filter { $0.joinedTo == nil && $0.state.on && $0.kind.hasBrightness }
-                if step > 0 { return !lit.isEmpty }
-                // (Dimmer also counts a lit partner of a lead that's off.)
-                let litPartners = ids.filter { LightsModel.shared.bulb($0)?.state.on == false }
+                // (A lit partner of a lead that's off counts as its lamp being lit.)
+                let litPartners = ids.filter { id in LightsModel.shared.bulb(id).map { $0.joinedTo == nil && !$0.state.on } ?? false }
                     .flatMap { LightsModel.shared.home.partners(of: $0) }.filter { $0.state.on && $0.kind.hasBrightness }
+                if step > 0 { return !(lit + litPartners).isEmpty }
                 return (lit + litPartners).contains { $0.state.brightness > 10 }
             }
             // Brighter that may switch the room on also asks every WiZ and Govee light (partners too) at the
-            // same time: one that's really on (switched on elsewhere) means the room isn't all off.
+            // same time: one that's really on (switched on elsewhere) means the room isn't all off, so nothing
+            // is switched on and the app catches up (the next tap raises what's lit).
             if !homeAlongside {
                 // (Away, Wi-Fi can't reach them: Apple Home's own readings decide, as the app shows them.)
                 let away = await MainActor.run { LightsModel.shared.isAway }
-                // (Leads only: a lamp's own partner still lit under an off lead is switched on with it, not a reason
-                // to do nothing.)
-                async let anyLit: Bool = step > 0 && !away ? anyReadsOn(ids.filter { id in home.bulbs.first { $0.id == id }?.joinedTo == nil }, in: home) : false
+                async let anyLit: Bool = step > 0 && !away ? anyReadsOn(home.withPartners(ids), in: home) : false
                 (shown, homeComplete) = await liveShown(roomID, in: home)
                 wizLit = await anyLit
                 // The app shows them off but one is on: it catches up, so the next tap steps from where they are.
@@ -1437,14 +1436,13 @@ enum LightControl {
                 // gets that whole look at the new level; any other gets just the level. A scene look stays a
                 // plain level (a scene can't be sent with a level, and Apple Home can't do scenes).
                 var expanded = live.withPartners(changes)
-                // Dimmer never brightens or switches on: a combined partner that's off is left off, and one
+                // A level step never switches a light on: any light that's off (a lead whose partner is lit, or a
+                // partner) is left out, so it isn't shown on or asked. Dimmer also never brightens: a partner
                 // dimmer than its lead goes no higher than it is.
-                if step < 0 {
-                    for (id, change) in expanded where changes[id] == nil {
-                        guard case .brightness(let level) = change, let partner = live.bulbs.first(where: { $0.id == id }) else { continue }
-                        if !partner.state.on { expanded[id] = nil; continue }
-                        if partner.state.brightness <= level { expanded[id] = nil } else { expanded[id] = .brightness(level) }
-                    }
+                for (id, change) in expanded {
+                    guard case .brightness(let level) = change, let bulb = live.bulbs.first(where: { $0.id == id }) else { continue }
+                    if !bulb.state.on { expanded[id] = nil; continue }
+                    if step < 0, changes[id] == nil, bulb.state.brightness <= level { expanded[id] = nil }
                 }
                 var promoted: Set<String> = []
                 for (id, change) in expanded {
@@ -1514,10 +1512,11 @@ enum LightControl {
         var changes: [String: LightChange] = [:]
         var homeChanges: [String: LightChange] = [:]
         // Combined bulbs follow their lead, so only leads are stepped.
-        // Dimmer: a lead that's off while a combined partner is still lit (it dropped out at the bottom step, say)
-        // steps from that partner, so the lamp isn't ignored. (Brighter keeps the usual switch-on choice.)
+        // A lead that's off while a combined partner is still lit (it dropped out at the bottom step, say) steps
+        // from that partner, so the lamp counts as lit: Brighter raises the lit part (never switching on the rest
+        // of the room), Dimmer lowers it. The off lead itself stays off (only levels are sent).
         let members = home.bulbs.filter { ids.contains($0.id) && $0.joinedTo == nil }.map { lead -> Bulb in
-            guard step < 0, !lead.state.on, let lit = home.partners(of: lead.id).filter({ $0.state.on && $0.kind.hasBrightness })
+            guard !lead.state.on, let lit = home.partners(of: lead.id).filter({ $0.state.on && $0.kind.hasBrightness })
                 .max(by: { $0.state.brightness < $1.state.brightness }) else { return lead }
             var stand = lead
             stand.state = lit.state
@@ -1580,12 +1579,15 @@ enum LightControl {
             }
         }
         for (id, change) in changes {
-            // (Dimmer on a lamp whose lead is off and partner lit: the lead keeps showing off.)
-            if !(step < 0 && home.bulbs.first(where: { $0.id == id })?.state.on == false) { looks[id] = look(change) }
-            // A combined partner shows what its lead does (Dimmer: never switched on or made brighter).
+            // (A level step on a lamp whose lead is off and partner lit: the lead keeps showing off.)
+            var levelOnOff = false
+            if case .brightness = change, home.bulbs.first(where: { $0.id == id })?.state.on == false { levelOnOff = true }
+            if !levelOnOff { looks[id] = look(change) }
+            // A combined partner shows what its lead does (a level step never switches it on; Dimmer never makes
+            // it brighter).
             for partner in home.bulbs where partner.joinedTo == id {
-                if step < 0, case .brightness(let level) = change {
-                    guard partner.state.on, partner.state.brightness > level else { continue }
+                if case .brightness(let level) = change {
+                    guard partner.state.on, step > 0 || partner.state.brightness > level else { continue }
                 }
                 looks[partner.id] = look(change)
             }
