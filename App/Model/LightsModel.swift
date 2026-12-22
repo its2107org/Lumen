@@ -1483,6 +1483,13 @@ final class LightsModel {
         apply([bulbID: .state(lead.state)])
     }
 
+    /// Puts a light back in a room in Lumen only (no Apple Home change): for the bench's clean-up.
+    func restoreRoomOnly(_ bulbID: String, _ roomID: UUID?) {
+        update { home in
+            if let index = home.bulbs.firstIndex(where: { $0.id == bulbID }) { home.bulbs[index].roomID = roomID }
+        }
+    }
+
     /// Makes a combined bulb a light of its own again.
     func separate(_ bulbID: String) {
         update { home in

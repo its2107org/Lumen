@@ -201,7 +201,8 @@ struct SetItemPowerIntent: SetValueIntent, LiveActivityIntent {
         case "light":
             await LightControl.setRoom(LightControl.lightsPrefix + parts[1], .power(value))
         case "home":
-            await WidgetToggleHomeIntent.switchPower(parts[1], to: value)
+            // (Stamped as asked for now, like the other outside changes.)
+            await LightControl.$touchedAt.withValue(Date()) { await WidgetToggleHomeIntent.switchPower(parts[1], to: value) }
         case "mood":
             if value { await LightControl.applyMood(parts[1]) }
         default:

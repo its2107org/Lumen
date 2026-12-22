@@ -459,7 +459,7 @@ final class HomeHub: NSObject {
         // How it looked before the changes now on their way, to go back to if they fail and it can't be read.
         if asked && lastGood[id] == nil { lastGood[id] = lights[index] }
         // (A Brighter/Dimmer step's own changes don't count: a quick second tap mustn't skip what the first set.)
-        if asked && !LightControl.stepping { changedAt[id] = LightControl.touchedAt ?? Date() }
+        if asked && !LightControl.stepping { changedAt[id] = max(changedAt[id] ?? .distantPast, LightControl.touchedAt ?? Date()) }
         change(&lights[index])
     }
 

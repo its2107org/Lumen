@@ -346,7 +346,7 @@ enum LightControl {
                                onResult given: (@Sendable (String, LightResult) -> Void)? = nil) async -> (HomeSetup, Report) {
         // A change not from a widget tap's work (the app, Siri) is noted once, here (not on retries or resends),
         // so a widget tap made before it gives way.
-        if !LightControl.stepping && !LightControl.noted { AppTouched.mark(home.withPartners(Array(changes.keys))) }
+        if !LightControl.stepping && !LightControl.noted { AppTouched.mark(home.playable(home.withPartners(changes)).keys) }
         var home = home
         var report = Report()
         // How each light was before: the caller's, if given (the look before a slider drag, not one it passed
@@ -1148,7 +1148,8 @@ enum LightControl {
                                           tickets: [String: Int] = [:]) async -> (HomeSetup, Report) {
         // Noted once, at the start, whichever way it then goes (direct, then perhaps Apple Home).
         if !LightControl.stepping && !LightControl.noted {
-            AppTouched.mark(home.withPartners(Array(changes.keys)))
+            // (Only lights that really get a command: not a white-only bulb sent a colour, say.)
+            AppTouched.mark(home.playable(home.withPartners(changes)).keys)
             return await $noted.withValue(true) { await routeWidgetChange(changes, in: home, tickets: tickets) }
         }
         #if LUMEN_APP
@@ -1803,7 +1804,10 @@ enum LightControl {
         if !stepping && touchedAt == nil { return await $touchedAt.withValue(Date()) { await toggleRoom(roomID, decided: decided) } }
         let box = Box((false, Report()))
         await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }, targets: { ids(forRoom: roomID, in: $0) }) { saved in
-            let ids = ids(forRoom: roomID, in: saved)
+            // A widget tap leaves alone a light changed after it (in the app, by Siri or Control Centre), and takes
+            // no place in line for it: that would stop the newer change still being resent.
+            let tapped = LightControl.tappedAt
+            let ids = ids(forRoom: roomID, in: saved).filter { id in tapped.map { !AppTouched.changed(id, since: $0) } ?? true }
             // Each light's place in line is taken before asking it, so a newer change made while it's being
             // asked (All off from the app or another widget) wins, and this tap leaves that light alone.
             let reserved = Dictionary(saved.withPartners(ids).map { ($0, Sequencer.next(for: $0)) }, uniquingKeysWith: { a, _ in a })
@@ -1818,9 +1822,7 @@ enum LightControl {
             }
             // (Every reserved place is passed on, stale ones too: a light overtaken meanwhile is then skipped,
             // never given a fresh place that would let this older tap win.)
-            // (A widget tap also leaves alone a light changed after it in the app, by Siri or Control Centre.)
-            let tapped = LightControl.tappedAt
-            let still = ids.filter { Sequencer.latest(for: $0) == reserved[$0] && (tapped.map { t in !AppTouched.changed($0, since: t) } ?? true) }
+            let still = ids.filter { Sequencer.latest(for: $0) == reserved[$0] }
             async let shown: HomeOutcome = switchShownLights(roomID, on: turnOn, in: home, unchangedSince: homeCounts)
             var (updated, report) = await applyFromWidget(Dictionary(still.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }),
                                                           in: home, tickets: reserved)
@@ -1869,7 +1871,8 @@ enum AppTouched {
     nonisolated(unsafe) private static var at: [String: Date] = [:]
     static func mark<S: Sequence>(_ ids: S) where S.Element == String {
         let now = LightControl.touchedAt ?? Date()
-        lock.lock(); for id in ids { at[id] = now }; lock.unlock()
+        // Never moved back (an older Siri time mustn't hide a newer app tap).
+        lock.lock(); for id in ids { at[id] = max(at[id] ?? .distantPast, now) }; lock.unlock()
     }
     static func changed(_ id: String, since date: Date) -> Bool {
         lock.lock(); defer { lock.unlock() }

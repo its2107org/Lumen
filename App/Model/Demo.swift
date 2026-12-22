@@ -977,7 +977,7 @@ enum RealCheck {
         let model = LightsModel.shared
         for partner in sweepCombined {
             if model.bulb(partner)?.joinedTo != nil { model.separate(partner) }
-            if let room = sweepRooms[partner] { model.move(partner, to: room) }
+            if let room = sweepRooms[partner] { model.restoreRoomOnly(partner, room) }
         }
         sweepCombined = []
         sweepRooms = [:]
