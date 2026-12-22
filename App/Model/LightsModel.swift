@@ -857,6 +857,15 @@ final class LightsModel {
         return Double(mix.max() ?? 255) <= 255 * Double(saved.state.brightness) / 10 + 3
     }
 
+    /// A light answered during a status check that began on `address` (and router `gateways`): this Wi-Fi is home.
+    private func firstAnswer(address: String, gateways: String?) {
+        guard !answeredOnThisNetwork, LocalNetwork.ownAddress() == address, gateways == nil || lastGateways == gateways else { return }
+        if lastOwnAddress != address { lastOwnAddress = address }
+        answeredOnThisNetwork = true
+        allMissedInARow = 0
+        updateNetworkProblem()
+    }
+
     /// Returns true when it didn't run because an earlier check is still going.
     @discardableResult
     private func refreshIfQuiet() async -> Bool {
@@ -879,14 +888,10 @@ final class LightsModel {
         // check started, so a late reply from the last network can't mark a new one as home.
         let startAddress = LocalNetwork.ownAddress()
         let startGateways = lastGateways
-        let onAnswer: (@Sendable () -> Void)? = answeredOnThisNetwork || startAddress == nil ? nil : { [weak self] in
-            Task { @MainActor in
-                guard let self, !self.answeredOnThisNetwork, LocalNetwork.ownAddress() == startAddress,
-                      startGateways == nil || self.lastGateways == startGateways else { return }
-                if self.lastOwnAddress != startAddress { self.lastOwnAddress = startAddress }
-                self.answeredOnThisNetwork = true
-                self.allMissedInARow = 0
-                self.updateNetworkProblem()
+        var onAnswer: (@Sendable () -> Void)?
+        if !answeredOnThisNetwork, let startAddress {
+            onAnswer = { [weak self] in
+                Task { @MainActor () -> Void in self?.firstAnswer(address: startAddress, gateways: startGateways) }
             }
         }
         let refreshed = await LightControl.refresh(before, allowSearch: false, onAnswer: onAnswer)
