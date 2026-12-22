@@ -459,7 +459,7 @@ final class HomeHub: NSObject {
         // How it looked before the changes now on their way, to go back to if they fail and it can't be read.
         if asked && lastGood[id] == nil { lastGood[id] = lights[index] }
         // (A Brighter/Dimmer step's own changes don't count: a quick second tap mustn't skip what the first set.)
-        if asked && !LightControl.stepping { changedAt[id] = Date() }
+        if asked && !LightControl.stepping { changedAt[id] = LightControl.touchedAt ?? Date() }
         change(&lights[index])
     }
 
@@ -591,6 +591,8 @@ final class HomeHub: NSObject {
     func dimIfLit(_ targets: [String: Int], raising: Bool = false, within seconds: Double = 1.5) async -> (lowered: Set<String>, left: Set<String>) {
         guard !targets.isEmpty, !Demo.isDemo else { return ([], []) }
         await ensureReady()
+        // A failure from an earlier change mustn't count against this one.
+        clearFailures(Array(targets.keys))
         let started = Date()
         let read = await readAllFresh(Array(targets.keys), within: seconds)
         var sent: Set<String> = [], left: Set<String> = []

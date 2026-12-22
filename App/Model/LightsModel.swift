@@ -1067,10 +1067,13 @@ final class LightsModel {
         }
         let frozen = tickets
         let wanted = intended
+        // Noted as an outside change at the tap itself (not when it's sent), so a widget tap made after it
+        // isn't mistaken for an older one.
+        AppTouched.mark(changes.keys)
         // How each light really was before (not a drag's look shown meanwhile), for a refusal to go back to.
         let pre = confirmed.filter { changes[$0.key] != nil }
         Task {
-            let (updated, _) = await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen, baseline: pre) { id, result in
+            let (updated, _) = await LightControl.$noted.withValue(true) { await LightControl.applyReporting(changes, in: snapshot, patient: true, tickets: frozen, baseline: pre) { id, result in
                 Task { @MainActor in
                     if case .superseded = result, let change = changes[id], !change.isPowerOnly {
                         LightsModel.shared.needsFullLook.insert(id)
@@ -1078,7 +1081,7 @@ final class LightsModel {
                     LightsModel.shared.settle(id, result, ticket: frozen[id] ?? -1, intended: wanted[id],
                                               before: pre[id] ?? snapshot.bulbs.first { $0.id == id }?.state, change: changes[id])
                 }
-            }
+            } }
             for bulb in updated.bulbs where changes[bulb.id] != nil {
                 // A light that refused below 10% keeps that floor, and shows the 10% it went to.
                 if bulb.lowFloor != nil, let index = home.bulbs.firstIndex(where: { $0.id == bulb.id }), home.bulbs[index].lowFloor == nil {

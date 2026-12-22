@@ -969,13 +969,18 @@ enum RealCheck {
     /// compared with the screen). Kept at 30% or dimmer. Everything is put back exactly at the end.
     /// Partners the sweep combined, separated again however the sweep ends (an early skip included).
     nonisolated(unsafe) private static var sweepCombined: [String] = []
+    nonisolated(unsafe) private static var sweepRooms: [String: UUID?] = [:]
 
     static func featureSweep(roomName: String) async -> [String] {
         sweepCombined = []
         let lines = await featureSweepSteps(roomName: roomName)
         let model = LightsModel.shared
-        for partner in sweepCombined where model.bulb(partner)?.joinedTo != nil { model.separate(partner) }
+        for partner in sweepCombined {
+            if model.bulb(partner)?.joinedTo != nil { model.separate(partner) }
+            if let room = sweepRooms[partner] { model.move(partner, to: room) }
+        }
         sweepCombined = []
+        sweepRooms = [:]
         return lines
     }
 
@@ -1001,9 +1006,13 @@ enum RealCheck {
             func find(_ part: String) -> Bulb? { model.home.bulbs.first { $0.address.hasSuffix("." + part) || $0.id.lowercased() == part.lowercased() } }
             if parts.count == 2, let lead = find(parts[0]), let partner = find(parts[1]), lead.reachable, partner.reachable {
                 let wasJoined = model.bulb(partner.id)?.joinedTo
+                let wasRoom = model.bulb(partner.id)?.roomID
                 model.combine(partner.id, into: lead.id)
-                // (Only a pairing this sweep made is undone afterwards.)
-                if wasJoined == nil, model.bulb(partner.id)?.joinedTo == lead.id { sweepCombined.append(partner.id) }
+                // (Only a pairing this sweep made is undone afterwards, with the partner's room put back.)
+                if wasJoined == nil, model.bulb(partner.id)?.joinedTo == lead.id {
+                    sweepCombined.append(partner.id)
+                    sweepRooms[partner.id] = wasRoom
+                }
                 try? await Task.sleep(for: .seconds(1))
                 pairs.append((lead, partner))
                 lines.append("     Combined for this sweep: \(lead.name) + \(partner.name)")
@@ -1245,7 +1254,8 @@ enum RealCheck {
 
         // Put everything back exactly (combined pairs separated first, so each goes back to its own look).
         if let createdMood { model.deleteMood(createdMood) }
-        for pair in pairs { model.separate(pair.partner.id) }
+        // (Only pairs this sweep made; the wrapper also puts back their rooms.)
+        for pair in pairs where sweepCombined.contains(pair.partner.id) { model.separate(pair.partner.id) }
         if !pairs.isEmpty { try? await Task.sleep(for: .seconds(1)) }
         for bulb in bulbs + partners {
             guard let before = originals[bulb.id] else { continue }

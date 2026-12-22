@@ -261,6 +261,9 @@ enum LightControl {
     /// This change (from Siri, say) has already been noted as an outside change: its Apple Home fallback, coming
     /// a moment later, mustn't note it again (a widget tap in between would then give way to it wrongly).
     @TaskLocal static var noted = false
+    /// When an outside change (Siri, Control Centre) was asked for: it's noted at that moment, not after
+    /// waiting its turn, so a widget tap made after it isn't mistaken for an older one.
+    @TaskLocal static var touchedAt: Date?
 
     /// How a change went for one light.
     enum LightResult: Sendable, Equatable {
@@ -1222,6 +1225,9 @@ enum LightControl {
             let (low, readTwins) = await HomeHub.shared.atBottom(Array(offs.values))
             let offs = await MainActor.run { () -> [String: String] in
                 let current = offs.filter { low.contains($0.value) && HomeHub.shared.untouched($0.value, since: started) }
+                // (Not once the widget tap's time is up; an earlier failure doesn't count against this one.)
+                if let end = LightControl.sendBy, Date() >= end { return [:] }
+                HomeHub.shared.clearFailures(Array(current.values))
                 for twin in current.values { HomeHub.shared.setPower(twin, on: false) }
                 return current
             }
@@ -1667,6 +1673,7 @@ enum LightControl {
     }
 
     static func setRoom(_ roomID: String, _ change: LightChange) async -> Report {
+        if !stepping && touchedAt == nil { return await $touchedAt.withValue(Date()) { await setRoom(roomID, change) } }
         let box = Box(Report())
         await changeStore(hasLocalTargets: { home in
             let changes = Dictionary(ids(forRoom: roomID, in: home).map { ($0, change) }, uniquingKeysWith: { a, _ in a })
@@ -1793,6 +1800,7 @@ enum LightControl {
     @discardableResult
     /// `decided`: the direction a widget already showed (it isn't asked again; the lights aren't read first).
     static func toggleRoom(_ roomID: String, decided: Bool? = nil) async -> (on: Bool, report: Report) {
+        if !stepping && touchedAt == nil { return await $touchedAt.withValue(Date()) { await toggleRoom(roomID, decided: decided) } }
         let box = Box((false, Report()))
         await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }, targets: { ids(forRoom: roomID, in: $0) }) { saved in
             let ids = ids(forRoom: roomID, in: saved)
@@ -1810,7 +1818,9 @@ enum LightControl {
             }
             // (Every reserved place is passed on, stale ones too: a light overtaken meanwhile is then skipped,
             // never given a fresh place that would let this older tap win.)
-            let still = ids.filter { Sequencer.latest(for: $0) == reserved[$0] }
+            // (A widget tap also leaves alone a light changed after it in the app, by Siri or Control Centre.)
+            let tapped = LightControl.tappedAt
+            let still = ids.filter { Sequencer.latest(for: $0) == reserved[$0] && (tapped.map { t in !AppTouched.changed($0, since: t) } ?? true) }
             async let shown: HomeOutcome = switchShownLights(roomID, on: turnOn, in: home, unchangedSince: homeCounts)
             var (updated, report) = await applyFromWidget(Dictionary(still.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }),
                                                           in: home, tickets: reserved)
@@ -1831,6 +1841,7 @@ enum LightControl {
     }
 
     static func applyMood(_ moodID: String) async -> Report {
+        if !stepping && touchedAt == nil { return await $touchedAt.withValue(Date()) { await applyMood(moodID) } }
         let box = Box(Report())
         await changeStore(hasLocalTargets: { home in
             guard let mood = home.moods.first(where: { $0.id.uuidString == moodID }) else { return false }
@@ -1857,7 +1868,7 @@ enum AppTouched {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var at: [String: Date] = [:]
     static func mark<S: Sequence>(_ ids: S) where S.Element == String {
-        let now = Date()
+        let now = LightControl.touchedAt ?? Date()
         lock.lock(); for id in ids { at[id] = now }; lock.unlock()
     }
     static func changed(_ id: String, since date: Date) -> Bool {
