@@ -67,7 +67,10 @@ final class LightsModel {
             let gateways = path.gateways.map { "\($0)" }.sorted().joined(separator: ",")
             Task { @MainActor in
                 let model = LightsModel.shared
-                if gateways != model.lastGateways {
+                if model.lastGateways == nil {
+                    // The first report at launch: nothing has changed yet, so nothing is reset.
+                    model.lastGateways = gateways
+                } else if gateways != model.lastGateways {
                     model.lastGateways = gateways
                     AddressProof.reset()
                     model.answeredOnThisNetwork = false
@@ -387,7 +390,9 @@ final class LightsModel {
         HomeHub.shared.reloadAutomationsIfHeld()
         identifyUnknown()
         Task {
-            try? await Task.sleep(for: .seconds(1))
+            // After the first status check has answered (up to 5 s), so it's known this is home and the
+            // network search doesn't compete with the first reads.
+            await self.waitForFirstAnswer()
             await findGovee()
             // Match any lights still showing twice (it waits until nothing is being changed).
             try? await Task.sleep(for: .seconds(4))
@@ -402,7 +407,8 @@ final class LightsModel {
             Task {
                 // After the first status check, so it never competes with your first tap.
                 // Every 2 seconds: keeps the status fresh and the lights' Wi-Fi from dozing off between taps.
-                try? await Task.sleep(for: .seconds(2))
+                await self.waitForFirstAnswer()
+                try? await Task.sleep(for: .seconds(1))
                 await search(quietly: true)
             }
         }
@@ -768,6 +774,11 @@ final class LightsModel {
         }
     }
 
+    /// Waits until a light has answered on this Wi-Fi (at most 5 seconds).
+    private func waitForFirstAnswer() async {
+        for _ in 0..<20 where !answeredOnThisNetwork { try? await Task.sleep(for: .milliseconds(250)) }
+    }
+
     /// Makes sure the every-2-seconds status check is running (the app can open already active, in which
     /// case "became active" never fires).
     func ensurePolling() {
@@ -779,9 +790,10 @@ final class LightsModel {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refreshIfQuiet()
+                let busy = await self?.refreshIfQuiet() ?? false
                 // Every 2 seconds: keeps the status fresh and the lights' Wi-Fi from dozing off between taps.
-                try? await Task.sleep(for: .seconds(2))
+                // (An earlier check still finishing, as just after opening: looked at again in a moment.)
+                try? await Task.sleep(for: .milliseconds(busy ? 250 : 2000))
             }
         }
     }
@@ -845,21 +857,32 @@ final class LightsModel {
         return Double(mix.max() ?? 255) <= 255 * Double(saved.state.brightness) / 10 + 3
     }
 
-    private func refreshIfQuiet() async {
+    /// Returns true when it didn't run because an earlier check is still going.
+    @discardableResult
+    private func refreshIfQuiet() async -> Bool {
         // Keeps going during a search: a search can take 20 seconds, and the screen must show the truth sooner.
         // Opened before the saved home could be read (e.g. at login): keep trying until it can.
         if HomeStore.holdSaves, let saved = HomeStore.loadChecked() {
             HomeStore.holdSaves = false
             if saved != home { home = saved }
         }
-        guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline, !refreshing, !checkRunning else { return }
+        if refreshing { return true }
+        guard !home.bulbs.isEmpty, Date() > quietUntil, !WizLink.offline, !checkRunning else { return false }
         refreshing = true
         defer { refreshing = false }
         let before = home
         let counter = changeCounter
         // Quick reads only; looking for a light that moved address happens separately, so the lights that
         // did answer show straight away.
-        let refreshed = await LightControl.refresh(before, allowSearch: false)
+        // The first light to answer marks this Wi-Fi as home straight away (not after the slowest one).
+        let refreshed = await LightControl.refresh(before, allowSearch: false, onAnswer: { [weak self] in
+            Task { @MainActor in
+                guard let self, !self.answeredOnThisNetwork, LocalNetwork.ownAddress() == self.lastOwnAddress else { return }
+                self.answeredOnThisNetwork = true
+                self.allMissedInARow = 0
+                self.updateNetworkProblem()
+            }
+        })
         if refreshed.bulbs.contains(where: { !$0.reachable && !LightLink.isGovee($0.id) }) {
             relocateSoon()
         } else {

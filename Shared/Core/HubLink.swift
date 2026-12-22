@@ -166,6 +166,8 @@ enum HubLink {
     /// Hands a change to the hub. Sent twice, a few milliseconds apart, in case one is lost. Never on the
     /// caller's thread (it may be the screen's).
     static func relay(_ items: [Item]) {
+        // The hub will change these lights too: what was last recorded about them no longer holds.
+        for item in items { WizLink.Recent.forget(item.address) }
         send(relayMethod, items)
     }
 

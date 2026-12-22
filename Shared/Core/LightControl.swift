@@ -808,11 +808,14 @@ enum LightControl {
                         // Read the light now: only one that's on, and not already past the step, is changed.
                         let stop: @Sendable () -> Bool = { ticket.map { !Sequencer.isCurrent($0, for: bulb.id) } ?? false }
                         var reading: [String: Any]?
+                        // (A recorded reading is used for one tap only: the next is checked on the light itself.)
+                        var fromRecord = false
                         if !LightLink.isGovee(bulb.id), let recent = WizLink.Recent.reading(bulb.address),
                            recent.mac.map({ WizKey.normalisedMac($0) == bulb.id }) ?? AddressProof.proven(bulb.id, at: bulb.address) {
                             // Certain within the last two seconds (a quick second tap): not asked again.
                             reading = ["state": recent.on]
                             if let level = recent.dimming { reading?["dimming"] = level }
+                            fromRecord = true
                         } else if LightLink.isGovee(bulb.id) {
                             reading = await GoveeLink.getPilot(bulb.address, schedule: WizLink.quickSchedule)
                         } else {
@@ -823,6 +826,18 @@ enum LightControl {
                                 AddressProof.forget(bulb.id)
                                 return (bulb.id, newState, .noAnswer, false)
                             }
+                        }
+                        if params["state"] as? Bool == false, fromRecord {
+                            // The bottom-step Off goes only on the light's own answer, not a recorded one: it may
+                            // have been raised meanwhile. Asked now.
+                            let asked = await WizLink.send("getPilot", to: bulb.address, schedule: WizLink.quickSchedule, stopIf: stop)
+                            if case .superseded = asked { return (bulb.id, newState, .superseded, false) }
+                            guard let fresh = asked.reply?["result"] as? [String: Any] else { return (bulb.id, newState, .noAnswer, false) }
+                            if let mac = fresh["mac"] as? String, WizKey.normalisedMac(mac) != bulb.id {
+                                AddressProof.forget(bulb.id)
+                                return (bulb.id, newState, .noAnswer, false)
+                            }
+                            reading = fresh
                         }
                         guard let reading else { return (bulb.id, newState, .noAnswer, false) }
                         if params["state"] as? Bool == false {
@@ -849,7 +864,7 @@ enum LightControl {
                             }
                             params.removeValue(forKey: "state")
                             // (Not a scene or anything else whose level could differ from what's sent.)
-                            if let level = params["dimming"] as? Int, params["sceneId"] == nil { leavesOn = (level, bulb.id) }
+                            if !fromRecord, let level = params["dimming"] as? Int, params["sceneId"] == nil { leavesOn = (level, bulb.id) }
                         }
                     }
                     // A widget tap whose time ran out while this light was being identified isn't sent.
@@ -945,7 +960,8 @@ enum LightControl {
     }
 
     /// Asks every light how it looks right now.
-    static func refresh(_ home: HomeSetup, allowSearch: Bool = true) async -> HomeSetup {
+    /// `onAnswer`: told as soon as any light answers.
+    static func refresh(_ home: HomeSetup, allowSearch: Bool = true, onAnswer: (@Sendable () -> Void)? = nil) async -> HomeSetup {
         var home = home
         let results = await withTaskGroup(of: (String, [String: Any]?).self) { group in
             for bulb in home.bulbs {
@@ -964,7 +980,10 @@ enum LightControl {
                 }
             }
             var collected: [(String, [String: Any]?)] = []
-            for await result in group { collected.append(result) }
+            for await result in group {
+                collected.append(result)
+                if result.1 != nil { onAnswer?() }
+            }
             return collected
         }
         var missing = false
@@ -1358,7 +1377,8 @@ enum LightControl {
                 let lit = ids.compactMap { LightsModel.shared.bulb($0) }.filter { $0.joinedTo == nil && $0.state.on && $0.kind.hasBrightness }
                 if step > 0 { return !lit.isEmpty }
                 // (Dimmer also counts a lit partner of a lead that's off.)
-                let litPartners = ids.flatMap { LightsModel.shared.home.partners(of: $0) }.filter { $0.state.on && $0.kind.hasBrightness }
+                let litPartners = ids.filter { LightsModel.shared.bulb($0)?.state.on == false }
+                    .flatMap { LightsModel.shared.home.partners(of: $0) }.filter { $0.state.on && $0.kind.hasBrightness }
                 return (lit + litPartners).contains { $0.state.brightness > 10 }
             }
             // Brighter that may switch the room on also asks every WiZ and Govee light (partners too) at the
@@ -1366,7 +1386,9 @@ enum LightControl {
             if !homeAlongside {
                 // (Away, Wi-Fi can't reach them: Apple Home's own readings decide, as the app shows them.)
                 let away = await MainActor.run { LightsModel.shared.isAway }
-                async let anyLit: Bool = step > 0 && !away ? anyReadsOn(home.withPartners(ids), in: home) : false
+                // (Leads only: a lamp's own partner still lit under an off lead is switched on with it, not a reason
+                // to do nothing.)
+                async let anyLit: Bool = step > 0 && !away ? anyReadsOn(ids.filter { id in home.bulbs.first { $0.id == id }?.joinedTo == nil }, in: home) : false
                 (shown, homeComplete) = await liveShown(roomID, in: home)
                 wizLit = await anyLit
                 // The app shows them off but one is on: it catches up, so the next tap steps from where they are.
