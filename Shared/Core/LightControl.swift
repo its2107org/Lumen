@@ -802,11 +802,13 @@ enum LightControl {
                         }
                         guard let reading else { return (bulb.id, newState, .noAnswer, false) }
                         if params["state"] as? Bool == false {
-                            // On, with no level in the reading: no telling it's at the bottom, so it's left as it is.
-                            if reading["state"] as? Bool == true, reading["dimming"] as? Int == nil {
+                            // On/off unknown (a Govee status without it), or a dimmable light on with no level in the
+                            // reading: no telling it's at the bottom, so it's left as it is. (A plug reports no level.)
+                            if reading["state"] as? Bool == nil
+                                || (bulb.kind.hasBrightness && reading["state"] as? Bool == true && reading["dimming"] as? Int == nil) {
                                 return (bulb.id, newState, .superseded, false)
                             }
-                            if reading["state"] as? Bool == true, let now = reading["dimming"] as? Int, now > 10 {
+                            if bulb.kind.hasBrightness, reading["state"] as? Bool == true, let now = reading["dimming"] as? Int, now > 10 {
                                 // Really brighter than the bottom: left on, and its real level saved, so the next
                                 // Dimmer tap steps down from there (not another refused Off).
                                 var real = bulb.state
@@ -846,7 +848,9 @@ enum LightControl {
                         var tenState = newState
                         tenState.brightness = 10
                         if let sendBy = LightControl.sendBy, Date() >= sendBy { return (bulb.id, newState, .superseded, false) }
-                        let second = await LightLink.setPilot(atTen, id: bulb.id, address: bulb.address, schedule: WizLink.quickSchedule, ticket: ticket)
+                        let tenEnd = LightControl.sendBy
+                        let second = await LightLink.setPilot(atTen, id: bulb.id, address: bulb.address, schedule: WizLink.quickSchedule, ticket: ticket,
+                                                              stopIf: tenEnd.map { end in { Date() >= end } })
                         if case .succeeded = second { return result(second, tenState, floored: true) }
                     }
                     return result(outcome, newState, floored: false)
@@ -1214,7 +1218,8 @@ enum LightControl {
         if !offs.isEmpty {
             // (Not a light Lumen changed since this step began.)
             // Only twins just read at the bottom (or already off): one really brighter is left on.
-            let low = await HomeHub.shared.atBottom(Array(offs.values))
+            let offsAll = offs
+            let (low, readTwins) = await HomeHub.shared.atBottom(Array(offs.values))
             let offs = await MainActor.run { () -> [String: String] in
                 let current = offs.filter { low.contains($0.value) && HomeHub.shared.untouched($0.value, since: started) }
                 for twin in current.values { HomeHub.shared.setPower(twin, on: false) }
@@ -1225,6 +1230,21 @@ enum LightControl {
             for (id, twin) in offs where !failed.contains(twin) {
                 report.results[id] = .done
                 if let index = home.bulbs.firstIndex(where: { $0.id == id }) { home.bulbs[index].state.on = false }
+            }
+            // A twin read really brighter than the bottom stays on, with its real level saved, so the next Dimmer
+            // tap steps down from there.
+            let brighter = await MainActor.run { () -> [String: Int] in
+                var levels: [String: Int] = [:]
+                for (id, twin) in offsAll where !low.contains(twin) && readTwins.contains(twin) {
+                    if let light = HomeHub.shared.light(twin), light.isOn, light.dimmable, light.brightness > 10 { levels[id] = light.brightness }
+                }
+                return levels
+            }
+            for (id, level) in brighter {
+                guard let index = home.bulbs.firstIndex(where: { $0.id == id }) else { continue }
+                home.bulbs[index].state.on = true
+                home.bulbs[index].state.brightness = level
+                report.results[id] = .done
             }
         }
         return (home, report)

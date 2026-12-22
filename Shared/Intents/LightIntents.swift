@@ -164,8 +164,9 @@ struct SetRoomPowerIntent: SetValueIntent, LiveActivityIntent {
     init(room: RoomEntity?) { self.room = room }
 
     func perform() async throws -> some IntentResult {
-        // A Control Centre tap: like a widget's, a light changed after it (in the app) is left to that change.
-        await LightControl.setRoom(room?.id ?? RoomEntity.everywhereID, .power(value), tappedAt: Date())
+        // (Control Centre doesn't queue with widget taps, so it counts as an outside change: a widget tap still
+        // queued gives way to it.)
+        await LightControl.setRoom(room?.id ?? RoomEntity.everywhereID, .power(value))
         return .result()
     }
 }
@@ -202,7 +203,7 @@ struct RunMoodIntent: LiveActivityIntent {
     init(mood: MoodEntity?) { self.mood = mood }
 
     func perform() async throws -> some IntentResult {
-        if let mood { await LightControl.applyMood(mood.id, tappedAt: Date()) }
+        if let mood { await LightControl.applyMood(mood.id) }
         return .result()
     }
 }
@@ -436,7 +437,7 @@ struct ControlColourIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        await LightControl.setRoom(room?.id ?? RoomEntity.everywhereID, .mode((colour ?? .warmWhite).mode), tappedAt: Date())
+        await LightControl.setRoom(room?.id ?? RoomEntity.everywhereID, .mode((colour ?? .warmWhite).mode))
         return .result()
     }
 }

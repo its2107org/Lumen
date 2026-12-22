@@ -1000,8 +1000,10 @@ enum RealCheck {
             let parts = arguments[index + 1].split(separator: ",").map(String.init)
             func find(_ part: String) -> Bulb? { model.home.bulbs.first { $0.address.hasSuffix("." + part) || $0.id.lowercased() == part.lowercased() } }
             if parts.count == 2, let lead = find(parts[0]), let partner = find(parts[1]), lead.reachable, partner.reachable {
+                let wasJoined = model.bulb(partner.id)?.joinedTo
                 model.combine(partner.id, into: lead.id)
-                sweepCombined.append(partner.id)
+                // (Only a pairing this sweep made is undone afterwards.)
+                if wasJoined == nil, model.bulb(partner.id)?.joinedTo == lead.id { sweepCombined.append(partner.id) }
                 try? await Task.sleep(for: .seconds(1))
                 pairs.append((lead, partner))
                 lines.append("     Combined for this sweep: \(lead.name) + \(partner.name)")

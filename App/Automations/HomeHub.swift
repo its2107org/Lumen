@@ -608,11 +608,12 @@ final class HomeHub: NSObject {
     }
 
     /// The lights just read (on/off and brightness) as off or at 10% or below.
-    func atBottom(_ ids: [String], within seconds: Double = 1.5) async -> Set<String> {
-        guard !ids.isEmpty, !Demo.isDemo else { return [] }
+    /// Also returns which were read at all.
+    func atBottom(_ ids: [String], within seconds: Double = 1.5) async -> (low: Set<String>, read: Set<String>) {
+        guard !ids.isEmpty, !Demo.isDemo else { return ([], []) }
         await ensureReady()
         let read = await readAllFresh(ids, within: seconds)
-        return Set(ids.filter { id in read.contains(id) && light(id).map { !$0.isOn || $0.brightness <= 10 } == true })
+        return (Set(ids.filter { id in read.contains(id) && light(id).map { !$0.isOn || $0.brightness <= 10 } == true }), read)
     }
 
     /// Lights read in time, filled in from several reads at once.
