@@ -62,7 +62,8 @@ enum WizLink {
     ///   signed whenever a WiZ key is set up.
     static func send(_ method: String, params: [String: Any] = [:], to address: String,
                      schedule: [TimeInterval] = quickSchedule, key: String? = nil, ticket: Int? = nil,
-                     signed: Bool? = nil, allowLonger: Bool = false, stopIf: (@Sendable () -> Bool)? = nil) async -> Outcome {
+                     signed: Bool? = nil, allowLonger: Bool = false, stopIf: (@Sendable () -> Bool)? = nil,
+                     leavesOn: (dimming: Int, mac: String?)? = nil) async -> Outcome {
         if offline { return .timedOut }
         let isChange = method == "setPilot"
         let signingKey = (signed ?? isChange) ? WizKey.current : nil
@@ -74,7 +75,7 @@ enum WizLink {
         if isChange { SentLog.note(address, params) }
         // Each change moves the light's counter at both ends, and nothing is recorded while one is on its way.
         let generation = Recent.generation(address)
-        if isChange { Recent.begin(address) }
+        let mine = isChange ? Recent.begin(address) : 0
         let outcome: Outcome = await withCheckedContinuation { continuation in
             // Its own thread: each exchange waits on the network for up to seconds, and a shared pool of
             // threads can run out when many are waiting at once (a search, status checks, a light check),
@@ -83,7 +84,13 @@ enum WizLink {
                 continuation.resume(returning: exchange(payload, method: method, address: address, schedule: schedule, ticket: ticket.map { (lineKey, $0) }, allowLonger: allowLonger, stopIf: stopIf))
             }
         }
-        if isChange { Recent.end(address) }
+        if isChange {
+            // A level change to a light just read as on, taken with no other change to it overlapping at any
+            // point: what it left the light as is certain (on, at that level), so a quick next tap needn't ask.
+            var certain: (Int, String?)?
+            if case .succeeded = outcome, let leavesOn { certain = (leavesOn.dimming, leavesOn.mac) }
+            Recent.end(address, began: mine, certain: certain)
+        }
         // Only the light's own answer to "how are you?", with no change to it on its way at any point meanwhile.
         if !isChange, method == "getPilot", case .succeeded(let reply) = outcome,
            let result = reply["result"] as? [String: Any], let on = result["state"] as? Bool {
@@ -109,15 +116,22 @@ enum WizLink {
         }
         /// A change is being sent (and resent) to the light; the counter moves at both ends, so a reading that
         /// overlapped any part of it is dropped.
-        static func begin(_ address: String) {
+        /// Returns the counter as this change began.
+        @discardableResult
+        static func begin(_ address: String) -> Int {
             lock.lock(); defer { lock.unlock() }
             inFlight[address, default: 0] += 1
             counters[address, default: 0] += 1
             readings[address] = nil
+            return counters[address, default: 0]
         }
-        static func end(_ address: String) {
+        /// `certain`: recorded only if no other change began or ended while this one was on its way.
+        static func end(_ address: String, began: Int = -1, certain: (Int, String?)? = nil) {
             lock.lock(); defer { lock.unlock() }
             inFlight[address, default: 0] = max(0, inFlight[address, default: 0] - 1)
+            if let certain, inFlight[address, default: 0] == 0, counters[address, default: 0] == began {
+                readings[address] = Reading(on: true, dimming: certain.0, mac: certain.1, at: Date())
+            }
             counters[address, default: 0] += 1
         }
         static func generation(_ address: String) -> Int {

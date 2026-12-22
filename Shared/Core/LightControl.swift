@@ -801,6 +801,8 @@ enum LightControl {
                         }
                     }
                     var params = params
+                    // A level change to a light just read as on (sent with no on/off): what it leaves is certain.
+                    var leavesOn: (dimming: Int, mac: String?)?
                     // (Dimmer's bottom-step Off is checked too: a light really brighter than the bottom isn't switched off.)
                     if dimOnly, levelOnly < 0 || params["state"] as? Bool != false {
                         // Read the light now: only one that's on, and not already past the step, is changed.
@@ -846,6 +848,8 @@ enum LightControl {
                                 return (bulb.id, newState, .superseded, false)
                             }
                             params.removeValue(forKey: "state")
+                            // (Not a scene or anything else whose level could differ from what's sent.)
+                            if let level = params["dimming"] as? Int, params["sceneId"] == nil { leavesOn = (level, bulb.id) }
                         }
                     }
                     // A widget tap whose time ran out while this light was being identified isn't sent.
@@ -863,7 +867,8 @@ enum LightControl {
                     // A widget tap's resends stop when its time is up (it's no longer shown as asked by then).
                     let deadline = LightControl.sendBy
                     let outcome = await LightLink.setPilot(params, id: bulb.id, address: bulb.address, schedule: schedule, ticket: ticket,
-                                                           allowLonger: patient, stopIf: deadline.map { end in { Date() >= end } })
+                                                           allowLonger: patient, stopIf: deadline.map { end in { Date() >= end } },
+                                                           leavesOn: leavesOn)
                     // Firmware that doesn't take below 10% says no: send 10% instead and remember its floor.
                     if case .rejected = outcome, let dimming = params["dimming"] as? Int, dimming < 10, !LightLink.isGovee(bulb.id) {
                         var atTen = params
