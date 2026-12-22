@@ -1024,8 +1024,11 @@ enum RealCheck {
         let partnerIDs = Set(pairs.map(\.partner.id))
         let leadIDs = Set(pairs.map(\.lead.id))
         // Other combined bulbs are left out: a change would reach a partner this test doesn't read back or put back.
+        // (The candidates were listed before combining, so a partner just combined still looks like a light of
+        // its own there: it's left out here, as it's read back as a partner. Counting it twice made the sweep
+        // skip itself every time.)
         let bulbs = candidates.filter {
-            !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.reachable && $0.joinedTo == nil
+            !partnerIDs.contains($0.id) && !LightLink.isGovee($0.id) && $0.kind.hasBrightness && $0.reachable && $0.joinedTo == nil
                 && (leadIDs.contains($0.id) || model.home.partners(of: $0.id).isEmpty)
         }
         let partners = pairs.map(\.partner).filter { partnerIDs.contains($0.id) }
@@ -1035,7 +1038,8 @@ enum RealCheck {
         // up), so nothing else in the room (a plug, an Apple Home lamp, a Govee lamp) is ever touched.
         let roomID = LightControl.lightsPrefix + ids.joined(separator: ",")
         let originals = await readAll(bulbs + partners)
-        guard originals.count == bulbs.count + partners.count else { return lines + ["Skipped: not every light answered"] }
+        let missing = (bulbs + partners).filter { originals[$0.id] == nil }.map(\.name)
+        guard missing.isEmpty else { return lines + ["Skipped: not every light answered (5 tries each): " + missing.joined(separator: ", ")] }
         var failures = 0
         var createdMood: Mood?
 
