@@ -312,6 +312,8 @@ final class LightsModel {
             if twin.dimmable && twin.isOn { merged.bulbs[index].state.brightness = max(merged.bulbs[index].lowestBrightness, twin.brightness); merged.bulbs[index].state.mix = nil }
             // Its colour or white too, so a change made in Apple Home while away shows here.
             if twin.isOn {
+                // On in Apple Home: whatever look it owed no longer applies.
+                merged.bulbs[index].state.lookPending = nil
                 let kind = merged.bulbs[index].kind
                 if twin.colour && twin.showsColour && kind.hasColour {
                     let rgb = Color.rgb(hue: twin.hue / 360, saturation: twin.saturation / 100)

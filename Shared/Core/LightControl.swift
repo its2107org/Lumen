@@ -1235,6 +1235,9 @@ enum LightControl {
             if lowered.contains(twin) {
                 report.results[id] = .done
                 home.bulbs[index].state.brightness = targets[twin] ?? home.bulbs[index].state.brightness
+                // (Only a twin read on is lowered, so it's on, and owes no look.)
+                home.bulbs[index].state.on = true
+                home.bulbs[index].state.lookPending = nil
             } else if left.contains(twin) {
                 report.results[id] = .superseded
             }
@@ -1348,7 +1351,10 @@ enum LightControl {
             #if LUMEN_APP
             homeAlongside = await MainActor.run {
                 let lit = ids.compactMap { LightsModel.shared.bulb($0) }.filter { $0.joinedTo == nil && $0.state.on && $0.kind.hasBrightness }
-                return step > 0 ? !lit.isEmpty : lit.contains { $0.state.brightness > 10 }
+                if step > 0 { return !lit.isEmpty }
+                // (Dimmer also counts a lit partner of a lead that's off.)
+                let litPartners = ids.flatMap { LightsModel.shared.home.partners(of: $0) }.filter { $0.state.on && $0.kind.hasBrightness }
+                return (lit + litPartners).contains { $0.state.brightness > 10 }
             }
             // Brighter that may switch the room on also asks every WiZ and Govee light (partners too) at the
             // same time: one that's really on (switched on elsewhere) means the room isn't all off.
@@ -1481,10 +1487,10 @@ enum LightControl {
         var changes: [String: LightChange] = [:]
         var homeChanges: [String: LightChange] = [:]
         // Combined bulbs follow their lead, so only leads are stepped.
-        // A lead that's off while a combined partner is still lit (it dropped out at the bottom step, say) steps
-        // from that partner, so the lamp isn't ignored.
+        // Dimmer: a lead that's off while a combined partner is still lit (it dropped out at the bottom step, say)
+        // steps from that partner, so the lamp isn't ignored. (Brighter keeps the usual switch-on choice.)
         let members = home.bulbs.filter { ids.contains($0.id) && $0.joinedTo == nil }.map { lead -> Bulb in
-            guard !lead.state.on, let lit = home.partners(of: lead.id).filter({ $0.state.on && $0.kind.hasBrightness })
+            guard step < 0, !lead.state.on, let lit = home.partners(of: lead.id).filter({ $0.state.on && $0.kind.hasBrightness })
                 .max(by: { $0.state.brightness < $1.state.brightness }) else { return lead }
             var stand = lead
             stand.state = lit.state
@@ -1547,7 +1553,8 @@ enum LightControl {
             }
         }
         for (id, change) in changes {
-            looks[id] = look(change)
+            // (Dimmer on a lamp whose lead is off and partner lit: the lead keeps showing off.)
+            if !(step < 0 && home.bulbs.first(where: { $0.id == id })?.state.on == false) { looks[id] = look(change) }
             // A combined partner shows what its lead does (Dimmer: never switched on or made brighter).
             for partner in home.bulbs where partner.joinedTo == id {
                 if step < 0, case .brightness(let level) = change {
