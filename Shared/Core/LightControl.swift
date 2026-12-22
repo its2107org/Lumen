@@ -264,6 +264,22 @@ enum LightControl {
     /// When an outside change (Siri, Control Centre) was asked for: it's noted at that moment, not after
     /// waiting its turn, so a widget tap made after it isn't mistaken for an older one.
     @TaskLocal static var touchedAt: Date?
+    /// A widget tap's lights (partners included) that it claimed: nothing outside them is changed, even a
+    /// partner a lead would otherwise bring along.
+    @TaskLocal static var onlyThese: Set<String>?
+
+    /// For a widget tap: the lights it may change (partners included, minus any changed after the tap), and
+    /// their places in line, decided in one step on the main thread, where the app takes its own.
+    static func claimForTap(_ changes: [String: LightChange], in home: HomeSetup) async -> (Set<String>, [String: Int]) {
+        let tapped = LightControl.tappedAt
+        return await MainActor.run {
+            let all = home.playable(home.withPartners(changes)).keys
+            let kept = all.filter { id in tapped.map { !AppTouched.changed(id, since: $0) } ?? true }
+            var tickets: [String: Int] = [:]
+            for id in kept { tickets[id] = Sequencer.next(for: id) }
+            return (Set(kept), tickets)
+        }
+    }
 
     /// How a change went for one light.
     enum LightResult: Sendable, Equatable {
@@ -362,6 +378,7 @@ enum LightControl {
         }
         // Bulbs combined into one light always get the same change (a scene only where it can play).
         var changes = home.playable(home.withPartners(changes))
+        if let only = LightControl.onlyThese { changes = changes.filter { only.contains($0.key) } }
         // A light that's off owing its look is switched on with the whole look, and checked for it.
         for bulb in home.bulbs where bulb.state.lookPending == true && !bulb.state.on {
             guard let change = changes[bulb.id], change != .power(false) else { continue }
@@ -1186,7 +1203,7 @@ enum LightControl {
         var report = Report()
         var tickets = given
         let started = LightControl.tappedAt ?? Date()
-        let all = home.withPartners(changes)
+        let all = home.withPartners(changes).filter { id, _ in LightControl.onlyThese.map { $0.contains(id) } ?? true }
         for id in all.keys where tickets[id] == nil { tickets[id] = Sequencer.next(for: id) }
         report.tickets = tickets
         let frozen = tickets
@@ -1680,12 +1697,18 @@ enum LightControl {
             let changes = Dictionary(ids(forRoom: roomID, in: home).map { ($0, change) }, uniquingKeysWith: { a, _ in a })
             return !home.playable(home.withPartners(changes)).isEmpty
         }, targets: { ids(forRoom: roomID, in: $0) }) { home in
-            let tapped = LightControl.tappedAt
-            let ids = ids(forRoom: roomID, in: home).filter { id in tapped.map { !AppTouched.changed(id, since: $0) } ?? true }
+            let ids = ids(forRoom: roomID, in: home)
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
             let power: Bool? = { if case .power(let on) = change { return on } else { return nil } }()
             async let shown: HomeOutcome = switchShownLights(roomID, on: power, look: power == nil ? change : nil, in: home)
-            var (updated, report) = await applyFromWidget(Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a }), in: home)
+            let changes = Dictionary(ids.map { ($0, change) }, uniquingKeysWith: { a, _ in a })
+            var (updated, report): (HomeSetup, Report)
+            if LightControl.tappedAt != nil {
+                let (kept, tickets) = await claimForTap(changes, in: home)
+                (updated, report) = await $onlyThese.withValue(kept) { await applyFromWidget(changes.filter { kept.contains($0.key) }, in: home, tickets: tickets) }
+            } else {
+                (updated, report) = await applyFromWidget(changes, in: home)
+            }
             report.add(await shown)
             box.value = report
             return (updated, report.tickets)
@@ -1806,11 +1829,18 @@ enum LightControl {
         await changeStore(hasLocalTargets: { !ids(forRoom: roomID, in: $0).isEmpty }, targets: { ids(forRoom: roomID, in: $0) }) { saved in
             // A widget tap leaves alone a light changed after it (in the app, by Siri or Control Centre), and takes
             // no place in line for it: that would stop the newer change still being resent.
-            let tapped = LightControl.tappedAt
-            let ids = ids(forRoom: roomID, in: saved).filter { id in tapped.map { !AppTouched.changed(id, since: $0) } ?? true }
+            let ids = ids(forRoom: roomID, in: saved)
             // Each light's place in line is taken before asking it, so a newer change made while it's being
             // asked (All off from the app or another widget) wins, and this tap leaves that light alone.
-            let reserved = Dictionary(saved.withPartners(ids).map { ($0, Sequencer.next(for: $0)) }, uniquingKeysWith: { a, _ in a })
+            let claimed: Set<String>?
+            let reserved: [String: Int]
+            if LightControl.tappedAt != nil {
+                let (kept, tickets) = await claimForTap(Dictionary(ids.map { ($0, LightChange.power(true)) }, uniquingKeysWith: { a, _ in a }), in: saved)
+                (claimed, reserved) = (kept, tickets)
+            } else {
+                claimed = nil
+                reserved = Dictionary(saved.withPartners(ids).map { ($0, Sequencer.next(for: $0)) }, uniquingKeysWith: { a, _ in a })
+            }
             let homeCounts = await homeActionCounts()
             let home = decided == nil ? await powerForToggle(ids, in: saved) : saved
             let turnOn: Bool
@@ -1822,10 +1852,12 @@ enum LightControl {
             }
             // (Every reserved place is passed on, stale ones too: a light overtaken meanwhile is then skipped,
             // never given a fresh place that would let this older tap win.)
-            let still = ids.filter { Sequencer.latest(for: $0) == reserved[$0] }
+            let still = ids.filter { reserved[$0] != nil && Sequencer.latest(for: $0) == reserved[$0] }
             async let shown: HomeOutcome = switchShownLights(roomID, on: turnOn, in: home, unchangedSince: homeCounts)
-            var (updated, report) = await applyFromWidget(Dictionary(still.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }),
-                                                          in: home, tickets: reserved)
+            var (updated, report) = await $onlyThese.withValue(claimed) {
+                await applyFromWidget(Dictionary(still.map { ($0, LightChange.power(turnOn)) }, uniquingKeysWith: { a, _ in a }),
+                                      in: home, tickets: reserved)
+            }
             report.add(await shown)
             box.value = (turnOn, report)
             return (updated, report.tickets)
@@ -1853,9 +1885,14 @@ enum LightControl {
             let looks = mood.homeLooks ?? [:]
             // Apple Home lights at the same time as the rest (a slow one mustn't hold up the WiZ lights).
             async let homeSent: HomeOutcome = sendHomeLooks(looks)
-            let tapped = LightControl.tappedAt
-            let settings = mood.settings.filter { id, _ in tapped.map { !AppTouched.changed(id, since: $0) } ?? true }
-            var (updated, report) = await applyFromWidget(settings.mapValues(\.change), in: home)
+            let changes = mood.settings.mapValues(\.change)
+            var (updated, report): (HomeSetup, Report)
+            if LightControl.tappedAt != nil {
+                let (kept, tickets) = await claimForTap(changes, in: home)
+                (updated, report) = await $onlyThese.withValue(kept) { await applyFromWidget(changes.filter { kept.contains($0.key) }, in: home, tickets: tickets) }
+            } else {
+                (updated, report) = await applyFromWidget(changes, in: home)
+            }
             report.add(await homeSent)
             box.value = report
             return (updated, report.tickets)

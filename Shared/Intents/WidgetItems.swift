@@ -162,8 +162,12 @@ struct WidgetToggleHomeIntent: LiveActivityIntent {
             // Checked and sent together: if Lumen changed it while it was being read (All off from the
             // app), that newer change stands.
             let looked = sentBefore
+            let tapped = LightControl.tappedAt, deadline = LightControl.sendBy
             let sent = await MainActor.run { () -> Bool in
                 if let looked, hub.actionCount(id) != looked { return false }
+                // A widget tap gives way to a change made after it in the app, and isn't sent once its time is up.
+                if let tapped, hub.changedOutside(id, since: tapped) { return false }
+                if let deadline, Date() >= deadline { return false }
                 hub.setPower(id, on: on)
                 return true
             }

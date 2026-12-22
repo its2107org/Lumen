@@ -973,6 +973,7 @@ enum RealCheck {
 
     static func featureSweep(roomName: String) async -> [String] {
         sweepCombined = []
+        sweepRooms = [:]
         let lines = await featureSweepSteps(roomName: roomName)
         let model = LightsModel.shared
         for partner in sweepCombined {

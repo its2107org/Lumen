@@ -220,7 +220,7 @@ final class LightsModel {
         // A Govee lamp combined with a WiZ bulb isn't pulled in through its partner: it's direct only at home,
         // and it may already have taken this change directly. (Named itself while away, it goes as asked.)
         let expanded = home.playable(home.withPartners(changes)).filter { id, _ in
-            changes[id] != nil || !LightLink.isGovee(id) || isAway
+            (changes[id] != nil || !LightLink.isGovee(id) || isAway) && (LightControl.onlyThese.map { $0.contains(id) } ?? true)
         }
         // Only these lights' earlier Apple Home failures are forgotten (others may be being tracked).
         HomeHub.shared.clearFailures(expanded.keys.compactMap { id in bulb(id).flatMap { twin($0) }?.id })
@@ -1040,6 +1040,9 @@ final class LightsModel {
             }
             needsFullLook.remove(id)
         }
+        // Noted as an outside change at the tap itself, before any place in line is taken, so a widget tap made
+        // after it isn't mistaken for an older one, and one made before it sees it when claiming its lights.
+        AppTouched.mark(changes.keys)
         quietUntil = Date().addingTimeInterval(3)
         changeCounter += 1
         dragSuperseded.subtract(changes.keys)
@@ -1067,9 +1070,6 @@ final class LightsModel {
         }
         let frozen = tickets
         let wanted = intended
-        // Noted as an outside change at the tap itself (not when it's sent), so a widget tap made after it
-        // isn't mistaken for an older one.
-        AppTouched.mark(changes.keys)
         // How each light really was before (not a drag's look shown meanwhile), for a refusal to go back to.
         let pre = confirmed.filter { changes[$0.key] != nil }
         Task {
